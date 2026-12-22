@@ -1,0 +1,45 @@
+# Loops that a compiled program does many passes of at once, see src/sweep.c.
+### sweep-sum
+0[:7919*1009%ots1+:3000<]$ 0 0[:tgr+z1+:3000<]$p
+--- out
+1512170\c
+### sweep-large-number-on-the-way
+0[:7919*1009%ots1+:3000<]$ 99999999999999999999 2000ts 0 0[:tgr+z1+:3000<]$p
+--- out
+100000000000001511433\c
+### sweep-sum-that-outgrows-a-word
+0[4611686018427387000 ots1+:1000<]$ 0 0[:tgr+z1+:1000<]$p
+--- out
+4611686018427387000000\c
+### sweep-row-that-feeds-itself
+0[:7919*1009%ots1+:3000<]$ 0[:tg1+o300+ts1+:2700<]$ 0 0[:tgr+z1+:3000<]$p
+--- out
+1528590\c
+### sweep-running-sum
+0[1ots1+:600<]$ 1[:1-tgotg+1000003%ots1+:600<]$ 599tgp
+--- out
+600\c
+### sweep-over-a-cell-it-uses
+0[:7919*1009%ots1+:2000<]$ 0[700tgotg+ots1+:2000<]$ 0 0[:tgr+z1+:2000<]$p
+--- out
+3855099\c
+### sweep-lowest-of-two
+0[:7919*1009%ots1+:3000<]$ 0[:1000+tg5+otgoo<{$}{z$};ots1+:1000<]$ 0 0[:tgr+z1+:3000<]$p
+--- out
+1279394\c
+### sweep-row-that-wraps
+0[:7919*1009%ots1+:1024<]$ 0[:1+1024%tgo1023+1024%tg+o32+1024%tg+o992+1024%tg+o2000+ts1+:1024<]$ 0 0[:2000+tgr+z1+:1024<]$p
+--- out
+2062712\c
+### sweep-down-and-mp
+5t 1000[:t:s1-:]$ mp 0 0[:tgr+z1+:1001<]$p
+--- out
+1500500\c
+### sweep-out-of-the-window
+0[1ots1+:400000<]$ 0 0[:tgr+z1+:400000<]$p 0[1o_ts1+:40000<]$ 0 0[:_tgr+z1+:40000<]$p
+--- out
+40000040000\c
+### sweep-frees-large-numbers --max-memory 8M
+60[0[:t99999999999999999999999999999999 1+s1+:20000<]$ 0[:t7s1+:20000<]$1-:]$ 5tgp
+--- out
+7\c

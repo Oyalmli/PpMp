@@ -356,3 +356,87 @@ PPMP_HOT Val r_cut(uint32_t at, Val t, Val n, Val *rest) {
     r_push(at, t);
     return r_slow_two(at, n, ppmp_cut, rest);
 }
+
+/* ---- sweeps ---- */
+
+/* A sweep does many passes of a loop at once, see src/sweep.c. It works on the
+ * words of values as signed numbers, so 2n stands for n. These add without
+ * looking for a result that is too large: the sweep has made sure that there is
+ * none, or finds out before it uses the result. */
+#define SWEEP_CHUNK 256        /* passes between two looks at the values */
+#define SWEEP_LEAST 16         /* fewer passes are not worth it */
+#define SWEEP_MOST (INT64_C(1) << 40)
+#if defined(__GNUC__) && !defined(__clang__)
+#define SWEEP __attribute__((noinline, optimize("tree-vectorize", "vect-cost-model=dynamic"))) static int64_t
+#else
+#define SWEEP __attribute__((noinline)) static int64_t
+#endif
+
+PPMP_HOT int64_t w_add(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+PPMP_HOT int64_t w_sub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+PPMP_HOT int64_t w_mul(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)(b >> 1)); }
+
+/* The passes that go on for sure, starting with one where a value is d, which
+ * grows by `by` each time: as long as it is below 0, or is not 0. */
+PPMP_HOT int64_t w_below(int64_t d, int64_t by) {
+    if (d >= 0) return 0;
+    return by <= 0 ? SWEEP_MOST : (by - 1 - d) / by;
+}
+PPMP_HOT int64_t w_not_zero(int64_t d, int64_t by) {
+    if (d == 0) return 0;
+    return d < 0 ? w_below(d, by) : w_below(-d, -by);
+}
+/* As long as it stays from -most to most, where it is now. */
+PPMP_HOT int64_t w_within(int64_t d, int64_t by, int64_t most) {
+    if (by == 0) return SWEEP_MOST;
+    return by > 0 ? (most - d) / by : (most + d) / -by;
+}
+/* As long as x % m grows by `by` too. */
+PPMP_HOT int64_t w_no_wrap(int64_t x, int64_t by, int64_t m) {
+    int64_t r = x % m;
+    r += r < 0 ? m : 0;
+    return by > 0 ? (m - 1 - r) / by + 1 : r / -by + 1;
+}
+PPMP_HOT int64_t w_least(int64_t a, int64_t b) { return a < b ? a : b; }
+
+/* The passes, at most n, whose cells p, p + by, ... are all in the window. */
+PPMP_HOT int64_t w_inside(int64_t p, int64_t by, int64_t n) {
+    if (!tape_in_window(&R.tape, p) || by == 0) return 0;
+    int64_t last = (int64_t)R.tape.nnear - PPMP_BELOW - 1;
+    return w_least(n, by > 0 ? (last - p) / by + 1 : (p + PPMP_BELOW) / -by + 1);
+}
+/* The passes, at most n, before one of them gets to cell p, which is not to
+ * change on the way or to be read. The passes use q, q + by, ... */
+PPMP_HOT int64_t w_before(int64_t p, int64_t q, int64_t by, int64_t n) {
+    int64_t far = by > 0 ? p - q : q - p, step = by > 0 ? by : -by;
+    if (far < 0 || far / step >= n || far % step) return n;
+    return far / step;
+}
+/* The passes, at most `most`, that can go together if they set the cells
+ * p, p + by, ... and use q, q + qby, ... and first all read and then all write.
+ * `same` says whether a pass may have both on one cell. */
+PPMP_HOT int64_t w_apart(int64_t p, int64_t by, int64_t q, int64_t qby, int64_t n, int64_t most, bool same) {
+    if (by == qby) {
+        int64_t d = p - q;
+        if (d % by) return most;
+        d /= by; /* what one pass sets is used by the one that comes d later */
+        return d < 0 || (d == 0 && same) ? most : w_least(d, most);
+    }
+    int64_t pend = p + (n - 1) * by, qend = q + (n - 1) * qby;
+    int64_t plow = by < 0 ? pend : p, phigh = by < 0 ? p : pend;
+    int64_t qlow = qby < 0 ? qend : q, qhigh = qby < 0 ? q : qend;
+    return phigh < qlow || qhigh < plow ? most : 0;
+}
+/* Do the cells c, c + by, ... that the next m passes set hold small numbers? */
+PPMP_HOT bool w_small(const Val *c, int64_t by, int64_t m) {
+    if (!__builtin_expect(R.tape.big, 0)) return true;
+    Val any = 0;
+    for (int64_t k = 0; k < m; k++) any |= c[k * by];
+    return val_is_small(any);
+}
+/* A sweep that did nothing. The loop runs for longer and longer before the
+ * next try, so that trying costs next to nothing where it never works. */
+PPMP_HOT int64_t w_none(int64_t *wait) {
+    *wait = *wait < 8 ? 8 : *wait < 4096 ? *wait * 2 : *wait;
+    return *wait;
+}

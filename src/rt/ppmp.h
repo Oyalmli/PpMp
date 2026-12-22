@@ -251,6 +251,7 @@ typedef struct Tape {
     uint32_t nmax;  /* what nnear may become; 0 for a tape without a window */
     uint32_t nheld; /* the cells that memory is counted for, at least nnear */
     uint32_t tries, wait; /* see tape_reach */
+    bool big;       /* some cell of the window may hold a large value */
 
     Far far;
 } Tape;
@@ -284,7 +285,10 @@ PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
     }
     Val old = *cell;
     *cell = v;
-    val_drop(old);
+    if (!PPMP_USUAL(val_is_small(old | v))) {
+        t->big = true;
+        val_drop(old);
+    }
 }
 /* Like tape_get, for a cell that is about to be set. A large value is taken
  * out of the cell, which holds some small number until then: nothing else

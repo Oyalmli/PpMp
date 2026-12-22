@@ -13,7 +13,7 @@ RT_H    := src/rt/ppmp.h src/rt/host.h
 RT_REGS := src/rt/regs.h
 RT_C    := src/rt/mem.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/ops.c src/rt/host.c
 
-SRC     := src/main.c src/parse.c src/interp.c src/fast.c src/compile.c src/emit.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
+SRC     := src/main.c src/parse.c src/interp.c src/fast.c src/compile.c src/emit.c src/sweep.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
 OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o
 
 ppmp: $(OBJ)

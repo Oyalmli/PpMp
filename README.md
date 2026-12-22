@@ -39,6 +39,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `src/interp.c` | The interpreter that goes step by step, and the trace. It can run a limited number of steps and pauses when it needs input. The terminal view and the visualizer use it. |
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
 | `src/emit.c` | PPMP to C. It follows the stack while writing and keeps values in C variables where it can. |
+| `src/sweep.c` | Loops along the tape that a compiled program can do many passes of at once |
 | `src/compile.c` | `ppmp build`: runs the C compiler on the result |
 | `src/analyze.c` | The memory analysis |
 | `src/session.c` | A program being explored: snapshots, stepping back, undo, typed lines. It knows nothing about a screen. |
@@ -59,6 +60,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/run_fuzz.py` | Checks that the fast interpreter does what the step-by-step one does, on random programs |
 | `tests/tape_fuzz.py` | Checks storing, reading and clearing cells against a Python dictionary |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
+| `tests/sweep_fuzz.py` | Does the same for loops along the tape, which compiled programs do many passes of at once |
 | `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
 | `tests/session_test.c` | Checks stepping back and undo on random programs, against the states seen on the way forward |
 | `tests/tui.py` | Tests the terminal view in a pseudo terminal, with `tests/term.py` as its screen |
@@ -91,6 +93,17 @@ back at the start of a loop when all values are small again. The first version
 also keeps the cell at MP in a variable. It calls a block directly where the
 program names it by putting it in a cell, as in `{...}5ts` and later `5tg@`,
 after checking that the cell still holds that block.
+
+A loop that goes along the tape in even steps gets a third version, a sweep. It
+looks once, before it starts, at how many passes there will be, that all their
+cells are in the plain row of memory near cell 0, and that no pass needs what
+another one is about to store. Then it does up to 256 passes at a time: it reads
+and computes first, and stores only if all values were small enough. Those are
+simple C loops, which the C compiler turns into SIMD, with two cells in one
+instruction on ARM. If anything is unusual the ordinary loop goes on from where
+the sweep was, and it always does the last pass. The loop can have ifs, sums,
+counters in cells and more than one row, but no loops of its own, no positions
+that come from what is in cells, and no input or output.
 
 ## Speed
 

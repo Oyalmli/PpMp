@@ -6,6 +6,7 @@
  * a compiled program cannot drift away from an interpreted one.
  */
 #include "compile.h"
+#include "sweep.h"
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -258,6 +259,9 @@ typedef struct {
     bool *written;     /* the blocks that are; each can be only once */
     uint32_t *log;     /* a list of them */
     uint32_t nlog;
+
+    /* What goes before the function being written, and its extra variables. */
+    FILE *sweeps, *more_vars;
 
     uint32_t (*tails)[2]; /* if set, collects which rN ends in a call to which */
     size_t ntails, tails_cap;
@@ -797,6 +801,32 @@ static const char *cell_test(const Gen *g, const Held *h) {
                                     : "} while (!val_is_zero(tape_get(&R.tape, mp)));";
 }
 
+/* Does many passes of the loop at once, if src/sweep.c can write that. This goes
+ * at the start of a pass, and `left` counts the passes until the next try. */
+static void sweep(Gen *g, const Held *h, uint32_t at) {
+    char name[48];
+    unsigned id = (unsigned)at;
+    bool changes[SWEEP_HELD + 1];
+    snprintf(name, sizeof name, "sweep%u_%u", id, (unsigned)g->block);
+    if (!sweep_write(g->sweeps, g->p, at, h->n, name, changes)) return;
+    fprintf(g->more_vars, "    int64_t left%u = 0, wait%u = 0;\n", id, id);
+    line(g, at, "if (RARELY(left%u-- <= 0) && depth < PPMP_MAX_DEPTH - 16) {", id);
+    g->depth++;
+    if (h->cell.dirty) line(g, at, "R.at = %u; tape_set(&R.tape, mp, cell);", (unsigned)h->cell.at);
+    char all[SWEEP_HELD * 24 + 1] = "";
+    size_t len = 0;
+    for (int i = 0; i < h->n; i++)
+        len += (size_t)snprintf(all + len, sizeof all - len, "(int64_t)v%d, ", (int)h->v[i].n);
+    line(g, at, "int64_t all[] = {%smp};", all);
+    line(g, at, "left%u = %s(all, &wait%u);", id, name, id);
+    for (int i = 0; i < h->n; i++)
+        if (changes[i]) line(g, at, "v%d = (Val)all[%d];", (int)h->v[i].n, i);
+    if (changes[h->n]) line(g, at, "mp = all[%d];", h->n);
+    if (h->cell.known) line(g, at, "f_get(mp, &cell);"); /* it is still small */
+    g->depth--;
+    line(g, at, "}");
+}
+
 static Way known_loop(Gen *g, Held *h, uint32_t at) {
     const Op *op = &g->p->ops[at];
     bool stack_loop = op->kind == OP_LOOP;
@@ -816,6 +846,7 @@ static Way known_loop(Gen *g, Held *h, uint32_t at) {
     line(g, at, stack_loop ? "for (;;) {" : "do {");
     g->depth++;
     go_back(g, h, at, false);
+    if (g->fast && g->out) sweep(g, h, at);
     Way way = walk(g, &b, at + 1, end, false);
     if (way != GOES_ON) return way;
     here(g, &b, end, false);
@@ -1499,21 +1530,25 @@ static void emit_version(Gen *g, bool fast, uint32_t from, uint32_t to) {
 
 /* Writes the body of a function. The variables come first, so the rest is kept
  * until their number is known. */
-static void emit_body(Gen *g, FILE *out, uint32_t from, uint32_t to) {
+static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32_t to) {
     int takes = g->regs ? g->effect[g->block].takes : 0;
     Item params[MAX_TAKES];
     for (int i = 0; i < takes; i++) params[i] = (Item){IN_VAR, i, from};
-    char *text = NULL;
-    size_t len = 0;
+    char *text = NULL, *sweeps = NULL, *more_vars = NULL;
+    size_t len = 0, sweeps_len = 0, more_len = 0;
     bool done = false;
     if (from == to && !g->block) { /* there is no program */
-        fputs(" {}\n", out);
+        fprintf(out, "%s {}\n", head);
         return;
     }
     for (g->guessing = true; !done; g->guessing = false) {
         free(text);
+        free(sweeps);
+        free(more_vars);
         g->out = open_memstream(&text, &len);
-        if (!g->out) ppmp_fatal("out of memory");
+        g->sweeps = open_memstream(&sweeps, &sweeps_len);
+        g->more_vars = open_memstream(&more_vars, &more_len);
+        if (!g->out || !g->sweeps || !g->more_vars) ppmp_fatal("out of memory");
         g->depth = 1;
         g->vars = takes;
         g->deepest = 0;
@@ -1525,12 +1560,14 @@ static void emit_body(Gen *g, FILE *out, uint32_t from, uint32_t to) {
         g->depth = 1;
         done = write_exits(g);
         forget_exits(g, from, to);
-        if (fclose(g->out) != 0) ppmp_fatal("out of memory");
+        if (fclose(g->out) || fclose(g->sweeps) || fclose(g->more_vars)) ppmp_fatal("out of memory");
         g->out = NULL;
         if (!done && !g->guessing) ppmp_fatal("ppmp build lost its way, which is a bug in ppmp");
     }
 
-    fputs(" {\n    uint32_t t = 0;\n    bool again = false;\n", out);
+    fwrite(sweeps, 1, sweeps_len, out);
+    fprintf(out, "%s {\n    uint32_t t = 0;\n    bool again = false;\n", head);
+    fwrite(more_vars, 1, more_len, out);
     if (!g->block) fputs("    const uint32_t depth = 0;\n", out);
     else if (!g->regs) fputs("    const uint32_t depth = R.depth;\n", out);
     if (!g->regs) fputs("    int64_t mp = R.mp;\n", out);
@@ -1543,6 +1580,8 @@ static void emit_body(Gen *g, FILE *out, uint32_t from, uint32_t to) {
     fwrite(text, 1, len, out);
     fputs("}\n", out);
     free(text);
+    free(sweeps);
+    free(more_vars);
 }
 
 /* bN works on the stack in memory. For a block with a known effect it only
@@ -1555,14 +1594,21 @@ static void emit_block(Gen *g, FILE *out, uint32_t n) {
     g->block = n;
     fprintf(out, "\n/* The block at %u:%u. */\n", line_no, col);
     if (e.kind != KNOWN) {
-        fprintf(out, "static uint32_t b%u(void)", (unsigned)n);
+        char head[48];
+        snprintf(head, sizeof head, "static uint32_t b%u(void)", (unsigned)n);
         g->regs = false;
-        emit_body(g, out, b->open + 1, b->close);
+        emit_body(g, out, head, b->open + 1, b->close);
         return;
     }
-    head_of(out, 'r', n, e);
+    char *head = NULL;
+    size_t len = 0;
+    FILE *head_out = open_memstream(&head, &len);
+    if (!head_out) ppmp_fatal("out of memory");
+    head_of(head_out, 'r', n, e);
+    if (fclose(head_out)) ppmp_fatal("out of memory");
     g->regs = true;
-    emit_body(g, out, b->open + 1, b->close);
+    emit_body(g, out, head, b->open + 1, b->close);
+    free(head);
 
     fprintf(out, "static uint32_t b%u(void) {\n", (unsigned)n);
     fputs("    uint32_t t = 0;\n    bool again = false;\n", out);
@@ -1738,10 +1784,10 @@ void compile_to_c(const Program *p, FILE *out) {
     for (uint32_t b = 1; b <= p->nblocks; b++) emit_block(&g, out, b);
 
     /* Inside main, which runs once, a compiler does not try to make it fast. */
-    fputs("\n__attribute__((noinline)) static void program(void)", out);
+    fputc('\n', out);
     g.block = 0;
     g.regs = false;
-    emit_body(&g, out, 0, p->nops);
+    emit_body(&g, out, "__attribute__((noinline)) static void program(void)", 0, p->nops);
     free(g.effect);
     free(g.likely);
     free(g.places);

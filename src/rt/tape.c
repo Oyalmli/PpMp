@@ -47,6 +47,7 @@ static bool window_grow(Tape *t, uint32_t n) {
     }
     t->nnear = n;
     if (!t->far.nslots) return true;
+    t->big = true; /* that is, one of the far cells may */
     Row row;
     for (size_t at = 0; far_next(&t->far, &at, &row);) {
         if (!tape_in_window(t, row.first)) continue;
@@ -146,8 +147,12 @@ static void window_clear(Tape *t, int64_t first, int64_t last) {
 /* ------------------------------------------------------------------ */
 
 PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v) {
-    if (!val_is_zero(v) && tape_reach(t, pos)) t->cell0[pos] = v;
-    else far_set(&t->far, pos, v);
+    if (!val_is_zero(v) && tape_reach(t, pos)) {
+        t->cell0[pos] = v;
+        t->big |= !val_is_small(v);
+    } else {
+        far_set(&t->far, pos, v);
+    }
 }
 
 PPMP_FN void tape_clear(Tape *t, int64_t first, int64_t last) {
