@@ -1,6 +1,12 @@
-# The whole board in one number, 6 bits for each cell. One multiplication adds up all the neighbours.
-8 15[z:*z1-:]$:1ts1-63/:24*4ts:32*5ts:27*6ts3*7ts
-8 8[z:*z1-:]$:64*z::*+1+8322*z-3ts
-42 0t16384[z1103515245*12345+2147483648%:1000/3%!g64*+sz1-:]$$
-400[0tg3tg*:1tg%z1tg/+:4tg+5tg~z6tg+5tg~-7tg+64/0ts1-:]$
-0tg[:1152921504606846976%[:64%8tg+s64/:]$1152921504606846976/:]$8tgp10w
+# Tape cell 129 + w holds the board's cells w, w + 2048, w + 4096 and so on, 7 bits for each,
+# so all neighbours of eight cells are in nearby tape cells and one addition counts for eight.
+# Each round copies the edges, adds up three in a row at 4000, and then stores the next board.
+# Twice the sum of the 3 by 3 square, less the cell itself, is 5, 6 or 7 where the next cell lives.
+# Adding 11 sets bit 16 from 5 up, and adding 8 sets it from 8 up.
+42 0[z1103515245*12345+2147483648%zo1000/3%!o2048%129+tg128*+s1+:16384<]$$
+400[
+0[:2048+tg:128/z128%562949953421312*+ots:129+tg:562949953421312/z562949953421312%128*+o2177+ts1+:129<]$
+1[:1-tg^g+^g+o4000+ts1+:2305<]$
+129[:3872+tgo4000+tg+o4128+tg+:+otg-:6241208932418955+z4539061041759240+~:9078122083518480+z9078122083518480~-32/ots1+:2177<]$
+1-:]$
+0 129[:tg127%r+z1+:2177<]$p10w
