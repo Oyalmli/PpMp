@@ -1,89 +1,193 @@
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+@source "./*.jsx";
+@source "./components/ui/*.jsx";
+
+/* Geist, for the letters that are likely; the system's font has the rest. */
+@font-face {
+  font-family: "Geist Variable";
+  src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2-variations");
+  font-weight: 100 900;
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2-variations");
+  font-weight: 100 900;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+/* From shadcn/ui, for its components. */
+/* Custom variants */
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-checked {
+  &:where([data-state="checked"]),
+  &:where([data-checked]:not([data-checked="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-unchecked {
+  &:where([data-state="unchecked"]),
+  &:where([data-unchecked]:not([data-unchecked="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-selected {
+  &:where([data-selected="true"]) {
+    @slot;
+  }
+}
+
+@custom-variant data-disabled {
+  &:where([data-disabled="true"]),
+  &:where([data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-active {
+  &:where([data-state="active"]),
+  &:where([data-active]:not([data-active="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"]) {
+    @slot;
+  }
+}
+
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"]) {
+    @slot;
+  }
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, Menlo, Consolas, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-desk: var(--desk);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* The neutral theme of shadcn/ui. The desk is what the panels lie on. */
 :root {
-  --night: #10171b; --panel: #182227; --well: #0c1215; --line: #33434b; --edge: #6d838b;
-  --ink: #e4ecec; --dim: #a3b5ba; --amber: #ffb648; --red: #ff8f8f;
-  --code: ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  color-scheme: light;
+  --radius: 0.625rem;
+  --desk: oklch(0.965 0 0);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.51 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
 }
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-html, body { height: 100%; margin: 0; }
-body {
-  display: grid; grid-template-columns: 300px minmax(0, 1fr) 280px;
-  background: var(--night); color: var(--ink);
-  font: 14px/1.45 system-ui, sans-serif;
+.dark {
+  color-scheme: dark;
+  --desk: oklch(0.145 0 0);
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.235 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.3 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
 }
-.side { display: flex; flex-direction: column; gap: 6px; padding: 14px; background: var(--panel); min-height: 0; overflow: auto; }
-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
-h1 { font: 700 20px/1 var(--code); margin: 0; color: var(--amber); }
-h2 { font-size: 14px; font-weight: 600; margin: 0; }
-h3 { font-size: 13px; font-weight: 600; margin: 10px 0 4px; color: var(--dim); }
-.code { font: 13px/1.5 var(--code); }
-textarea, input:not([type=checkbox], [type=range]), select, pre, button {
-  background: var(--well); color: inherit; border: 1px solid var(--edge); border-radius: 5px; padding: 6px 8px;
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  html, body, #root { height: 100%; }
+  body { @apply bg-desk font-sans text-foreground antialiased; }
+  button:not(:disabled), [role="switch"] { cursor: pointer; }
+  /* A panel with [hidden] stays in the page, also when it is a flexbox. */
+  [hidden] { display: none !important; }
 }
-textarea { resize: vertical; width: 100%; white-space: pre; tab-size: 2; }
-#source { flex: 1 1 200px; min-height: 120px; }
-select, button { font: inherit; }
-button { background: #26343b; cursor: pointer; }
-button:hover:not(:disabled) { background: #31434c; }
-button:disabled { opacity: .5; cursor: default; }
-button.main { background: var(--amber); border-color: var(--amber); color: #1a1408; font-weight: 600; }
-button.main:hover:not(:disabled) { background: #ffc771; }
-:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
-input[type=checkbox], input[type=range] { accent-color: var(--amber); }
-.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.check { display: inline-flex; gap: 6px; align-items: center; }
-.seed { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.seed input { width: 130px; font-family: var(--code); }
-.example select { max-width: 140px; }
-.problem { margin: 0; color: var(--red); font: 13px/1.45 var(--code); overflow-wrap: anywhere; }
-label { color: var(--dim); }
 
-main { display: grid; grid-template-rows: minmax(0, 1fr) auto auto auto; min-width: 0; min-height: 0; }
-.stage { position: relative; min-height: 0; overflow: hidden; }
-#scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-#scene:focus-visible { outline-offset: -3px; }
-.tip {
-  position: absolute; pointer-events: none; max-width: 260px; padding: 6px 9px; border-radius: 5px;
-  background: #0c1215; border: 1px solid var(--edge); font-size: 13px;
-}
-.tip b { font-family: var(--code); color: var(--amber); }
-.tip code { font-family: var(--code); }
-.ask { position: absolute; left: 50%; bottom: 14px; translate: -50% 0; background: var(--panel); border: 1px solid var(--amber); border-radius: 8px; padding: 12px; width: min(460px, calc(100% - 24px)); }
-.ask label { display: block; margin-bottom: 8px; color: var(--ink); }
-.ask input { flex: 1 1 140px; min-width: 0; }
-.status { padding: 8px 14px; min-height: 3.9em; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-.status b { font-family: var(--code); }
-.status .problem { display: inline; }
-.bar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--panel); }
-.bar.small { border-top: 0; padding-top: 0; gap: 8px 18px; font-size: 13px; }
-.bar button { display: inline-flex; align-items: center; gap: 6px; }
-.bar svg { width: 14px; height: 14px; fill: currentColor; }
-#play { min-width: 88px; justify-content: center; }
-#play .stop, #play.playing .go { display: none; }
-#play.playing .stop { display: inline; }
-.speed { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
-.speed output { min-width: 8.6em; color: var(--ink); font-variant-numeric: tabular-nums; }
-
-#output { flex: 1 1 200px; margin: 0; min-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-#output .cut { color: var(--dim); }
-details { flex: 0 1 auto; max-height: 45%; overflow: auto; }
-summary { cursor: pointer; color: var(--dim); }
-details ol, details ul { margin: 0; padding: 0; list-style: none; }
-details li { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; padding: 1px 0; font-family: var(--code); font-size: 13px; }
-details li button { padding: 1px 7px; font: inherit; }
-details li.none { color: var(--dim); }
-
-dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--edge); border-radius: 8px; width: min(640px, calc(100vw - 32px)); padding: 18px; }
-dialog::backdrop { background: rgb(6 10 12 / .6); }
-dialog pre { margin: 0; max-height: 28vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-dialog form { margin-top: 14px; text-align: right; }
-
-@media (max-width: 1000px) {
-  html, body { height: auto; }
-  body { display: flex; flex-direction: column; }
-  main { order: -1; }
-  .stage { height: min(62vh, 560px); }
-  .speed { margin-left: 0; }
-  #source, #output { flex: none; min-height: 180px; }
-  details { max-height: none; }
+/* The source: the colours of the keys, dark enough to read on white. */
+@layer components {
+  .code {
+    --th-comment: oklch(0.6 0 0); --th-string: oklch(0.45 0.1 240); --th-number: var(--foreground);
+    --th-operator: oklch(0.55 0.13 75); --th-variable: oklch(0.53 0.15 130); --th-property: oklch(0.52 0.1 182);
+    --th-keyword: oklch(0.52 0.24 293); --th-function: oklch(0.55 0.21 354);
+  }
+  .dark .code {
+    --th-comment: oklch(0.6 0 0); --th-string: #b8e6fe; --th-number: var(--foreground);
+    --th-operator: #ffd230; --th-variable: #bbf451; --th-property: #5eead4;
+    --th-keyword: #c4b4ff; --th-function: #fda5d5;
+  }
+  .th-comment { color: var(--th-comment); }
+  .th-string { color: var(--th-string); }
+  .th-number { color: var(--th-number); }
+  .th-operator { color: var(--th-operator); }
+  .th-variable { color: var(--th-variable); }
+  .th-property { color: var(--th-property); }
+  .th-keyword { color: var(--th-keyword); }
+  .th-function { color: var(--th-function); }
+  /* The operation that runs next, and the ones with a breakpoint. */
+  .code .here { border-radius: 4px; background: #2b7fff; box-shadow: 0 0 0 1.5px #2b7fff; }
+  .code .here * { color: #fff; }
+  .code .stop { text-decoration: underline 2px #fb2c36; text-underline-offset: 4px; }
 }

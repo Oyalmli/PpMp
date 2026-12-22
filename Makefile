@@ -47,7 +47,7 @@ $(BUILD)/ppmp.wasm: $(WASM_SRC) $(wildcard src/*.h src/wasm/include/*.h) $(RT_H)
 
 # The visualizer: one page with everything in it. This needs bun.
 visualizer: $(BUILD)/visualizer.html
-$(BUILD)/visualizer.html: $(BUILD)/ppmp.wasm $(wildcard web/*.js web/*.mjs web/*.css web/*.html examples/*.ppmp) web/node_modules
+$(BUILD)/visualizer.html: $(BUILD)/ppmp.wasm $(wildcard web/*.js web/*.jsx web/*.mjs web/*.css web/*.html web/components/ui/*.jsx examples/*.ppmp) web/node_modules
 	bun web/build.mjs $(BUILD)/ppmp.wasm $@
 
 web/node_modules: web/package-lock.json

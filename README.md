@@ -47,8 +47,12 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `src/main.c` | The `ppmp` command |
 | `src/wasm/` | What the WebAssembly build adds: the functions the page calls, and the small part of a C library that the core needs |
 | `web/engine.js`, `web/worker.js` | The interpreter in the page, and the background worker it runs in |
-| `web/scene.js`, `web/text3d.js` | The 3D scene, its movements and its text |
-| `web/main.js` | The controls of the page |
+| `web/player.js` | Runs programs and holds what the page shows |
+| `web/scene.js`, `web/tape.js` | The two 3D views: the program with its stack, and the tape. The movements are in `scene.js` |
+| `web/view.js`, `web/toon.js`, `web/text3d.js` | What the views share: one canvas, the look, and text in 3D |
+| `web/app.jsx`, `web/panels.jsx`, `web/layout.js` | The page, and the panels that can be moved |
+| `web/highlight.js`, `web/groups.js` | The colours of the source and of the keys |
+| `web/components/ui/` | Components from shadcn/ui, as its tool wrote them (`web/components.json` has the settings) |
 | `web/build.mjs` | Puts all of it into one file |
 | `tests/*.test` | Test cases, run by `tests/run.sh` |
 | `tests/fuzz.py` | Checks arithmetic and text operations against Python's integers |
@@ -161,10 +165,19 @@ needs a browser with WebGL 2 and asks the network for nothing.
 
 Building it takes a `clang` that knows WebAssembly, with `wasm-ld` beside it
 (LLVM from Homebrew has both, Apple's clang has not), and `bun`, and `npm`,
-which fetches three.js the first time. `make visualizer WASM_CC=...` names
+which fetches the packages the first time: three.js, React, Tailwind CSS,
+Radix UI, TanStack Highlight and a few small ones. `make visualizer WASM_CC=...` names
 another clang. The tests also need `node`.
 
-A click on a tile sets a breakpoint, and a click on a box or a column shows
+The program is a keyboard, and each key has the colour of what it does. The
+stack is a tower next to it, and the memory is a tape in a view of its own,
+which can be pulled sideways. Values fly from one to the other.
+
+The panels can be moved by their title, resized at the space between them,
+closed, enlarged and hidden, also from the menu in each panel. The page
+remembers the layout, and light or dark mode, in the browser.
+
+A click on a key sets a breakpoint, and a click on a box or a cell shows
 its value in full. Space plays and pauses, the arrow keys step forward and
 back, and Home restarts. An edit to the program loads by itself.
 
@@ -233,11 +246,11 @@ steps and never the other way round, so a pause takes effect at once.
   - The memory limit for a program is 256 MB.
   - One operation may take 3 seconds. Then it is stopped with the state intact,
     and playing on gives it four times as long.
-  - The tower shows the top 10 values and says how many are below. The row
-    shows 19 cells around MP. The newest 12 waiting calls have an arc.
+  - The tower shows the top 10 values and says how many are below. The tape
+    shows as many cells as fit, up to 40 on each side of MP. The newest 12 waiting calls have an arc.
   - Labels are numbers, texts or automatic. Automatic shows a value as text if
     it is at least 3 bytes that can all be read, so a number can happen to look
     like a text. A value that is clicked is shown as both.
   - A line sent while the program waits is added to the input, so a restart
-    reads it again. The box "The input ends here" says that no more will come.
+    reads it again. The switch "Nothing more after this" says that no more will come.
   - Like the terminal view, it reads the state and not the JSON of `--trace`.

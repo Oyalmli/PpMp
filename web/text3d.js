@@ -9,10 +9,7 @@ const canvas = document.createElement("canvas");
 canvas.width = 1024;
 canvas.height = 2048;
 const g = canvas.getContext("2d");
-g.font = "600 74px ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace";
-g.textAlign = "center";
-g.textBaseline = "middle";
-g.fillStyle = "#fff";
+const FONT = "700 74px 'Geist Mono Variable', ui-monospace, Menlo, Consolas, monospace";
 
 const texture = new THREE.CanvasTexture(canvas);
 texture.colorSpace = THREE.SRGBColorSpace;
@@ -26,21 +23,52 @@ function slot(ch) {
   if (slots.size === COLS * ROWS) return slots.get("?");
   i = slots.size;
   slots.set(ch, i);
+  draw(ch, i);
+  return i;
+}
+
+function draw(ch, i) {
   const x = (i % COLS + 0.5) * CELL_W, y = (Math.floor(i / COLS) + 0.5) * CELL_H;
   g.save();
-  g.translate(x, y + 3);
+  g.font = FONT;
+  g.textAlign = "center";
+  g.textBaseline = "alphabetic";
+  g.fillStyle = "#fff";
+  // A capital letter stands in the middle.
+  g.translate(x, y + g.measureText("H").actualBoundingBoxAscent / 2);
   const w = g.measureText(ch).width;
   if (w > CELL_W - 4) g.scale((CELL_W - 4) / w, 1);
   g.fillText(ch, 0, 0);
   g.restore();
   texture.needsUpdate = true;
-  return i;
 }
 for (let c = 32; c < 127; c++) slot(String.fromCharCode(c));
 slot("\u2026");
 
+/** Waits for the font of the page, and draws the characters again with it. */
+export async function fontReady() {
+  await document.fonts.load(FONT, "0").catch(() => {});
+  g.clearRect(0, 0, canvas.width, canvas.height);
+  for (const [ch, i] of slots) draw(ch, i);
+}
+
 export function textMaterial(color) {
   return new THREE.MeshBasicMaterial({ map: texture, color, transparent: true, depthWrite: false, side: THREE.FrontSide });
+}
+
+/** For the writing on the keys. One key is held down, and its writing goes
+ *  down with it and turns white. The attribute `key` says which key it is on. */
+export function keyMaterial(color) {
+  const material = textMaterial(color);
+  const held = material.held = { value: new THREE.Vector2(-1, 0) }; // key, how far down
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.held = held;
+    shader.vertexShader = "attribute float key;\nuniform vec2 held;\nvarying float isHeld;\n" + shader.vertexShader.replace("#include <begin_vertex>",
+      "#include <begin_vertex>\n\tisHeld = abs(key - held.x) < 0.5 ? 1.0 : 0.0;\n\ttransformed.y -= isHeld * held.y;");
+    shader.fragmentShader = "varying float isHeld;\n" + shader.fragmentShader.replace("#include <map_fragment>",
+      "#include <map_fragment>\n\tdiffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), isHeld);");
+  };
+  return material;
 }
 
 /** Writes a glyph's quad: x, y is its lower left corner, in the plane that

@@ -72,9 +72,21 @@ const eq = (got, want, what = "") => {
 };
 const ok = (x, what) => { if (!x) throw new Error(what); };
 
+/** What the code that runs in the page can use: writing, switching and
+ *  pressing keys as someone would, through the events of the page. */
+const HELP = `const $ = (id) => document.getElementById(id), sleep = (ms) => new Promise((d) => setTimeout(d, ms)), soon = () => sleep(0);
+  const type = async (id, text) => {
+    const el = $(id);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    await soon();
+  };
+  const turn = async (id, on) => { if (($(id).ariaChecked === "true") !== on) $(id).click(); await soon(); };
+  const press = async (el, key) => { el.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true })); await soon(); };`;
+
 /** A tab with the visualizer open. */
 class Page {
-  static async open(browser, { width = 1440, height = 860, calm = false } = {}) {
+  static async open(browser, { width = 1440, height = 860, calm = false, dark = false } = {}) {
     const p = new Page();
     p.browser = browser;
     const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
@@ -90,14 +102,16 @@ class Page {
     });
     for (const domain of ["Runtime", "Page", "Network"]) await p.send(`${domain}.enable`);
     await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-    await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: calm ? "reduce" : "no-preference" }] });
+    await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: calm ? "reduce" : "no-preference" }, { name: "prefers-color-scheme", value: dark ? "dark" : "light" }] });
+    // Every test starts with the first layout; a reload keeps what was changed.
+    await p.send("Page.addScriptToEvaluateOnNewDocument", { source: "if (!sessionStorage.open) localStorage.clear(), sessionStorage.open = 1;" });
     await p.send("Page.navigate", { url: `file://${root}build/visualizer.html` });
     await p.until("window.ppmp?.state");
     return p;
   }
   send(method, params) { return this.browser.send(method, params, this.session); }
   async run(code) {
-    const r = await this.send("Runtime.evaluate", { expression: `(async () => { const $ = (id) => document.getElementById(id); ${code} })()`, awaitPromise: true, returnByValue: true });
+    const r = await this.send("Runtime.evaluate", { expression: `(async () => { ${HELP} ${code} })()`, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
   }
@@ -110,14 +124,29 @@ class Page {
   }
   click(id) { return this.run(`$("${id}").click(); await ppmp.idle();`); }
   /** Loads a program as if it was typed. */
-  async load(source, { input = "", ends = false, seed = "0" } = {}) {
-    await this.run(`$("source").value = ${JSON.stringify(source)}; $("input").value = ${JSON.stringify(input)};
-      $("input-ends").checked = ${ends}; $("seed").value = "${seed}"; $("restart").click(); await ppmp.idle();`);
+  async load(source, { input = "", ends = false } = {}) {
+    await this.run(`await type("source", ${JSON.stringify(source)}); await type("input", ${JSON.stringify(input)});
+      await turn("input-ends", ${ends}); $("restart").click(); await ppmp.idle();`);
   }
+  /** Moves the slider with the keyboard. */
   speed(steps) {
     const i = [0.5, 1, 2, 4, 8, 15, 30, 60, 250, 1000, 10000, 100000, 1000000, Infinity].indexOf(steps);
-    return this.run(`$("speed").value = ${i}; $("speed").dispatchEvent(new Event("input"));`);
+    return this.run(`const thumb = $("speed").querySelector("[role=slider]"); await press(thumb, "Home");
+      for (let i = 0; i < ${i}; i++) await press(thumb, "ArrowRight");
+      if (thumb.getAttribute("aria-valuenow") !== "${i}") throw new Error("the speed is " + thumb.getAttribute("aria-valuenow"));`);
   }
+  /** Does something in the settings, which are open only for that long. */
+  settings(code) {
+    return this.run(`$("settings").click(); await sleep(30); ${code}; await press($("calm"), "Escape"); await sleep(150);`);
+  }
+  /** Chooses an example from the list. */
+  example(name) {
+    return this.run(`await press($("example"), "Enter"); await sleep(30);
+      const option = [...document.querySelectorAll("[role=option]")].find((o) => o.textContent === "${name}");
+      option.focus(); await press(option, "Enter"); await sleep(30); await ppmp.idle();`);
+  }
+  /** Opens a panel that is closed. */
+  open(id) { return this.run(`if ($("toggle-${id}").ariaExpanded === "false") $("toggle-${id}").click(); await sleep(250);`); }
   state() { return this.run("await ppmp.idle(); return ppmp.state"); }
   text(id) { return this.run(`return $("${id}").textContent`); }
   async mouse(x, y) {
@@ -125,12 +154,20 @@ class Page {
     await this.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
   }
-  /** Where something in the scene is on the page. */
-  spot(code) {
-    return this.run(`const s = ppmp.scene; s.scene.updateMatrixWorld(true); s.camera.updateMatrixWorld(true);
-      const p = (${code}).project(s.camera), r = s.canvas.getBoundingClientRect();
-      return [r.left + (p.x + 1) / 2 * r.width, r.top + (1 - p.y) / 2 * r.height];`);
+  async drag(from, to) {
+    const send = (type, [x, y], buttons) => this.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+    await send("mousePressed", from, 1);
+    for (const t of [0.3, 0.7, 1]) await send("mouseMoved", from.map((a, i) => a + (to[i] - a) * t), 1);
+    await send("mouseReleased", to, 0);
+    await sleep(300);
   }
+  /** Where something in a view is on the page: "program" or "tape". */
+  spot(code, view = "program") {
+    return this.run(`const s = ppmp.scene; for (const v of Object.values(s.views)) v.scene.updateMatrixWorld(true);
+      const p = s.views["${view}"].toCanvas(${code}), r = s.canvas.getBoundingClientRect();
+      return [r.left + p.x, r.top + p.y];`);
+  }
+  rect(id) { return this.run(`const r = $("${id}").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height };`); }
   async key(key) {
     await this.send("Input.dispatchKeyEvent", { type: "keyDown", key, text: key === " " ? " " : undefined });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", key });
@@ -146,11 +183,13 @@ const native = (file, input, ...args) => execFileSync(join(root, "ppmp"), ["run"
 const tests = {
   async examples_give_the_output_of_ppmp_run(p) {
     await p.speed(Infinity);
-    for (const name of await p.run("return [...$('example').options].map((o) => o.value)")) {
+    const names = readdirSync(join(root, "examples")).filter((n) => n.endsWith(".ppmp")).map((n) => n.slice(0, -5));
+    eq(await p.run("await press($('example'), 'Enter'); await sleep(30); const o = [...document.querySelectorAll('[role=option]')]; const names = o.map((x) => x.textContent); await press(o[0], 'Escape'); return names"), names.sort(), "the list of examples");
+    for (const name of names) {
       const file = join(root, "examples", name + ".ppmp");
-      if (!existsSync(file)) continue;
-      await p.run(`$("example").value = "${name}"; $("example").onchange(); await ppmp.idle();`);
-      const [input, ends] = await p.run("return [$('input').value, $('input-ends').checked]");
+      await p.example(name);
+      eq(await p.text("example"), name);
+      const [input, ends] = await p.run("return [$('input').value, $('input-ends').ariaChecked === 'true']");
       if (name === "fibonacci") {
         await p.run("$('play').click()");
         await p.until("ppmp.state.step > 20000");
@@ -194,14 +233,14 @@ const tests = {
             s.play(next, 1e9);
             if (!s.motion) throw new Error("it did not move");
             for (const t of [0, 0.02, 0.17, 0.33, 0.5, 0.66, 0.81, 0.97, 1]) for (const f of s.motion.parts) f(t);
-            if (i % 9 === 0) s.renderer.render(s.scene, s.camera);
+            if (i % 9 === 0) s.draw();
             const bad = s.tower.find(({ box }) => ![...box.position.toArray(), ...box.scale.toArray()].every(Number.isFinite));
             if (bad) throw new Error("a box is nowhere");
             s.finish();
             const values = [...s.tower].sort((a, b) => a.index - b.index).map((e) => e.box.value);
             if (JSON.stringify(values) !== JSON.stringify(next.stack.slice(-Math.min(10, next.stack.length)))) throw new Error("the tower shows " + values);
             for (const [i, v] of next.cells) {
-              const col = [...s.columns.values()].find((c) => String(s.origin + BigInt(c.rel)) === String(BigInt(next.mp) + BigInt(i)));
+              const col = [...s.tape.columns.values()].find((c) => String(s.tape.origin + BigInt(c.rel)) === String(BigInt(next.mp) + BigInt(i)));
               if (col && JSON.stringify(col.value) !== JSON.stringify(v)) throw new Error("a column shows " + col.value);
             }
           } catch (e) { wrong.push(source + " at " + op.text + ": " + e.stack); s.motion = undefined; break; }
@@ -234,12 +273,13 @@ const tests = {
 
   async keys(p) {
     await p.load("1 2 3 4 5 6 7 8 9");
-    await p.run("$('scene').focus()");
+    await p.run("$('view-program').focus()");
     for (const k of ["ArrowRight", "ArrowRight", "ArrowRight", "ArrowLeft"]) await p.key(k), await p.state();
     eq((await p.state()).step, 2);
     await p.speed(60);
     await p.key(" ");
     await p.until("ppmp.state.ended");
+    await p.run("$('view-program').focus()");
     await p.key("Home");
     await p.until("ppmp.state.step === 0");
   },
@@ -247,10 +287,12 @@ const tests = {
   async click_a_tile_for_a_breakpoint(p) {
     await p.load("0[1+:9<]p");
     const at = await p.spot("s.program.ops[3].top.clone()");
+    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at[0], y: at[1] });
+    await sleep(50);
+    ok(/Add/.test(await p.text("tip")), "the tip explains the operation");
     await p.mouse(...at);
     await p.until("ppmp.scene.breaks.has(3)");
     ok(/Breakpoint set at line 1, column 4/.test(await p.text("status")), await p.text("status"));
-    ok(/Add/.test(await p.text("tip")), "the tip explains the operation");
     await p.speed(1000);
     await p.click("play");
     let s = await p.state();
@@ -273,6 +315,7 @@ const tests = {
 
   async breakpoint_at_the_cursor(p) {
     await p.load("1 2\n+p");
+    await p.open("code");
     await p.run("$('source').focus(); $('source').setSelectionRange(5, 5)");
     await p.click("break-here");
     await p.until("ppmp.scene.breaks.has(3)");
@@ -283,12 +326,12 @@ const tests = {
     await p.speed(Infinity);
     await p.click("play");
     await p.mouse(...await p.spot("s.tower.find((e) => e.index === 0).box.position.clone().setZ(s.towerAt.z + 0.46)"));
-    await p.until("$('value').open");
+    await p.until("$('value')");
     eq([await p.text("value-title"), await p.text("value-number")], ["Stack, 1 below the top", "9".repeat(38)]);
     ok(/38 digits/.test(await p.text("value-size")), await p.text("value-size"));
-    await p.run("$('value').close()");
-    await p.mouse(...await p.spot("s.columns.get(0).getWorldPosition(s.camera.position.clone()).add({ x: 0, y: 0.6, z: 0.48 })"));
-    await p.until("$('value').open");
+    await p.run("await sleep(150); await press($('value'), 'Escape'); await sleep(300); if ($('value')) throw new Error('it stays open')");
+    await p.mouse(...await p.spot("s.tape.spot(0)", "tape"));
+    await p.until("$('value')");
     eq([await p.text("value-title"), await p.text("value-text")], ["Cell 0", "Hi\\n\nthere\n(8 bytes)"]);
   },
 
@@ -296,8 +339,8 @@ const tests = {
     await p.load('"Hello" 1');
     await p.speed(Infinity);
     await p.click("play");
-    const show = (mode) => p.run(`$("labels").value = "${mode}"; $("labels").onchange(); $("as-text").open = true; $("labels").onchange();
-      return [ppmp.scene.tower[0].box.front.text.split("|")[0], [...$("stack-list").querySelectorAll("button")].map((b) => b.textContent)]`);
+    await p.open("memory");
+    const show = (mode) => p.settings(`[...$("labels").querySelectorAll("button")][${["auto", "number", "text"].indexOf(mode)}].click()`).then(() => p.run(`return [ppmp.scene.tower[0].box.front.text.split("|")[0], [...$("stack-list").querySelectorAll("button")].map((b) => b.querySelector("b").textContent)]`));
     eq(await show("text"), ['"Hello"', ['"\\1"', '"Hello"']]);
     eq(await show("number"), ["478560413000", ["1", "478560413000"]]);
     eq((await show("auto"))[0], '"Hello"');
@@ -308,7 +351,7 @@ const tests = {
     await p.speed(Infinity);
     await p.click("play");
     await p.until("!$('ask').hidden");
-    const send = (line) => p.run(`$("more").value = "${line}"; $("ask").requestSubmit(); await new Promise((d) => setTimeout(d, 100)); await ppmp.idle();`);
+    const send = (line) => p.run(`await type("more", "${line}"); $("ask").requestSubmit(); await new Promise((d) => setTimeout(d, 100)); await ppmp.idle();`);
     await send("300");
     await p.until("!$('ask').hidden");
     eq(await p.run("return $('input').value"), "20\n300\n");
@@ -331,8 +374,11 @@ const tests = {
     eq([(await p.state()).step, await p.run("return $('step').disabled")], [1, false]);
     await p.load("1 (2");
     ok(/Line 1, column 3/.test(await p.text("problem")), await p.text("problem"));
-    await p.load("1", { seed: "x" });
+    ok(/Line 1, column 3/.test(await p.text("status")), "it also shows when the code is closed");
+    await p.load("1");
+    await p.settings("await type('seed', 'x'); $('restart').click(); await ppmp.idle()");
     ok(/seed must be/.test(await p.text("problem")), await p.text("problem"));
+    await p.settings("await type('seed', '0'); $('restart').click(); await ppmp.idle()");
     await p.load("5p");
     ok(await p.run("return $('problem').hidden"), "the problem is gone");
     // An empty program is not an error.
@@ -344,12 +390,12 @@ const tests = {
     await p.speed(4);
     await p.run("$('play').click()");
     await p.until("ppmp.state.step > 1");
-    await p.run("$('source').value = '1 2 3'; $('source').dispatchEvent(new Event('input'))");
+    await p.run("await type('source', '1 2 3')");
     await p.until("ppmp.scene.program.ops.length === 3");
-    eq([(await p.state()).step, await p.run("return ppmp.playing"), await p.run("return $('example').value")], [0, false, "Your own"]);
+    eq([(await p.state()).step, await p.run("return ppmp.playing"), await p.text("example")], [0, false, "Your own"]);
     // Play right after an edit runs what is in the editor.
     await p.speed(1000);
-    await p.run("$('source').value = '7p'; $('source').dispatchEvent(new Event('input')); $('play').click()");
+    await p.run("await type('source', '7p'); $('play').click()");
     await p.until("ppmp.state.ended");
     eq(await p.text("output"), "7");
   },
@@ -411,7 +457,7 @@ const tests = {
     const source = Array.from({ length: 150 }, (_, i) => `{${"1 2+$".repeat(12)}}$ ${i}$`).join("\n");
     await p.load(source);
     ok((await p.run("return ppmp.scene.program.ops.length")) > 5000, "it is large");
-    await p.run("$('follow').click()");
+    await p.settings("$('follow').click()");
     await p.speed(1000);
     await p.click("play");
     eq((await p.state()).ended, true);
@@ -421,7 +467,7 @@ const tests = {
     const gap = "ppmp.scene.controls.target.distanceTo(ppmp.scene.pointer.position)";
     await p.load("1$\n".repeat(30));
     ok(await p.run(`return ${gap} > 3`), "it starts with an overview");
-    await p.click("follow");
+    await p.settings("$('follow').click()");
     await p.speed(60);
     await p.run("$('play').click()");
     await p.until("ppmp.state.step > 40");
@@ -429,11 +475,11 @@ const tests = {
     await p.until("ppmp.state.ended");
     await p.until(`${gap} < 0.1`, 3000);
     await p.click("overview");
-    ok(await p.run(`return !$('follow').checked && ${gap} > 3`), "and lets go");
+    ok(await p.run(`return !ppmp.scene.follow && !$('overview') && ${gap} > 3`), "and lets go");
   },
 
   async nothing_piles_up(p) {
-    await p.run("$('example').value = 'factorial'; $('example').onchange(); await ppmp.idle()");
+    await p.example("factorial");
     await p.speed(Infinity);
     const count = () => p.run("await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); const m = ppmp.scene.renderer.info.memory; return m.geometries + m.textures");
     const rounds = async () => { for (let i = 0; i < 10; i++) await p.click("restart"), await p.click("play"); };
@@ -445,19 +491,164 @@ const tests = {
   },
 
   async reduced_motion(p) {
-    ok(await p.run("return $('calm').checked"), "the setting of the system is used");
+    await p.settings("if ($('calm').ariaChecked !== 'true') throw new Error('the setting of the system is not used')");
     await p.load("1 2+");
     for (let i = 0; i < 3; i++) await p.run("$('step').click(); await new Promise((d) => setTimeout(d, 60)); if (ppmp.scene.motion) throw new Error('it moves');");
     eq((await p.state()).stack, ["3"]);
   },
 
   async a_small_window(p) {
-    const r = await p.run("return [document.documentElement.scrollWidth, innerWidth, $('scene').getBoundingClientRect().height]");
+    const r = await p.run("return [document.documentElement.scrollWidth, innerWidth, $('view-program').getBoundingClientRect().height]");
     ok(r[0] <= r[1], `it is ${r[0]} wide in a window of ${r[1]}`);
-    ok(r[2] > 250, "the scene is large enough");
+    ok(r[2] > 250, "the program is large enough");
+    // The panels are below each other, and the play bar stays in the window.
+    const [program, tape, play] = [await p.rect("panel-program"), await p.rect("panel-tape"), await p.rect("play")];
+    ok(tape.y >= program.y + program.h && tape.w === program.w, "the tape is below the program");
+    ok(play.y + play.h <= 800, "the play button is in the window");
+    // Nothing in the play bar lies over the buttons, at any width.
+    await p.speed(1000000);
+    for (const width of [340, 390, 520, 767, 768, 900, 1100]) {
+      await p.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+      await sleep(80);
+      const step = await p.rect("step"), status = await p.rect("status"), restart = await p.rect("restart");
+      for (const id of ["speed", "speed-now"]) {
+        const r = await p.rect(id);
+        ok(step.x + step.w + 6 <= r.x && r.x + r.w <= width, `${id} is at ${r.x} to ${r.x + r.w} and the buttons end at ${step.x + step.w} in a window of ${width}`);
+      }
+      ok(status.x + status.w <= restart.x || status.y + status.h <= restart.y, `the status lies over the buttons in a window of ${width}`);
+    }
+  },
+
+  async panels(p) {
+    const at = async (...ids) => { const out = []; for (const id of ids) out.push(await p.rect("panel-" + id)); return out; };
+    let [program, tape, output, code] = await at("program", "tape", "output", "code");
+    ok(program.x === tape.x && output.x > program.x && code.h < 60, "the first layout");
+    // Resize: the bars between two columns and between two panels.
+    await p.drag([program.x + program.w + 6, 300], [program.x + program.w - 144, 300]);
+    let now = await at("program", "output");
+    ok(Math.abs(now[0].w - program.w + 150) < 3 && Math.abs(now[1].w - output.w - 150) < 3, `the column is ${now[0].w} wide, and was ${program.w}`);
+    await p.drag([program.x + 200, tape.y - 6], [program.x + 200, tape.y - 106]);
+    now = await at("program", "tape");
+    ok(Math.abs(now[1].h - tape.h - 100) < 3, `the tape is ${now[1].h} high, and was ${tape.h}`);
+    // The 3D view follows its panel.
+    const view = await p.run("await sleep(50); const r = $('view-tape').getBoundingClientRect(), c = $('scene').getBoundingClientRect(), v = ppmp.scene.tape.rect; return [v.x + c.x - r.x, v.y + c.y - r.y, v.w - r.width, v.h - r.height]");
+    ok(view.every((d) => Math.abs(d) < 1), `the view is off by ${view}`);
+    // Move the tape above the program, and the output to a column of its own.
+    await p.drag([now[1].x + 200, now[1].y + 20], [now[1].x + 200, now[0].y + 30]);
+    [program, tape] = await at("program", "tape");
+    ok(tape.y < program.y && tape.x === program.x, "the tape is above the program");
+    const o = (await at("output"))[0];
+    await p.drag([o.x + 150, o.y + 20], [22, 400]);
+    [program, output] = await at("program", "output");
+    ok(output.x < program.x, "the output is to the left");
+    // What was written is still there, and the layout is remembered.
+    await p.open("code");
+    await p.run("await type('source', '1 2+')");
+    await sleep(300);
+    const whole = async () => (await at("program", "tape", "output", "code")).map((r) => Object.values(r).map(Math.round));
+    const before = await whole();
+    await p.run("location.reload()").catch(() => {});
+    await sleep(300);
+    await p.until("window.ppmp?.state");
+    eq(await whole(), before, "after a reload");
+    // The menu does the same without a mouse.
+    const menu = async (id, name) => {
+      await p.run(`await press($("menu-${id}"), "Enter"); await sleep(50); const item = [...document.querySelectorAll("[role=menuitem]")].find((x) => x.textContent === "${name}");
+        item.focus(); await press(item, "Enter"); await sleep(400);`);
+    };
+    await menu("output", "Move right");
+    ok((await at("output"))[0].x === (await at("program"))[0].x, "it moved into the next column");
+    await menu("tape", "Hide");
+    eq((await at("tape"))[0].w, 0, "it is hidden");
+    // Without the tape, programs run as before.
+    await p.speed(8);
+    await p.load("5s g1+s gp");
+    await p.click("play");
+    eq([await p.text("output"), (await p.state()).ended], ["6", true]);
+    await menu("program", "Enlarge");
+    ok((await at("program"))[0].w > 1300 && !(await at("output"))[0].w, "it has the whole page");
+    await p.run("$('toggle-program').click(); await sleep(50)");
+    ok((await at("output"))[0].w > 0, "the others are back");
+    await p.run("await press($('panels'), 'Enter'); await sleep(50); const item = [...document.querySelectorAll('[role=menuitem]')].at(-1); item.focus(); await press(item, 'Enter'); await sleep(400)");
+    ok((await at("tape"))[0].w > 500 && (await at("code"))[0].h < 60, "the first layout is back");
+  },
+
+  // A value flies from one view to the other and lands where the cell is.
+  async values_fly_between_the_views(p) {
+    await p.load("5 6s g");
+    const r = await p.run(`
+      const s = ppmp.scene, r = (v) => [Math.round(v.x), Math.round(v.y)];
+      s.show((await ppmp.ask("go", { steps: 2, resume: true })));
+      const next = await ppmp.ask("go", { steps: 1, resume: true }), { box } = s.tower.find((e) => e.index === 1);
+      s.play(next, 1e9);
+      const goal = r(s.tape.toCanvas(s.tape.spot(0)));
+      for (const f of s.motion.parts) f(0.3);
+      const away = box.away;
+      s.draw();
+      for (const f of s.motion.parts) f(0.5999);
+      const end = r(s.toCanvas(box.position));
+      s.finish();
+      const back = await ppmp.ask("go", { steps: 1, resume: true });
+      s.play(back, 1e9);
+      for (const f of s.motion.parts) f(0.031);
+      const start = r(s.toCanvas(s.tower.find((e) => e.index === 1).box.position)), from = r(s.tape.toCanvas(s.tape.spot(0)));
+      s.finish();
+      const still = s.tower.every((e) => !e.box.away);
+      $("restart").click(); await ppmp.idle();
+      return { goal, end, away, start, from, still };`);
+    const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 6;
+    ok(r.away && near(r.end, r.goal), `it lands at ${r.end}, and the cell is at ${r.goal}`);
+    ok(near(r.start, r.from) && r.still, `it starts at ${r.start}, and the cell is at ${r.from}`);
+  },
+
+  async the_tape_can_be_pulled(p) {
+    const r = await p.rect("view-tape"), middle = () => p.run("return ppmp.scene.tape.middle");
+    await p.drag([r.x + 600, r.y + 60], [r.x + 300, r.y + 60]);
+    const at = await middle();
+    ok(at > 2, `the middle is ${at}`);
+    ok(await p.run("return !$('value')"), "a pull is not a click");
+    for (let i = 0; i < 12; i++) await p.drag([r.x + 700, r.y + 60], [r.x + 20, r.y + 60]);
+    ok(await middle() <= 40 && await p.run("return ppmp.scene.tape.middle + ppmp.scene.tape.half") <= 40.01, "it stops where the cells are not known");
+  },
+
+  async light_and_dark(p) {
+    const now = () => p.run("return [document.documentElement.classList.contains('dark'), getComputedStyle($('panel-output')).backgroundColor, ppmp.scene.shadows.opacity]");
+    const light = await now();
+    eq(light[0], false);
+    await p.click("theme");
+    const dark = await now();
+    ok(dark[0] && dark[1] !== light[1] && dark[2] !== light[2], `${light} became ${dark}`);
+    await p.run("location.reload()").catch(() => {});
+    await sleep(300);
+    await p.until("window.ppmp?.state");
+    eq(await now(), dark, "it is remembered");
+    await p.click("theme");
+    eq(await now(), light);
+    await p.run("localStorage.removeItem('ppmp.theme')");
+  },
+
+  async dark_like_the_system(p) {
+    eq(await p.run("return [document.documentElement.classList.contains('dark'), ppmp.scene.theme.shadow === ppmp.scene.shadows.opacity, $('theme').ariaLabel]"), [true, true, "Light mode"]);
+  },
+
+  async the_source_has_colours(p) {
+    await p.open("code");
+    const source = '# \u00e9 comment "x"\n"a#\\"<b>" 12+:s{w}$';
+    await p.load(source);
+    const parts = () => p.run("return [...$('colours').querySelectorAll('.th-token')].map((e) => [e.textContent, e.className.replace('th-token th-', '')])");
+    eq(await parts(), [['# \u00e9 comment "x"', "comment"], ['"a#\\"<b>"', "string"], ["12", "number"], ["+", "operator"], [":", "variable"], ["s", "property"], ["{", "keyword"], ["w", "function"], ["}", "keyword"], ["$", "variable"]]);
+    eq(await p.run("return $('colours').textContent"), source + "\n", "the same text as in the field");
+    // The next operation is marked, also after a letter of two bytes.
+    const here = () => p.run("return [...$('colours').querySelectorAll('.here')].map((e) => e.textContent).join()");
+    eq(await here(), '"a#\\"<b>"');
+    await p.click("step");
+    eq(await here(), "12");
+    // The letters lie where the cursor thinks they are.
+    const r = await p.run("const f = (e) => { const s = getComputedStyle(e), r = e.getBoundingClientRect(); return [r.x, r.y, r.width, s.fontSize, s.fontFamily, s.lineHeight, s.padding, s.letterSpacing]; }; return [f($('colours')), f($('source'))]");
+    eq(r[0], r[1]);
   },
 };
-const options = { reduced_motion: { calm: true }, a_small_window: { width: 390, height: 800 } };
+const options = { reduced_motion: { calm: true }, a_small_window: { width: 390, height: 800 }, dark_like_the_system: { dark: true } };
 
 let passed = 0, failed = 0;
 const left = Object.keys(tests).filter((n) => n.includes(pattern));
@@ -485,4 +676,4 @@ async function work() {
 }
 await Promise.all(Array.from({ length: Math.min(3, left.length) }, work));
 console.log(`${passed} visualizer tests passed, ${failed} failed`);
-process.exitCode = failed ? 1 : 0;
+process.exit(failed ? 1 : 0);

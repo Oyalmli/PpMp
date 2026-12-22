@@ -1,29 +1,29 @@
-// The scene: the code as a floor of tiles, the stack as a tower and the
-// memory as a row of columns.
-//
-// `show` puts the scene in a state at once. `play` moves it from the state it
-// is in to the next one. A movement only decides how the parts get there:
-// when it ends, or is cut short, `show` puts everything where it belongs.
+// The stage: the program with its stack, and the tape. Two views on one
+// canvas, and the movements that go from one state to the next.
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { Text3, textMaterial, quad, GLYPH } from "./text3d.js";
-import { digits, isNegative, label } from "./values.js";
+import { Text3, textMaterial, keyMaterial, fontReady, quad, GLYPH } from "./text3d.js";
+import { toy, toys, toon, freeToy, disc, pin, line, lineColor } from "./toon.js";
+import { groupOf } from "./groups.js";
+import { Tape, VALUE, heightOf, valueColor } from "./tape.js";
+import { digits, label } from "./values.js";
+import { View } from "./view.js";
 
-const COLOR = {
-  night: 0x10171b, ground: 0x131c21, tile: 0x435963, tileHere: 0x7a5312,
-  platform: 0x24424a, platformOn: 0xffb648, ink: 0xe4ecec, dim: 0x8ba0a6,
-  box: 0xece6d8, boxInk: 0x1a2226, column: 0x79b3aa, below: 0xd0906e, rail: 0x466069,
-  pointer: 0xffb648, marker: 0x74e6d4, stop: 0xe5484d, yes: 0x7fce8c, no: 0xf08a80, call: 0xc3a6ff,
+const HERE = 0x2b7fff;  // the pointer and the key it stands on
+const STOP = 0xfb2c36;  // breakpoints
+const CALL = 0x8e51ff;  // blocks that run and calls that wait
+const THEMES = {
+  light: { line: 0x18181b, board: 0x3f3f46, block: 0x5d5672, note: 0x71717a, shadow: 0.13, sky: 1.4, sun: 1.85, belt: 0x3f3f46 },
+  dark: { line: 0x09090b, board: 0x3f3f46, block: 0x5d5672, note: 0xa1a1aa, shadow: 0.45, sky: 1.25, sun: 1.75, belt: 0x3f3f46 },
 };
 
-const PITCH = 0.92;     // from one box in the tower to the next
-const SHOWN = 10;       // boxes in the tower
-const CELL = 1.75;      // from one column to the next
-const HALF = 9;         // columns on each side of the middle
-const RAIL_Y = 3.1;     // how high the row of memory is
+const PITCH = 0.92;     // from one box of the tower to the next
+const SHOWN = 10;       // boxes of the tower that are shown
 const ARCS = 12;        // waiting calls drawn
-const LINE = 1.12;      // from one source line to the next, in tiles
+const LINE = 1.2;       // from one source line to the next, in keys
+const HELD = 0.1;       // how far down the key at the pointer is
+const BACK = new THREE.Vector3(0, 0.92, 1).normalize();
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -42,26 +42,38 @@ function hop(a, b, t, high) {
 const boxShapes = new Map();
 function boxShape(width) {
   const key = Math.round(width * 8);
-  if (!boxShapes.has(key)) boxShapes.set(key, new RoundedBoxGeometry(key / 8, 0.8, 0.9, 3, 0.1));
+  if (!boxShapes.has(key)) boxShapes.set(key, new RoundedBoxGeometry(key / 8, 0.86, 0.9, 4, 0.14));
   return boxShapes.get(key);
 }
+
+const KEY = 0.36;       // the height of a key
+
+/** A key: narrower at the top. */
+const keyShape = (() => {
+  const shape = new RoundedBoxGeometry(0.94, KEY, 1.02, 4, 0.12), p = shape.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const up = clamp(p.getY(i) / KEY + 0.5, 0, 1);
+    p.setX(i, p.getX(i) - Math.sign(p.getX(i)) * 0.055 * up);
+    p.setZ(i, p.getZ(i) - Math.sign(p.getZ(i)) * 0.055 * up);
+  }
+  return shape;
+})();
+const boardShape = new RoundedBoxGeometry(1, 0.4, 1, 4, 0.16);
 
 /** A value: a box with its number or text on the front and the back. */
 class Box extends THREE.Group {
   constructor(value, mode) {
     super();
-    this.material = new THREE.MeshStandardMaterial({ color: COLOR.box, roughness: 0.62, transparent: false });
-    this.ink = textMaterial(COLOR.boxInk);
-    this.body = new THREE.Mesh(boxShape(1), this.material);
-    this.body.castShadow = this.body.receiveShadow = true;
+    this.ink = textMaterial(VALUE.ink);
+    this.body = toy(boxShape(1), toon(VALUE.number));
     this.body.userData.box = this;
     this.front = new Text3(this.ink);
-    this.front.position.z = 0.46;
+    this.front.position.z = 0.455;
     this.back = new THREE.Mesh(this.front.geometry, this.ink);
     this.back.raycast = () => {};
     this.back.renderOrder = 2;
     this.back.frustumCulled = false;
-    this.back.position.z = -0.46;
+    this.back.position.z = -0.455;
     this.back.rotation.y = Math.PI;
     this.add(this.body, this.front, this.back);
     this.write(value, mode);
@@ -74,178 +86,99 @@ class Box extends THREE.Group {
     // Longer than its label shows: still a little wider for every doubling.
     const more = text.includes("\u2026") ? Math.log2(Math.max(1, digits(value) / 13)) * 0.18 : 0;
     this.width = clamp(0.62 + n * 0.3 + more, 1.1, 7);
-    this.body.geometry = boxShape(this.width);
-    this.front.set(text, 0.52, this.width - 0.3);
+    this.body.geometry = this.body.line.geometry = boxShape(this.width);
+    this.front.set(text, 0.6, this.width - 0.3);
+    this.tint(valueColor(value, mode));
   }
 
-  tint(color) { this.material.color.set(color); }
+  tint(color) { this.body.material.color.set(color); }
 
   fade(opacity) {
-    this.material.transparent = opacity < 1;
-    this.material.opacity = this.ink.opacity = opacity;
+    const { material, line } = this.body;
+    material.transparent = opacity < 1;
+    material.opacity = this.ink.opacity = opacity;
+    line.visible = opacity === 1;
   }
 
   free() {
     this.removeFromParent();
-    this.material.dispose();
+    freeToy(this.body);
     this.ink.dispose();
     this.front.geometry.dispose();
   }
 }
 
-const heightOf = (v) => {
-  if (v === "0") return 0.08;
-  const h = 0.5 + 0.45 * Math.log2(1 + digits(v));
-  return isNegative(v) ? -Math.min(h, 2.5) : Math.min(h, 5.5);
-};
-
-const unitBox = new THREE.BoxGeometry(1, 1, 1);
-
-/** A cell of the memory. Its height grows with the number of digits. */
-class Column extends THREE.Group {
-  constructor(inks) {
-    super();
-    this.body = new THREE.Mesh(unitBox, new THREE.MeshStandardMaterial({ color: COLOR.column, roughness: 0.7 }));
-    this.body.castShadow = this.body.receiveShadow = true;
-    this.body.userData.column = this;
-    this.name3 = new Text3(inks.dim);
-    this.front = new Text3(inks.dark);
-    this.back = new THREE.Mesh(this.front.geometry, inks.dark);
-    this.back.rotation.y = Math.PI;
-    this.back.raycast = () => {};
-    this.back.renderOrder = 2;
-    this.back.frustumCulled = false;
-    this.add(this.body, this.name3, this.front, this.back);
-  }
-
-  write(value, mode) {
-    if (value === this.value && mode === this.mode) return;
-    this.value = value;
-    this.mode = mode;
-    this.front.visible = this.back.visible = value !== "0";
-    if (value !== "0") this.front.set(label(value, mode, 7), 0.62, 1.32);
-    this.body.material.color.set(value === "0" ? COLOR.rail : isNegative(value) ? COLOR.below : COLOR.column);
-    this.stand(heightOf(value));
-  }
-
-  stand(h) {
-    this.high = h;
-    const size = Math.max(Math.abs(h), 0.02);
-    this.body.scale.set(1.42, size, 0.95);
-    this.body.position.y = h / 2;
-    for (const [face, z] of [[this.front, 0.485], [this.back, -0.485]]) {
-      face.position.set(0, h / 2, z);
-      face.scale.setScalar(clamp(size / 0.6, 0.01, 1));
-    }
-    this.name3.position.set(0, h < 0 ? 0.36 : -0.36, 0.5);
-  }
-
-  free() {
-    this.removeFromParent();
-    this.body.material.dispose();
-    this.front.geometry.dispose();
-    this.name3.geometry.dispose();
-  }
-}
-
-export class Scene {
-  /** outputAt() gives the middle of the output panel in page coordinates. */
-  constructor(canvas, kinds, outputAt) {
+export class Scene extends View {
+  /** `places` are the elements the two views are drawn in. outputAt() gives
+   *  the middle of the output panel in page coordinates. */
+  constructor(canvas, places, kinds, outputAt) {
+    super(places.program, 24);
     this.canvas = canvas;
     this.kinds = kinds;
     this.outputAt = outputAt;
     this.mode = "auto";
     this.follow = false;
+    this.moved = false;       // someone turned the view
+    this.onMoved = () => {};
     this.breaks = new Set();
     this.dirty = true;
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    this.renderer.setClearColor(0, 0);
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.autoClear = false;
+    this.renderer.setScissorTest(true);
 
-    const scene = this.scene = new THREE.Scene();
-    scene.background = new THREE.Color(COLOR.night);
-    scene.fog = new THREE.Fog(COLOR.night, 60, 150);
-    this.camera = new THREE.PerspectiveCamera(38, 1, 0.1, 400);
-    this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.tape = new Tape(places.tape);
+    this.views = { program: this, tape: this.tape };
+
+    const { scene } = this;
+    this.light(v3(-13, 32, 12), 26);
+    this.controls = new OrbitControls(this.camera, places.program);
+    this.controls.maxPolarAngle = Math.PI * 0.48;
     this.controls.minDistance = 4;
-    this.controls.maxDistance = 120;
+    this.controls.maxDistance = 400;
     this.controls.addEventListener("change", () => { this.dirty = true; });
+    this.controls.addEventListener("start", () => {
+      this.goal = undefined;
+      this.moved = true;
+      this.onMoved();
+    });
 
-    scene.add(new THREE.HemisphereLight(0xdcebf0, 0x2a3a42, 1.8));
-    const sun = this.sun = new THREE.DirectionalLight(0xfff1dc, 2.6);
-    sun.position.set(-14, 30, 22);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.03;
-    Object.assign(sun.shadow.camera, { left: -32, right: 32, top: 28, bottom: -28, near: 1, far: 90 });
-    scene.add(sun);
-
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.MeshStandardMaterial({ color: COLOR.ground, roughness: 1 }));
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.02;
-    ground.receiveShadow = true;
-    ground.raycast = () => {};
-    scene.add(ground);
-
-    this.inks = { dim: textMaterial(COLOR.dim), dark: textMaterial(COLOR.boxInk), light: textMaterial(COLOR.ink) };
+    this.note = textMaterial(0);  // writing on the ground
     this.code = new THREE.Group();
     scene.add(this.code);
 
-    // The program pointer.
-    this.pointer = new THREE.Group();
-    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.24), new THREE.MeshBasicMaterial({ color: COLOR.pointer }));
-    gem.scale.y = 1.5;
-    this.pointer.add(gem, new THREE.PointLight(COLOR.pointer, 5, 7, 1.8));
+    this.pointer = pin(HERE);
     scene.add(this.pointer);
 
     // The tower stands on a plate that says how much is below it.
     const plate = this.plate = new THREE.Group();
-    const slab = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.8, 0.3, 48), new THREE.MeshStandardMaterial({ color: COLOR.rail, roughness: 0.8 }));
-    slab.position.y = 0.15;
-    slab.receiveShadow = slab.castShadow = true;
-    slab.raycast = () => {};
-    this.plateText = new Text3(this.inks.light, 40);
-    this.plateText.position.set(0, 0.36, 3.3);
-    this.plateText.rotation.x = -0.9;
-    plate.add(slab, this.plateText);
+    this.slab = toy(disc(2.1, 0.3, 0.1), toon(0));
+    this.slab.traverse((o) => { o.raycast = () => {}; });
+    this.plateText = new Text3(this.note, 40);
+    this.plateText.position.set(0, 0.32, 2.55);
+    this.plateText.rotation.x = -0.7;
+    plate.add(this.slab, this.plateText);
     scene.add(plate);
     this.tower = []; // {box, index}
-
-    // The memory.
-    const row = this.row = new THREE.Group();
-    const rail = new THREE.Mesh(unitBox, new THREE.MeshStandardMaterial({ color: COLOR.rail, roughness: 0.8 }));
-    rail.scale.set((2 * HALF + 1) * CELL, 0.12, 1.1);
-    rail.position.y = -0.06;
-    rail.castShadow = rail.receiveShadow = true;
-    rail.raycast = () => {};
-    row.add(rail);
-    this.columns = new Map(); // by position after `origin`
-    this.origin = 0n;
-    this.middle = 0;          // the position in the middle of the row
-    this.cells = new Map();
-    this.marker = new THREE.Group();
-    const arrow = this.arrow = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.7, 4), new THREE.MeshStandardMaterial({ color: COLOR.marker, emissive: COLOR.marker, emissiveIntensity: 0.45, flatShading: true }));
-    arrow.position.set(0, -0.98, 0.55);
-    arrow.castShadow = true;
-    const mp = this.markerText = new Text3(textMaterial(COLOR.marker));
-    mp.set("MP", 0.44);
-    this.marker.add(arrow, mp);
-    row.add(this.marker);
-    scene.add(row);
+    this.room = 3.4; // the height of the tower that is in view
 
     // Arcs back to the calls that wait.
     this.arcs = new THREE.Group();
-    this.arcMaterial = new THREE.MeshBasicMaterial({ color: COLOR.call });
-    this.arcText = new Text3(textMaterial(COLOR.call));
+    this.arcMaterial = toon(CALL);
+    this.arcLine = line(undefined, 0.025);
+    this.arcText = new Text3(textMaterial(CALL));
+    this.arcText.material.depthTest = false;
+    this.arcText.renderOrder = 5;
     scene.add(this.arcs, this.arcText);
     this.arcKey = "";
 
     this.ruler = new THREE.Group();
-    const inkBar = new THREE.MeshBasicMaterial({ color: COLOR.pointer });
+    const inkBar = new THREE.MeshBasicMaterial({ color: HERE });
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
     this.rulerBar = new THREE.Mesh(unitBox, inkBar);
     this.rulerEnds = [new THREE.Mesh(unitBox, inkBar), new THREE.Mesh(unitBox, inkBar)];
     this.ruler.add(this.rulerBar, ...this.rulerEnds);
@@ -253,107 +186,136 @@ export class Scene {
     scene.add(this.ruler);
 
     this.ray = new THREE.Raycaster();
-    this.resize();
+    this.setTheme("light");
+    fontReady().then(() => { this.dirty = true; });
+  }
+
+  setTheme(name) {
+    const theme = this.theme = THEMES[name];
+    lineColor.set(theme.line);
+    this.slab.material.color.set(theme.board);
+    this.tape.belt.material.color.set(theme.belt);
+    this.board?.material.color.set(theme.board);
+    this.note.color.set(theme.note);
+    this.arcText.material.color.set(name === "dark" ? 0xa684ff : CALL);
+    for (const view of [this, this.tape]) {
+      view.shadows.opacity = theme.shadow;
+      view.sky.intensity = theme.sky;
+      view.sun.intensity = theme.sun;
+    }
+    this.lit = undefined;
+    if (this.program) this.#light(...this.glow);
+    this.dirty = true;
   }
 
   // ---------------------------------------------------------------- code
 
-  /** Builds the floor for a program. */
+  /** Builds the keyboard for a program. */
   setProgram(program, source) {
     this.finish();
     this.program = program;
     const { ops, blocks } = program;
     const bytes = new TextEncoder().encode(source), decode = new TextDecoder();
-    for (const child of [...this.code.children]) {
-      child.geometry.dispose();
-      child.material.dispose();
-      child.dispose?.();
-      child.removeFromParent();
-    }
+    for (const mesh of [this.tiles, this.platforms, this.stops]) mesh?.free();
+    if (this.targets) this.targets.dispose(), this.targets.removeFromParent();
+    if (this.writing) this.writing.geometry.dispose(), this.writing.material.dispose(), this.writing.removeFromParent();
+    if (this.board) freeToy(this.board), this.board.removeFromParent();
 
-    // Where every tile is, in tiles.
-    let maxLine = 1, maxCol = 8;
+    // Where every key is, in keys. Empty space around the code is left out.
+    let firstLine = Infinity, lastLine = 1, firstCol = Infinity, lastCol = 1;
     for (const op of ops) {
       op.text = decode.decode(bytes.subarray(op.start, op.start + op.len)).split("\n")[0];
       op.wide = Math.max(1, [...op.text].length);
       op.level = 0;
       op.block = -1;
-      maxLine = Math.max(maxLine, op.line);
-      maxCol = Math.max(maxCol, op.col - 1 + op.wide);
+      firstLine = Math.min(firstLine, op.line);
+      lastLine = Math.max(lastLine, op.line);
+      firstCol = Math.min(firstCol, op.col - 1);
+      lastCol = Math.max(lastCol, op.col - 1 + op.wide);
     }
+    if (!ops.length) firstLine = firstCol = 0;
+    const lines = lastLine - firstLine + 1, cols = lastCol - firstCol;
     blocks.forEach(([open, close], b) => {
       for (let i = open; i <= close; i++) ops[i].level++, ops[i].block = b;
     });
     const deepest = ops.reduce((m, op) => Math.max(m, op.level), 0);
-    const step = Math.min(0.42, 3 / Math.max(1, deepest));
-    const scale = clamp(Math.min(1.3, 25 / maxCol, 13 / (maxLine * LINE)), 0.3, 1.3);
-    const place = (op) => v3(op.col - 1 + op.wide / 2 - maxCol / 2, op.level * step, (op.line - (maxLine + 1) / 2) * LINE);
+    const step = Math.min(0.3, 2.4 / Math.max(1, deepest));
+    const scale = clamp(Math.min(1.3, 25 / cols, 13 / (lines * LINE)), 0.3, 1.3);
+    const across = (col) => col - firstCol - cols / 2, along = (at) => (at - (firstLine + lastLine) / 2) * LINE;
     this.code.scale.setScalar(scale);
-    this.size = { x: maxCol * scale / 2, z: maxLine * LINE * scale / 2 };
+    this.size = { x: (cols / 2 + 0.35) * scale, z: (lines * LINE / 2 + 0.35) * scale };
 
-    // One mesh holds all tiles, one all platforms and one all characters.
-    const m = new THREE.Matrix4(), none = new THREE.Quaternion();
-    const tiles = this.tiles = new THREE.InstancedMesh(unitBox.clone(), new THREE.MeshStandardMaterial({ roughness: 0.75 }), Math.max(1, ops.length));
-    tiles.count = ops.length;
+    this.board = toy(boardShape, toon(this.theme.board, v3(cols - 0.3, 0, lines * LINE - 0.3)), { stretch: v3(cols - 0.3, 0, lines * LINE - 0.3) });
+    this.board.position.y = 0.2;
+    this.board.visible = ops.length > 0;
+    this.board.traverse((o) => { o.raycast = () => {}; });
+    const top = 0.4; // of the board
+
+    // One mesh holds all keys, one all platforms and one all characters.
+    const m = new THREE.Matrix4(), color = new THREE.Color();
+    const tiles = this.tiles = toys(keyShape, toon(0xffffff, "each"), ops.length);
+    const targets = this.targets = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.board.material, Math.max(1, ops.length));
+    targets.visible = false;  // seen only by the mouse
+    targets.count = ops.length;
     ops.forEach((op, i) => {
-      op.at = place(op);
-      m.compose(v3(op.at.x, op.at.y + 0.1, op.at.z), none, v3(op.wide - 0.1, 0.2, 0.92));
-      tiles.setMatrixAt(i, m);
-      tiles.setColorAt(i, new THREE.Color(COLOR.tile));
+      op.at = v3(across(op.col - 1) + op.wide / 2, top + op.level * step, along(op.line));
+      tiles.setMatrixAt(i, m.makeTranslation(op.at.x, op.at.y + KEY / 2, op.at.z));
+      tiles.stretch(i, op.wide - 1, 0, 0);
+      tiles.setColorAt(i, color.set(groupOf(this.kinds[op.kind]).color));
+      targets.setMatrixAt(i, m.compose(v3(op.at.x, op.at.y + KEY / 2, op.at.z), new THREE.Quaternion(), v3(op.wide - 0.05, KEY, 1)));
     });
+    this.code.add(targets);
     this.code.updateMatrixWorld(true);
-    for (const op of ops) op.top = this.code.localToWorld(v3(op.at.x, op.at.y + 0.2, op.at.z));
+    for (const op of ops) op.top = this.code.localToWorld(v3(op.at.x, op.at.y + KEY, op.at.z));
 
     const slabs = [];
     blocks.forEach(([open, close], b) => {
-      const lines = new Map();
+      const spans = new Map();
       for (let i = open; i <= close; i++) {
-        const op = ops[i], x0 = op.col - 1 - maxCol / 2, x1 = x0 + op.wide;
-        const span = lines.get(op.line) ?? [x0, x1];
-        lines.set(op.line, [Math.min(span[0], x0), Math.max(span[1], x1)]);
+        const op = ops[i], x0 = across(op.col - 1), x1 = x0 + op.wide;
+        const span = spans.get(op.line) ?? [x0, x1];
+        spans.set(op.line, [Math.min(span[0], x0), Math.max(span[1], x1)]);
       }
       const level = ops[open].level;
-      for (const [line, [x0, x1]] of lines) slabs.push({ b, level, x0, x1, z: (line - (maxLine + 1) / 2) * LINE });
+      for (const [at, [x0, x1]] of spans) slabs.push({ b, level, x0, x1, z: along(at) });
     });
-    const platforms = this.platforms = new THREE.InstancedMesh(unitBox.clone(), new THREE.MeshStandardMaterial({ roughness: 0.85 }), Math.max(1, slabs.length));
-    platforms.count = slabs.length;
+    const platforms = this.platforms = toys(new RoundedBoxGeometry(1, 0.5, 1, 3, 0.12), toon(0xffffff, "each"), slabs.length, { thick: 0.025 });
     slabs.forEach((s, i) => {
       const pad = Math.max(0.01, 0.1 - s.level * 0.02);
-      m.compose(v3((s.x0 + s.x1) / 2, (s.level - 0.5) * step, s.z), none, v3(s.x1 - s.x0 + pad * 2, step, LINE + pad));
-      platforms.setMatrixAt(i, m);
+      platforms.setMatrixAt(i, m.makeTranslation((s.x0 + s.x1) / 2, top + s.level * step - 0.25, s.z));
+      platforms.stretch(i, s.x1 - s.x0 + pad * 2 - 1, 0, LINE + pad - 1);
+      platforms.setColorAt(i, color.set(this.theme.block));
     });
-    platforms.raycast = () => {};
     this.slabs = slabs;
     this.lit = undefined;
 
     const glyphs = ops.reduce((n, op) => n + op.wide, 0);
-    const pos = new Float32Array(glyphs * 18), uv = new Float32Array(glyphs * 12);
+    const pos = new Float32Array(glyphs * 18), uv = new Float32Array(glyphs * 12), key = new Float32Array(glyphs * 6);
     let at = 0;
-    for (const op of ops) {
+    ops.forEach((op, i) => {
       let x = op.at.x - op.wide / 2;
-      const h = 0.8, w = h * GLYPH;
+      const h = 0.72, w = h * GLYPH;
       for (const ch of op.text) {
-        quad(pos, uv, at++, ch, x + 0.5 - w / 2, -op.at.z - h / 2, w, h, op.at.y + 0.215, true);
+        key.fill(i, at * 6, at * 6 + 6);
+        quad(pos, uv, at++, ch, x + 0.5 - w / 2, -op.at.z - h / 2, w, h, op.at.y + KEY + 0.012, true);
         x++;
       }
-    }
+    });
     const shape = new THREE.BufferGeometry();
     shape.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     shape.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-    const writing = new THREE.Mesh(shape, textMaterial(COLOR.ink));
+    shape.setAttribute("key", new THREE.BufferAttribute(key, 1));
+    const writing = this.writing = new THREE.Mesh(shape, keyMaterial(VALUE.ink));
     writing.raycast = () => {};
     writing.renderOrder = 1;
 
-    const stops = this.stops = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.2, 0.2, 0.09, 8), new THREE.MeshStandardMaterial({ color: COLOR.stop, emissive: COLOR.stop, emissiveIntensity: 0.35 }), Math.max(1, ops.length));
-    stops.raycast = () => {};
-    stops.castShadow = true;
-    for (const mesh of [tiles, platforms]) mesh.castShadow = mesh.receiveShadow = true;
-    this.code.add(platforms, tiles, writing, stops);
+    this.stops = toys(new THREE.SphereGeometry(0.17, 20, 14), toon(STOP, "each"), ops.length, { thick: 0.03 });
+    this.code.add(this.board, platforms, tiles, writing, this.stops);
 
     this.here = undefined;
-    this.towerAt = v3(Math.max(this.size.x, 7.4) - 1.7, 0.3, -this.size.z - 3.3);
+    this.towerAt = v3(this.size.x + 3.1, 0.3, Math.min(0, this.size.z - 2.6));
     this.plate.position.set(this.towerAt.x, 0, this.towerAt.z);
-    this.row.position.set(this.towerAt.x - 7.6, RAIL_Y, -this.size.z - 6.6);
+    this.room = 3.4;
     this.setBreaks(this.breaks);
     this.forget();
   }
@@ -362,14 +324,13 @@ export class Scene {
     this.breaks = ops;
     if (!this.program) return;
     const m = new THREE.Matrix4();
-    const standing = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, Math.PI / 8, 0));
     let n = 0;
     for (const i of ops) {
       const op = this.program.ops[i];
       if (!op) continue;
-      this.stops.setMatrixAt(n++, m.compose(v3(op.at.x - op.wide / 2 + 0.2, op.at.y + 0.42, op.at.z - 0.36), standing, v3(1.1, 1, 1.1)));
+      this.stops.setMatrixAt(n++, m.makeTranslation(op.at.x - op.wide / 2 + 0.16, op.at.y + KEY + 0.02, op.at.z - 0.36));
     }
-    this.stops.count = n;
+    this.stops.count = this.stops.line.count = n;
     this.stops.instanceMatrix.needsUpdate = true;
     this.dirty = true;
   }
@@ -380,29 +341,43 @@ export class Scene {
     const op = ops[Math.min(pc, ops.length - 1)];
     if (!op) return v3(0, 0.9, 0);
     const p = op.top.clone();
-    if (pc >= ops.length) p.x += (op.wide / 2 + 0.8) * this.code.scale.x;
-    p.y += 0.62;
+    if (pc >= ops.length) p.x += (op.wide / 2 + 0.75) * this.code.scale.x;
+    p.y += 0.14;
     return p;
+  }
+
+  /** Holds the key at the pointer this far down. */
+  #hold(down) {
+    const op = this.program.ops[this.here];
+    if (!op) return;
+    this.tiles.setMatrixAt(this.here, new THREE.Matrix4().makeTranslation(op.at.x, op.at.y + KEY / 2 - down, op.at.z));
+    this.tiles.instanceMatrix.needsUpdate = true;
+    this.writing.material.held.value.set(this.here, down);
   }
 
   #mark(pc) {
     if (this.here === pc) return;
-    const color = new THREE.Color(), n = this.program.ops.length;
-    if (this.here < n) this.tiles.setColorAt(this.here, color.set(COLOR.tile));
-    if (pc < n) this.tiles.setColorAt(pc, color.set(COLOR.tileHere));
-    if (this.tiles.instanceColor) this.tiles.instanceColor.needsUpdate = true;
+    const color = new THREE.Color(), { ops } = this.program, was = ops[this.here];
+    if (was) {
+      this.#hold(0);
+      this.tiles.setColorAt(this.here, color.set(groupOf(this.kinds[was.kind]).color));
+    }
     this.here = pc;
+    this.writing.material.held.value.set(-1, 0);
+    if (ops[pc]) this.tiles.setColorAt(pc, color.set(HERE));
+    if (this.tiles.instanceColor) this.tiles.instanceColor.needsUpdate = true;
   }
 
   /** Lights the platform of a block: `glow` is 0 to 1. */
   #light(block, glow) {
+    this.glow = [block, glow];
     const key = `${block} ${glow.toFixed(2)}`;
     if (this.lit === key) return;
     this.lit = key;
-    const off = new THREE.Color(COLOR.platform), on = new THREE.Color(COLOR.platformOn), c = new THREE.Color();
+    const off = new THREE.Color(this.theme.block), on = new THREE.Color(CALL), c = new THREE.Color();
     this.slabs.forEach((s, i) => {
-      c.copy(off).multiplyScalar(0.8 + 0.28 * s.level);
-      this.platforms.setColorAt(i, s.b === block ? c.lerp(on, glow * 0.75) : c);
+      c.copy(off).multiplyScalar(0.8 + 0.2 * s.level);
+      this.platforms.setColorAt(i, s.b === block ? c.lerp(on, glow) : c);
     });
     if (this.platforms.instanceColor) this.platforms.instanceColor.needsUpdate = true;
   }
@@ -410,7 +385,7 @@ export class Scene {
   // --------------------------------------------------------------- tower
 
   #towerSpot(index, floor = this.floor) {
-    return v3(this.towerAt.x, this.towerAt.y + 0.42 + (index - floor) * PITCH, this.towerAt.z);
+    return v3(this.towerAt.x, this.towerAt.y + 0.45 + (index - floor) * PITCH, this.towerAt.z);
   }
 
   #newBox(value, index) {
@@ -425,50 +400,18 @@ export class Scene {
 
   #rest(entry, floor) {
     const { box, index } = entry;
+    this.#away(box, false);
     box.position.copy(this.#towerSpot(index, floor));
     box.rotation.set(0, 0, 0);
     // Boxes that go below the plate or come from there shrink at its edge.
     box.scale.setScalar(clamp(index - floor + 1, 0.001, 1));
   }
 
-  // -------------------------------------------------------------- memory
-
-  #rel(pos) { return Number(BigInt(pos) - this.origin); }
-  #cellX(rel) { return (rel - this.middle) * CELL; }
-  #cellSpot(rel) { return this.row.localToWorld(v3(this.#cellX(rel), 0, 0)); }
-
-  /** Makes sure that the columns that can be seen exist, and only those. */
-  #placeColumns() {
-    const from = Math.ceil(this.middle - HALF - 0.5), to = Math.floor(this.middle + HALF + 0.5);
-    for (const [rel, col] of this.columns) {
-      if (rel >= from && rel <= to) continue;
-      this.columns.delete(rel);
-      (this.spare ??= []).push(col);
-      col.visible = false;
-    }
-    for (let rel = from; rel <= to; rel++) {
-      let col = this.columns.get(rel);
-      if (!col) {
-        col = this.spare?.pop() ?? new Column(this.inks);
-        col.visible = true;
-        col.rel = rel;
-        col.named = undefined;
-        this.columns.set(rel, col);
-        this.row.add(col);
-        col.write(this.cells.get(rel) ?? "0", this.mode);
-      }
-      const name = String(this.origin + BigInt(rel));
-      if (col.named !== name) col.name3.set(col.named = name, 0.44, 1.6);
-      const x = this.#cellX(rel);
-      col.position.x = x;
-      col.scale.setScalar(clamp(HALF + 0.5 - Math.abs(rel - this.middle), 0.001, 1));
-    }
-  }
-
-  /** The middle of the row that keeps position `rel` in sight. */
-  #middleFor(rel) {
-    const slack = 3; // farther to the right it would be behind the tower
-    return clamp(this.middle, rel - slack, rel + slack);
+  /** A box that is away is drawn over both views, on its way between them. */
+  #away(box, away) {
+    if (Boolean(box.away) === away) return;
+    box.away = away;
+    box.traverse((o) => o.layers.set(away ? 1 : 0));
   }
 
   // --------------------------------------------------------------- calls
@@ -494,14 +437,16 @@ export class Scene {
       const side = 0.25 + 0.12 * k; // keeps arcs over the same two tiles apart
       const mid = from.clone().lerp(to, 0.5).add(v3(0, lift * 1.9, side));
       const curve = new THREE.CubicBezierCurve3(from.clone(), from.clone().lerp(mid, 0.85).setX(from.x - 0.1), to.clone().lerp(mid, 0.85).setX(to.x + 0.1), to.clone());
-      const arc = new THREE.Mesh(new THREE.TubeGeometry(curve, 40, Math.max(0.018, 0.05 - k * 0.003), 5), this.arcMaterial);
-      arc.raycast = () => {};
+      const arc = new THREE.Mesh(new THREE.TubeGeometry(curve, 40, Math.max(0.03, 0.075 - k * 0.004), 10), this.arcMaterial);
+      const edge = new THREE.Mesh(arc.geometry, this.arcLine);
+      arc.raycast = edge.raycast = () => {};
+      arc.add(edge);
       this.arcs.add(arc);
       high = curve.getPoint(0.5);
       from = ops[this.program.blocks[ops[ret - 1].block]?.[0] ?? ret - 1].top;
     });
     this.arcText.set(state.depth === 1 ? "1 call waits" : `${state.depth} calls wait`, 0.42);
-    this.arcText.position.copy(high).add(v3(0, 0.4, 0));
+    this.arcText.position.copy(high).add(v3(0, 0.55, 0));
   }
 
   // --------------------------------------------------------------- state
@@ -510,9 +455,7 @@ export class Scene {
   forget() {
     for (const { box } of this.tower) box.free();
     this.tower = [];
-    this.origin = 0n;
-    this.middle = 0;
-    this.cells.clear();
+    this.tape.forget();
     this.arcKey = "";
     this.state = undefined;
   }
@@ -521,11 +464,11 @@ export class Scene {
     this.finish();
     this.mode = mode;
     for (const { box } of this.tower) box.write(box.value, mode);
-    for (const col of this.columns.values()) col.write(col.value, mode);
+    this.tape.setMode(mode);
     this.dirty = true;
   }
 
-  /** Puts the scene in this state. */
+  /** Puts both views in this state. */
   show(state) {
     this.motion = undefined;
     this.state = state;
@@ -538,10 +481,7 @@ export class Scene {
     for (let index = this.floor; index < state.sp; index++) {
       const value = state.stack[index - low];
       let entry = have.get(index);
-      if (entry && JSON.stringify(entry.box.value) !== JSON.stringify(value)) {
-        entry.box.write(value, this.mode);
-        entry.box.tint(COLOR.box);
-      }
+      if (entry && JSON.stringify(entry.box.value) !== JSON.stringify(value)) entry.box.write(value, this.mode);
       if (entry) have.delete(index);
       else {
         entry = { box: new Box(value, this.mode), index };
@@ -554,36 +494,17 @@ export class Scene {
     }
     for (const e of this.tower) if (!keep.includes(e)) e.box.free();
     this.tower = keep;
-    this.plateText.set(!state.sp ? "stack: empty" : this.floor ? `${this.floor} more below` : `stack: ${state.sp}`, 0.5);
+    this.plateText.set(!state.sp ? "empty stack" : this.floor ? `${this.floor.toLocaleString("en")} more below` : "stack", 0.5);
+    this.#makeRoom(Math.min(SHOWN, state.sp));
 
-    // The memory.
-    let rel = this.#rel(state.mp);
-    if (Math.abs(rel - this.middle) > 60 || Math.abs(rel) > 1e6) {
-      this.origin = BigInt(state.mp);
-      this.middle = rel = 0;
-      for (const col of this.columns.values()) col.visible = false;
-      this.spare = [...(this.spare ?? []), ...this.columns.values()];
-      this.columns.clear();
-    }
-    this.cells = new Map(state.cells.map(([i, v]) => [rel + i, v]));
-    this.middle = this.#middleFor(rel);
-    this.#placeColumns();
-    for (const [at, col] of this.columns) {
-      col.write(this.cells.get(at) ?? "0", this.mode);
-      col.stand(heightOf(col.value));
-    }
-    this.marker.position.set(this.#cellX(rel), 0, 0);
-    // It points from below, or from above to a cell that hangs down.
-    const above = isNegative(this.cells.get(rel) ?? "0");
-    this.arrow.rotation.x = above ? Math.PI : 0;
-    this.arrow.position.y = above ? 0.95 : -0.98;
-    this.markerText.position.set(0, above ? 1.65 : -1.72, 0.75);
+    this.tape.show(state);
 
     // The program pointer.
     this.pointer.position.copy(this.#spot(state.pc));
     this.#mark(state.pc);
+    this.#hold(HELD);
     const { ops } = this.program, block = ops[state.pc]?.block ?? -1;
-    this.#light(block, state.depth && block >= 0 ? 0.35 : 0);
+    this.#light(block, state.depth && block >= 0 ? 0.6 : 0);
     this.#drawCalls(state);
     this.dirty = true;
   }
@@ -674,12 +595,13 @@ export class Scene {
         e.box.visible = t < 1;
       });
     };
-    const flyTo = (e, target, a, b, small = 0.35, high = 3) => {
+    const flyTo = (e, target, a, b, small = 0.35, high = 3, away = true) => {
       if (!take(e)) return;
       let from;
       during(0, 1, (t) => { if (t < a) e.box.position.copy(spot(e.index)); });
       during(a, b, (t) => {
         from ??= e.box.position.clone();
+        if (away) this.#away(e.box, true);
         e.box.position.copy(hop(from, target(), smooth(t), high));
         e.box.scale.setScalar(lerp(1, small, t * t));
         e.box.visible = t < 1;
@@ -691,8 +613,9 @@ export class Scene {
       during(a, b, (t) => {
         from ??= source();
         e.box.visible = true;
-        e.box.position.copy(hop(from, spot(index), smooth(t), 2.4));
-        e.box.scale.setScalar(lerp(0.5, 1, smooth(t)));
+        this.#away(e.box, t < 1);
+        e.box.position.copy(hop(from, spot(index), smooth(t), 1.6));
+        e.box.scale.setScalar(lerp(0.8, 1, smooth(t)));
       });
     };
     const merge = (value) => {
@@ -768,26 +691,24 @@ export class Scene {
       });
     };
 
-    const rel = this.#rel(was.mp);
-    const cell = () => {
-      const p = this.#cellSpot(rel);
-      p.y += (this.columns.get(rel)?.high ?? 0) / 2;
-      p.z += 0.6;
-      return p;
-    };
-    const wasCell = this.cells.get(rel) ?? "0";
+    const { tape } = this, rel = tape.rel(was.mp);
+    const cell = () => this.#onTape(tape.spot(rel));
+    const mark = () => this.#onTape(tape.pinSpot());
+    const wasCell = tape.cells.get(rel) ?? "0";
     const newCell = next.cells.find(([i]) => BigInt(next.mp) + BigInt(i) === BigInt(was.mp))?.[1] ?? "0";
     const regrow = (a, b) => {
       let done = false;
       during(a, b, (t) => {
-        const col = this.columns.get(rel);
+        const col = tape.columns.get(rel);
         if (!col) return;
-        if (!done) done = true, col.write(newCell, this.mode);
+        if (!done && (newCell !== "0" || t >= 1)) done = true, col.write(newCell, this.mode);
         col.stand(lerp(heightOf(wasCell), heightOf(newCell), bounce(t)));
+        tape.mark(tape.at);
       });
     };
     const pulse = () => during(0.05, 0.7, (t) => {
-      this.columns.get(rel)?.stand(heightOf(wasCell) * (1 + 0.14 * Math.sin(t * Math.PI)));
+      tape.columns.get(rel)?.stand(heightOf(wasCell) * (1 + 0.14 * Math.sin(t * Math.PI)));
+      tape.mark(tape.at);
     });
     const output = () => this.#outputSpot();
     /** The middle of the platform a pointer names. */
@@ -798,7 +719,7 @@ export class Scene {
     const callBlock = (e) => {
       const b = Number(e?.box.value) - 1;
       if (!this.program.blocks[b]) return liftOff(e, 0.1, 0.7);
-      flyTo(e, () => platform(b + 1), 0.05, 0.6, 0.3, 2.6);
+      flyTo(e, () => platform(b + 1), 0.05, 0.6, 0.3, 2.6, false);
       during(0.55, 1, (t) => this.#light(b, lerp(1, 0.35, t)));
     };
 
@@ -838,23 +759,24 @@ export class Scene {
       break;
     }
     case "g": flyIn(added[0], n, cell, 0.03, DONE); break;
-    case "m": flyIn(added[0], n, () => this.#markerSpot(), 0.03, DONE); break;
+    case "m": flyIn(added[0], n, mark, 0.03, DONE); break;
     case "s":
-      flyTo(box(0), cell, 0.03, 0.6, 0.8);
+      flyTo(box(0), cell, 0.03, 0.6, 1);
       regrow(0.6, 0.95);
       break;
-    case "t": case "j": flyTo(box(0), () => this.#markerSpot(), 0.03, 0.5, 0.3); break;
+    case "t": case "j": flyTo(box(0), mark, 0.03, 0.5, 0.3); break;
     case "J": case ")": pulse(); break;
     case "x": {
       liftOff(box(0), 0, 0.4);
       if (!next.cleared) break;
-      const from = this.#rel(next.cleared[0]), to = this.#rel(next.cleared[1]);
-      const some = [...this.columns].filter(([at]) => at >= from && at <= to).sort((a, b) => a[0] - b[0]);
+      const from = tape.rel(next.cleared[0]), to = tape.rel(next.cleared[1]);
+      const some = [...tape.columns].filter(([at]) => at >= from && at <= to).sort((a, b) => a[0] - b[0]);
       some.forEach(([, col], i) => {
         const high = col.high, a = 0.15 + 0.55 * i / some.length;
         during(a, a + 0.25, (t) => {
           if (t >= 1) col.write("0", this.mode);
-          col.stand(t < 1 ? high * (1 - smooth(t)) + 0.02 : heightOf("0"));
+          col.stand(t < 1 ? high * (1 - smooth(t)) : 0);
+          tape.mark(tape.at);
         });
       });
       break;
@@ -895,7 +817,7 @@ export class Scene {
     }
     case "i":
       turn("x", 0.5, added[0], 0, 0.5);
-      popIn(added[1], n, 0.45, DONE).box.tint(added[1] === "1" ? COLOR.yes : COLOR.no);
+      popIn(added[1], n, 0.45, DONE).box.tint(added[1] === "1" ? VALUE.yes : VALUE.no);
       break;
     case "b": cut(box(0), added[0], added[1], 0.05); break;
     case "k": case "h":
@@ -910,7 +832,7 @@ export class Scene {
     case "W": case "P": {
       const e = add(wasCell, n);
       flyTo(e, output, 0.03, DONE);
-      parts.push((t) => { if (t <= 0.03) e.box.position.copy(cell()), e.box.visible = true; });
+      parts.push((t) => { if (t <= 0.03) this.#away(e.box, true), e.box.position.copy(cell()), e.box.visible = true; });
       break;
     }
     case "C": case "N": regrow(0.1, DONE); break;
@@ -918,100 +840,111 @@ export class Scene {
       added.forEach((value, i) => popIn(value, left + i, 0.03, DONE));
     }
 
-    // The memory pointer, and the row if the pointer would leave it.
-    const to = this.#rel(next.mp), middle0 = this.middle, middle1 = this.#middleFor(to);
+    // MP, and the tape under it if MP would leave the view.
+    const to = tape.rel(next.mp), middle0 = tape.middle, middle1 = tape.middleFor(to);
     if (to !== rel && Math.abs(to - middle0) <= 60) {
       during(0.3, 0.95, (t) => {
         const s = smooth(t);
-        this.middle = lerp(middle0, middle1, s);
-        this.#placeColumns();
-        this.marker.position.x = this.#cellX(lerp(rel, to, s));
+        tape.middle = lerp(middle0, middle1, s);
+        tape.place();
+        tape.mark(lerp(rel, to, s));
       });
     }
+
+    // The key goes down and comes back up.
+    during(0, 0.4, (t) => { if (this.here === was.pc) this.#hold(HELD + 0.09 * Math.sin(Math.PI * t)); });
 
     // The program pointer slides to the next tile, or arcs to one farther off.
     const from = this.#spot(was.pc), goal = this.#spot(next.pc);
     const far = next.pc !== was.pc + 1 ? 1.4 + from.distanceTo(goal) * 0.22 : Math.abs(from.z - goal.z) > 0.1 ? 0.6 : 0;
     during(0.55, 1, (t) => {
       this.pointer.position.copy(hop(from, goal, smooth(t), far));
-      if (t > 0.5) this.#mark(next.pc);
+      if (t > 0.5) this.#mark(next.pc), this.#hold(HELD * part(t, 0.5, 1));
     });
     return parts;
   }
 
-  #markerSpot() {
-    const p = this.marker.position.clone();
-    p.y -= 0.9;
-    p.z += 0.7;
-    return this.row.localToWorld(p);
+  /** A place on the tape, as a place in the view of the program. */
+  #onTape(at) {
+    const { tape } = this;
+    if (tape.seen) return this.fromCanvas(tape.toCanvas(at));
+    return this.fromCanvas({ x: this.rect.x + this.rect.w / 2, y: this.rect.y + this.rect.h + 30, unit: this.unitAt(this.camera.position.distanceTo(this.towerAt)) });
   }
 
-  /** A point in the scene in front of the output panel. */
+  /** The output panel, as a place in the view of the program. */
   #outputSpot() {
     const r = this.canvas.getBoundingClientRect(), p = this.outputAt();
-    const at = v3(clamp((p.x - r.left) / r.width * 2 - 1, -1.15, 1.15), clamp(1 - (p.y - r.top) / r.height * 2, -1.15, 1.15), 0.5);
-    at.unproject(this.camera).sub(this.camera.position).normalize();
-    return at.multiplyScalar(this.camera.position.distanceTo(this.towerAt) * 0.85).add(this.camera.position);
+    return this.fromCanvas({
+      x: clamp(p.x - r.left, -40, r.width + 40), y: clamp(p.y - r.top, -40, r.height + 40),
+      unit: this.unitAt(this.camera.position.distanceTo(this.towerAt)),
+    });
   }
 
   // -------------------------------------------------------------- camera
 
-  resize() {
-    const { clientWidth: w, clientHeight: h } = this.canvas;
-    if (!w || !h) return;
-    this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.dirty = true;
+  #overall() {
+    const { size, towerAt } = this;
+    return this.fit(new THREE.Box3(
+      v3(-size.x - 0.4, 0, Math.min(-size.z, towerAt.z - 1.6)),
+      v3(towerAt.x + 2.3, this.room, Math.max(size.z, towerAt.z + 3.1))), BACK);
   }
 
-  /** Looks at everything. */
+  /** Looks at the whole program and the tower. */
   overview() {
-    if (!this.size) return;
-    const box = new THREE.Box3(
-      v3(Math.min(-this.size.x - 0.5, this.row.position.x - 3.5 * CELL), 0.4, -this.size.z - 5),
-      v3(Math.max(this.size.x + 0.5, this.towerAt.x + 2.6), 5.6, this.size.z + 0.6));
-    const back = v3(-0.1, 0.46, 1).normalize(), { camera } = this;
-    const right = v3(0, 1, 0).cross(back).normalize(), up = back.clone().cross(right);
-    const tanY = Math.tan(camera.fov * Math.PI / 360), tanX = tanY * camera.aspect;
-    const corners = Array.from({ length: 8 }, (_, i) => v3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z));
-    // The nearest place from which all corners are in view. Each round puts
-    // what is seen in the middle of the picture, and then moves closer.
-    const target = box.getCenter(v3(0, 0, 0));
-    let far = 60;
-    for (let round = 0; round < 8; round++) {
-      const seen = corners.map((c) => {
-        const p = c.clone().sub(target), deep = far - p.dot(back);
-        return [p.dot(right) / deep, p.dot(up) / deep];
-      });
-      const mid = (k) => (Math.max(...seen.map((p) => p[k])) + Math.min(...seen.map((p) => p[k]))) / 2;
-      target.addScaledVector(right, mid(0) * far).addScaledVector(up, mid(1) * far);
-      far = Math.max(8, ...corners.map((c) => {
-        const p = c.clone().sub(target);
-        return p.dot(back) + Math.max(Math.abs(p.dot(right)) / tanX, Math.abs(p.dot(up)) / tanY);
-      }));
-    }
-    camera.position.copy(target).addScaledVector(back, far * 1.02);
+    this.moved = false;
+    this.goal = undefined;
+    if (!this.size || !this.seen) return;
+    const { position, target } = this.#overall();
+    this.camera.position.copy(position);
     this.controls.target.copy(target);
     this.controls.update();
     this.dirty = true;
   }
 
+  /** Steps back when the tower grows out of the view. It comes closer again
+   *  only with the next program or a restart, so that the view stands still. */
+  #makeRoom(boxes) {
+    const room = [2, 4, 7, SHOWN].find((n) => boxes <= n) * PITCH + 1.5;
+    if (room <= this.room) return;
+    this.room = room;
+    if (this.moved || this.follow || !this.seen) return;
+    if (this.calm) this.overview();
+    else this.goal = this.#overall();
+  }
+
   setFollow(on) {
     this.follow = on;
+    this.goal = undefined;
     if (on && this.program) {
       // Closer, from the same direction.
-      const from = this.camera.position.clone().sub(this.controls.target).setLength(15);
+      const far = 4.2 / Math.tan(this.camera.fov * Math.PI / 360);
+      const from = this.camera.position.clone().sub(this.controls.target).setLength(far);
       this.controls.target.copy(this.pointer.position);
       this.camera.position.copy(this.pointer.position).add(from);
       this.controls.update();
     } else if (!on) this.overview();
   }
 
+  /** Reads where the views are on the page now. */
+  #measure() {
+    const r = this.canvas.getBoundingClientRect();
+    if (r.width !== this.width || r.height !== this.height) {
+      this.width = r.width;
+      this.height = r.height;
+      if (r.width && r.height) this.renderer.setSize(r.width, r.height, false);
+      this.dirty = true;
+    }
+    const mine = this.measure(r), tapes = this.tape.measure(r);
+    if (mine.sized && !this.moved && !this.follow) this.overview();
+    if (tapes.sized) this.tape.refit();
+    if (mine.sized || mine.moved || tapes.sized || tapes.moved) this.dirty = true;
+  }
+
   /** Called for every frame. */
   frame(now) {
     const passed = Math.min(now - (this.last ?? now), 1000);
     this.last = now;
+    this.#measure();
     const m = this.motion;
     if (m) {
       const t = (now - m.start) / m.ms;
@@ -1025,25 +958,50 @@ export class Scene {
         this.controls.target.add(gap);
         this.camera.position.add(gap);
         this.controls.update();
-        this.dirty = true;
       }
+    } else if (this.goal) {
+      const { position, target } = this.goal, near = 1 - Math.exp(-passed / 160);
+      this.camera.position.lerp(position, near);
+      this.controls.target.lerp(target, near);
+      this.controls.update();
+      if (this.camera.position.distanceTo(position) < 0.02) this.goal = undefined;
+      this.dirty = true;
     }
-    if (!this.dirty) return;
+    if (this.dirty) this.draw();
+  }
+
+  draw() {
     this.dirty = false;
+    const { renderer, width, height } = this;
+    if (!width || !height) return;
     this.arcText.quaternion.copy(this.camera.quaternion);
-    this.renderer.render(this.scene, this.camera);
+    renderer.setViewport(0, 0, width, height);
+    renderer.setScissor(0, 0, width, height);
+    renderer.clear();
+    // A panel that is being moved lies on top of the others.
+    for (const view of this.front === "program" ? [this.tape, this] : [this, this.tape]) {
+      if (!view.seen) continue;
+      const { x, y, w, h } = view.rect;
+      renderer.setScissor(x, height - y - h, w, h);
+      renderer.clear();
+      View.prototype.draw.call(view, renderer, height);
+    }
+    if (this.tower.some((e) => e.box.away && e.box.visible)) this.drawFlying(renderer, width, height);
   }
 
   /** What is at this place on the page: {op}, {index} or {cell}. */
   pick(x, y) {
-    const r = this.canvas.getBoundingClientRect();
-    this.ray.setFromCamera(new THREE.Vector2((x - r.left) / r.width * 2 - 1, 1 - (y - r.top) / r.height * 2), this.camera);
-    const [hit] = this.ray.intersectObjects([...this.tower.map((e) => e.box.body), this.row, ...(this.tiles ? [this.tiles] : [])], true);
+    if (this.tape.has(x, y)) {
+      this.tape.aim(this.ray, x, y);
+      const [hit] = this.ray.intersectObject(this.tape.row, true), { column } = hit?.object.userData ?? {};
+      return column ? { cell: String(this.tape.origin + BigInt(column.rel)), value: column.value } : null;
+    }
+    if (!this.has(x, y)) return null;
+    this.aim(this.ray, x, y);
+    const [hit] = this.ray.intersectObjects([...this.tower.map((e) => e.box.body), ...(this.targets ? [this.targets] : [])], true);
     if (!hit) return null;
-    if (hit.object === this.tiles) return { op: hit.instanceId };
-    const { box, column } = hit.object.userData;
-    if (box) return { index: this.tower.find((e) => e.box === box).index, value: box.value };
-    if (column) return { cell: String(this.origin + BigInt(column.rel)), value: column.value };
-    return null;
+    if (hit.object === this.targets) return { op: hit.instanceId };
+    const { box } = hit.object.userData;
+    return { index: this.tower.find((e) => e.box === box).index, value: box.value };
   }
 }

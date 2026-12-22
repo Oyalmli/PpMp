@@ -4,6 +4,20 @@
   "type": "module",
   "description": "The 3D visualizer for PPMP 2. `make visualizer` in the folder above builds it.",
   "dependencies": {
+    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist-mono": "5.3.1",
+    "@tanstack/highlight": "1.2.12",
+    "class-variance-authority": "0.7.1",
+    "cn": "0.5.2",
+    "lucide-react": "1.95.0",
+    "radix-ui": "1.9.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "three": "0.188.0"
+  },
+  "devDependencies": {
+    "bun-plugin-tailwind": "0.1.2",
+    "tailwindcss": "4.3.5",
+    "tw-animate-css": "1.5.0"
   }
 }
