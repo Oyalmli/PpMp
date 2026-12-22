@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares PPMP with C, Rust, Java, C#, JavaScript and Python.
+"""Compares PPMP with C, Rust, Haskell, Java, C#, JavaScript and Python.
 
     python3 bench/languages/compare.py [--ppmp PATH] [--programs A,B]
                                        [--languages A,B] [--seconds N] [--json FILE]
@@ -40,7 +40,7 @@ PROGRAMS = {
     "collatz": "Collatz",
     "sieve": "Primes to 10 million",
 }
-LANGUAGES = {"C": "cc", "Rust": "rustc", "PPMP": None, "Java": "javac", "C#": "dotnet", "JavaScript": "node", "Python": "python3"}
+LANGUAGES = {"C": "cc", "Rust": "rustc", "PPMP": None, "Haskell": "ghc", "Java": "javac", "C#": "dotnet", "JavaScript": "node", "Python": "python3"}
 STYLES = ["idiomatic", "optimized"]
 STARTUP = "startup"  # a program that only writes 0
 
@@ -73,6 +73,14 @@ def build(language, style, programs, tmp, ppmp):
     elif language == "Rust":
         flags = ["-C", "opt-level=3", "-C", "target-cpu=native", "-C", "panic=abort", "-C", "codegen-units=1"] if fast else ["-O"]
         run("rustc", *flags, "-o", exe, src + "/programs.rs")
+    elif language == "Haskell":
+        # With both Xcode and Apple's command line tools, GHC can take the system's
+        # libraries from the second and a linker from the first that cannot read them.
+        tools = "/Library/Developer/CommandLineTools"
+        env = {**os.environ, "DEVELOPER_DIR": tools} if os.path.isdir(tools) else None
+        # Without its timer (-V0) a program does not wait for that at the end, up to 10 ms.
+        flags = ["-O2", "-with-rtsopts=-V0"] if fast else ["-O"]
+        run("ghc", "-v0", *flags, "-outputdir", out, "-o", exe, src + "/Main.hs", env=env)
     elif language == "PPMP":
         with open(os.path.join(out, STARTUP + ".ppmp"), "w") as f:
             f.write("0p10w")
