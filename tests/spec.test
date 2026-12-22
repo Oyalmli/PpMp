@@ -1,0 +1,241 @@
+### hello
+"Hello World!\n"w
+--- out
+Hello World!
+### absolute-value
+n:0<{_}?p
+--- in
+-7
+--- out
+7\c
+### if-else-negative
+n0<{"neg"w}{"pos"w};
+--- in
+-3
+--- out
+neg\c
+### if-else-positive
+n0<{"neg"w}{"pos"w};
+--- in
+3
+--- out
+pos\c
+### larger-of-two
+3 9 oo<{z$}{$};p " "w 9 3 oo<{z$}{$};p
+--- out
+9 9\c
+### else-if
+{:0<{"negative"w}{
+  :!{"zero"w}{"positive"w};
+};$ 10w}s
+1_g@ 0g@ 5g@
+--- out
+negative
+zero
+positive
+### count-down
+n:{[:p10w1-:]}?$     # count down from n, printing nothing for 0
+--- in
+3
+--- out
+3
+2
+1
+### count-down-zero
+n:{[:p10w1-:]}?$
+--- in
+0
+### sum-of-lines
+[cizg+s]gp
+--- in
+1
+20
+300
+done
+5
+--- out
+321\c
+### copy-input
+(CW)
+--- in
+first line
+
+third line
+last, without a newline\c
+--- out
+first line
+
+third line
+last, without a newline\c
+### factorial
+{:1>{:1-g@*}?}s 25g@p
+--- out
+15511210043330985984000000\c
+### fizzbuzz
+1[
+  :3%!{"Fizz"w}?
+  :5%!{"Buzz"w}?
+  :3%!o5%!+!{:p}?      # print the number if neither matched
+  10w
+  1+:16<]
+--- out
+1
+2
+Fizz
+4
+Buzz
+Fizz
+7
+8
+Fizz
+Buzz
+11
+Fizz
+13
+14
+FizzBuzz
+### reverse-text
+"Hello"[bgzas:]$gw
+--- out
+olleH\c
+### join-and-count
+"Hello ""World"&:wlp
+--- out
+Hello World11\c
+### dice --seed 42
+1[6u1+p10w1+:11<]
+--- out
+6
+4
+3
+5
+3
+6
+5
+6
+5
+3
+### fibonacci-first-ten
+# The specification's Fibonacci never ends, so this one counts in the cell.
+10s 1 0[:p10w zo+ g1-s g]
+--- out
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+### text-is-a-number
+"Hi"p 32w "A"p 32w "Hi"256%p 32w "Hi"256/p
+--- out
+26952 65 72 105\c
+### xor
+5 3~p 32w 1_5~p
+--- out
+6 -6\c
+### and-or-shift
+12 10oo~rr+z-2/p 32w
+12 10oo~rr++2/p 32w
+5 8*p 32w 41 8/p 32w 1000 256%p
+--- out
+8 14 40 5 232\c
+### floor-division
+7_ 2/p 32w 7_ 2%p 32w 7 2_/p 32w 7 2_%p 32w 7_ 2_/p 32w 7_ 2_%p 32w 7 2/p 32w 7 2%p
+--- out
+-4 1 -4 -1 3 -1 3 1\c
+### to-int-table
+{izp32wp10w}s
+"42"g@ " -7\n"g@ "0"g@ "\n"g@ ""g@ "12 34"g@ "4x"g@
+--- out
+42 1
+-7 1
+0 1
+0 0
+0 0
+0 0
+0 0
+### split-table
+"2-4,6-8"","k w"|"w w 10w
+"a,b,c"","k w"|"w w 10w
+"abc"","k w"|"w l p 10w
+"a b"32k w"|"w w
+--- out
+2-4|6-8
+a|b,c
+abc|0
+a|b\c
+### cut-table
+"abcdef"2h w"|"w w 10w
+"abc"5h w"|"w l p 10w
+"hello"3h$256%w 10w
+"abcdef":l2/h w"|"w w
+--- out
+ab|cdef
+abc|0
+l
+abc|def\c
+### decimals
+333 2f 10w 305 2f 10w 5_2f 10w 7 0f 10w 10 100*3/2f
+--- out
+3.33
+3.05
+-0.05
+7
+3.33\c
+### tape-as-stack
+1s^ 2s^ 3s^      # push three
+vg0s p           # pop and free
+vg p             # pop and leave
+g p              # still there
+--- out
+322\c
+### clear-since-mark
+m 1s^2s^3s^ mo-zt x gp^gp^gp
+--- out
+000\c
+### named-cell
+"root"t 42s 0t 7s "root"t P 0t P
+--- out
+427\c
+### trace --seed 1
+5:*p
+--- out
+25\c
+--- trace
+{"ppmp": 2, "file": "t.ppmp", "seed": "1", "source": "5:*p\n", "ops": [{"line": 1, "col": 1, "text": "5"}, {"line": 1, "col": 2, "text": ":"}, {"line": 1, "col": 3, "text": "*"}, {"line": 1, "col": 4, "text": "p"}], "blocks": []}
+{"step": 1, "op": 0, "next": 1, "push": ["0x5"]}
+{"step": 2, "op": 1, "next": 2, "push": ["0x5"]}
+{"step": 3, "op": 2, "next": 3, "pop": 2, "push": ["0x19"]}
+{"step": 4, "op": 3, "next": 4, "pop": 1, "out": "3235"}
+### trace-fields --seed 5
+{7s^}@ 2_x "A"w 1{g}?$ 0/
+--- out
+A\c
+--- err
+t.ppmp:1:25: error: too few values on the stack
+--- exit 1
+--- trace
+{"ppmp": 2, "file": "t.ppmp", "seed": "5", "source": "{7s^}@ 2_x \"A\"w 1{g}?$ 0/\n", "ops": [{"line": 1, "col": 1, "text": "{"}, {"line": 1, "col": 2, "text": "7"}, {"line": 1, "col": 3, "text": "s"}, {"line": 1, "col": 4, "text": "^"}, {"line": 1, "col": 5, "text": "}"}, {"line": 1, "col": 6, "text": "@"}, {"line": 1, "col": 8, "text": "2"}, {"line": 1, "col": 9, "text": "_"}, {"line": 1, "col": 10, "text": "x"}, {"line": 1, "col": 12, "text": "\"A\""}, {"line": 1, "col": 15, "text": "w"}, {"line": 1, "col": 17, "text": "1"}, {"line": 1, "col": 18, "text": "{"}, {"line": 1, "col": 19, "text": "g"}, {"line": 1, "col": 20, "text": "}"}, {"line": 1, "col": 21, "text": "?"}, {"line": 1, "col": 22, "text": "$"}, {"line": 1, "col": 24, "text": "0"}, {"line": 1, "col": 25, "text": "/"}], "blocks": [{"start": 0, "end": 4}, {"start": 12, "end": 14}]}
+{"step": 1, "op": 0, "next": 5, "push": ["0x1"]}
+{"step": 2, "op": 5, "next": 1, "pop": 1, "depth": 1}
+{"step": 3, "op": 1, "next": 2, "push": ["0x7"]}
+{"step": 4, "op": 2, "next": 3, "pop": 1, "set": ["0x0", "0x7"]}
+{"step": 5, "op": 3, "next": 4, "mp": "0x1"}
+{"step": 6, "op": 4, "next": 6, "depth": 0}
+{"step": 7, "op": 6, "next": 7, "push": ["0x2"]}
+{"step": 8, "op": 7, "next": 8, "pop": 1, "push": ["-0x2"]}
+{"step": 9, "op": 8, "next": 9, "pop": 1, "clear": ["0x0", "0x1"]}
+{"step": 10, "op": 9, "next": 10, "push": ["0x41"]}
+{"step": 11, "op": 10, "next": 11, "pop": 1, "out": "41"}
+{"step": 12, "op": 11, "next": 12, "push": ["0x1"]}
+{"step": 13, "op": 12, "next": 15, "push": ["0x2"]}
+{"step": 14, "op": 15, "next": 13, "pop": 2, "depth": 1}
+{"step": 15, "op": 13, "next": 14, "push": ["0x0"]}
+{"step": 16, "op": 14, "next": 16, "depth": 0}
+{"step": 17, "op": 16, "next": 17, "pop": 1}
+{"step": 18, "op": 17, "next": 18, "push": ["0x0"]}
+{"step": 19, "op": 18, "next": 18, "error": "too few values on the stack"}

@@ -1,0 +1,252 @@
+/* The ppmp command. */
+#include "analyze.h"
+#include "compile.h"
+#include "interp.h"
+#include "rt/host.h"
+#include "tui.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+enum { EXIT_RUNTIME = 1, EXIT_COMPILE = 2 };
+
+static const char usage[] =
+    "usage: ppmp [FILE] [--seed N] [--max-memory SIZE]\n"
+    "       ppmp run FILE [--seed N] [--max-memory SIZE] [--trace FILE]\n"
+    "       ppmp build FILE [-o NAME] [--emit-c FILE] [--explain-memory]\n"
+    "                       [--no-memory-warnings]\n"
+    "\n"
+    "  Without run or build, it opens the terminal view, on FILE if there is one.\n"
+    "  run     runs a program in the interpreter\n"
+    "  build   compiles a program with clang or gcc, to NAME or to the\n"
+    "          name of FILE without .ppmp\n"
+    "\n"
+    "  --seed N            sets the random seed, from 0 to 2^64 - 1\n"
+    "  --max-memory SIZE   stops the program if it uses more, as in 512M\n"
+    "  --trace FILE        writes one line of JSON to FILE for every step\n"
+    "  --emit-c FILE       also keeps the generated C source in FILE\n"
+    "  --explain-memory    shows the memory analysis for every loop and block\n"
+    "  --no-memory-warnings  hides memory warnings\n";
+
+static void fatal_plain(const char *msg) {
+    fprintf(stderr, "ppmp: %s\n", msg);
+    exit(EXIT_RUNTIME);
+}
+
+/* Reads a whole file. Returns NULL after printing why it could not. */
+static char *read_file(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "ppmp: cannot open %s: %s\n", path, strerror(errno));
+        return NULL;
+    }
+    size_t cap = 65536, n = 0;
+    char *buf = malloc(cap);
+    for (;;) {
+        if (!buf) fatal_plain("out of memory");
+        size_t k = fread(buf + n, 1, cap - n, f);
+        n += k;
+        if (k == 0) break;
+        if (n == cap) buf = realloc(buf, cap *= 2);
+    }
+    if (ferror(f)) {
+        fprintf(stderr, "ppmp: cannot read %s: %s\n", path, strerror(errno));
+        fclose(f);
+        free(buf);
+        return NULL;
+    }
+    fclose(f);
+    *len = n;
+    return buf;
+}
+
+/* Reads and parses a file. Returns 0, or the exit code after printing the
+ * error. */
+static int load(Program *prog, const char *path) {
+    size_t len;
+    char *src = read_file(path, &len);
+    if (!src) return EXIT_COMPILE;
+    Diag err;
+    bool ok = program_parse(prog, path, src, len, &err);
+    free(src);
+    if (!ok) {
+        ppmp_host_error(path, err.line, err.col, err.msg);
+        return EXIT_COMPILE;
+    }
+    return 0;
+}
+
+static int bad_usage(const char *why, const char *what) {
+    fprintf(stderr, "ppmp: %s%s\n\n%s", why, what ? what : "", usage);
+    return EXIT_COMPILE;
+}
+
+/* ------------------------------------------------------------------ */
+/* ppmp run                                                            */
+/* ------------------------------------------------------------------ */
+
+static Program run_prog;
+static Interp run_in;
+static FILE *run_trace;
+
+static void trace_write(void *ctx, const char *json, size_t len) {
+    fwrite(json, 1, len, ctx);
+}
+
+/* An error in the middle of an operation, such as running out of memory. */
+static void run_fatal(const char *msg) {
+    static bool again;
+    if (again) _exit(EXIT_RUNTIME);
+    again = true;
+    ppmp_mem_set_limit(0);
+    ppmp_flush(&run_in.rt);
+    interp_trace_fatal(&run_in, msg);
+    if (run_trace) fclose(run_trace);
+    const Op *op = &run_prog.ops[run_in.pc];
+    ppmp_host_error(run_prog.file, op->line, op->col, msg);
+    exit(EXIT_RUNTIME);
+}
+
+static int cmd_run(int argc, char **argv) {
+    const char *file = NULL, *trace_path = NULL;
+    uint64_t seed = 0;
+    bool have_seed = false;
+    size_t limit = 0;
+
+    for (int i = 0; i < argc; i++) {
+        int known = ppmp_host_option(argc, argv, &i, "ppmp", &seed, &have_seed, &limit);
+        if (known < 0) return EXIT_COMPILE;
+        if (known) continue;
+        if (!strcmp(argv[i], "--trace")) {
+            if (++i >= argc) return bad_usage("--trace needs a file name", NULL);
+            trace_path = argv[i];
+        } else if (!strncmp(argv[i], "--trace=", 8)) {
+            trace_path = argv[i] + 8;
+        } else if (argv[i][0] == '-' && argv[i][1]) {
+            return bad_usage("unknown option ", argv[i]);
+        } else if (file) {
+            return bad_usage("more than one file given", NULL);
+        } else {
+            file = argv[i];
+        }
+    }
+    if (!file) return bad_usage("run needs a file", NULL);
+
+    int code = load(&run_prog, file);
+    if (code) return code;
+    if (!have_seed) seed = ppmp_host_seed();
+
+    interp_init(&run_in, &run_prog, seed);
+    run_in.rt.out_fn = ppmp_host_write;
+    if (trace_path) {
+        run_trace = fopen(trace_path, "w");
+        if (!run_trace) {
+            fprintf(stderr, "ppmp: cannot write %s: %s\n", trace_path, strerror(errno));
+            return EXIT_COMPILE;
+        }
+        interp_trace(&run_in, trace_write, run_trace);
+    }
+    ppmp_set_fatal(run_fatal);
+    ppmp_mem_set_limit(limit);
+
+    int st;
+    while ((st = interp_run(&run_in, UINT64_MAX)) == INTERP_WAIT || st == INTERP_MORE)
+        if (st == INTERP_WAIT) ppmp_host_read(&run_in.rt);
+    ppmp_flush(&run_in.rt);
+    if (run_trace) fclose(run_trace);
+    if (st == INTERP_ERROR) {
+        const Op *op = &run_prog.ops[run_in.pc];
+        ppmp_host_error(run_prog.file, op->line, op->col, run_in.rt.err);
+        return EXIT_RUNTIME;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* ppmp build                                                          */
+/* ------------------------------------------------------------------ */
+
+/* "dir/fib.ppmp" gives "dir/fib". A file without .ppmp gets ".out" added,
+ * so the program never overwrites its own source. */
+static char *default_output(const char *file) {
+    size_t n = strlen(file);
+    char *out = malloc(n + 5);
+    if (!out) fatal_plain("out of memory");
+    memcpy(out, file, n + 1);
+    if (n > 5 && !strcmp(file + n - 5, ".ppmp")) out[n - 5] = 0;
+    else memcpy(out + n, ".out", 5);
+    return out;
+}
+
+static int cmd_build(int argc, char **argv) {
+    const char *file = NULL, *output = NULL, *emit_c = NULL;
+    bool warnings = true, explain = false;
+
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "-o")) {
+            if (++i >= argc) return bad_usage("-o needs a name", NULL);
+            output = argv[i];
+        } else if (!strcmp(argv[i], "--emit-c")) {
+            if (++i >= argc) return bad_usage("--emit-c needs a file name", NULL);
+            emit_c = argv[i];
+        } else if (!strcmp(argv[i], "--explain-memory")) {
+            explain = true;
+        } else if (!strcmp(argv[i], "--no-memory-warnings")) {
+            warnings = false;
+        } else if (argv[i][0] == '-' && argv[i][1]) {
+            return bad_usage("unknown option ", argv[i]);
+        } else if (file) {
+            return bad_usage("more than one file given", NULL);
+        } else {
+            file = argv[i];
+        }
+    }
+    if (!file) return bad_usage("build needs a file", NULL);
+
+    Program prog;
+    int code = load(&prog, file);
+    if (code) return code;
+    /* Warnings do not stop the build. */
+    if (warnings || explain) memory_check(&prog, stderr, warnings, explain);
+    char *fallback = output ? NULL : default_output(file);
+    code = compile_build(&prog, output ? output : fallback, emit_c);
+    free(fallback);
+    program_free(&prog);
+    return code;
+}
+
+/* ------------------------------------------------------------------ */
+/* ppmp and ppmp FILE                                                  */
+/* ------------------------------------------------------------------ */
+
+static int cmd_view(int argc, char **argv) {
+    const char *file = NULL;
+    uint64_t seed = 0;
+    bool have_seed = false;
+    size_t limit = 0;
+    for (int i = 0; i < argc; i++) {
+        int known = ppmp_host_option(argc, argv, &i, "ppmp", &seed, &have_seed, &limit);
+        if (known < 0) return EXIT_COMPILE;
+        if (known) continue;
+        if (argv[i][0] == '-' && argv[i][1]) return bad_usage("unknown option ", argv[i]);
+        if (file) return bad_usage("more than one file given", NULL);
+        file = argv[i];
+    }
+    if (!have_seed) seed = ppmp_host_seed();
+    return tui_main(file, seed, limit);
+}
+
+int main(int argc, char **argv) {
+    ppmp_set_fatal(fatal_plain);
+    if (argc >= 2 && !strcmp(argv[1], "run")) return cmd_run(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "build")) return cmd_build(argc - 2, argv + 2);
+    if (argc >= 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h") ||
+                      !strcmp(argv[1], "help"))) {
+        fputs(usage, stdout);
+        return 0;
+    }
+    return cmd_view(argc - 1, argv + 1);
+}

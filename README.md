@@ -1,0 +1,198 @@
+# PPMP 2
+
+An implementation of the PPMP 2 language in C, following the
+[language specification](https://claude.ai/artifact/JpykBXAfZRqxAx1DrvgG9h).
+
+```
+make            # builds ./ppmp
+make -j4 test   # runs every test: programs, sessions and the terminal view
+make visualizer # builds build/visualizer.html
+make -j2 test-visualizer
+```
+
+```
+ppmp examples/fibonacci.ppmp             # opens the terminal view
+ppmp run examples/factorial.ppmp
+ppmp run examples/dice.ppmp --seed 42
+ppmp build examples/fizzbuzz.ppmp        # makes examples/fizzbuzz
+ppmp build examples/factorial.ppmp --explain-memory
+```
+
+## What is here
+
+| Part | State |
+| --- | --- |
+| Every operation, BigInt values, text, the paged tape | Done |
+| `ppmp run`, with `--seed` and `--max-memory` | Done |
+| Execution trace (`ppmp run --trace FILE`) | Done |
+| `ppmp build`, compiling to C with the same runtime | Done |
+| Memory analysis: warnings from `ppmp build`, `--explain-memory`, `--no-memory-warnings` | Done |
+| Terminal view (`ppmp`, `ppmp FILE`) | Done |
+| WebAssembly build and the 3D visualizer (`make visualizer`) | Done |
+
+## Layout
+
+| Path | Holds |
+| --- | --- |
+| `src/rt/` | The runtime: values, tape, input and output, one function per operation. The interpreter links it, and `ppmp build` pastes its source into every compiled program, so both behave the same. |
+| `src/parse.c` | Source text to a list of operations |
+| `src/interp.c` | The interpreter and the trace. It can run a limited number of steps and pauses when it needs input. |
+| `src/compile.c` | PPMP to C |
+| `src/analyze.c` | The memory analysis |
+| `src/session.c` | A program being explored: snapshots, stepping back, undo, typed lines. It knows nothing about a screen. |
+| `src/tui.c` | The terminal view: panes, commands and keys |
+| `src/screen.c` | The terminal itself: a grid of characters, and key sequences |
+| `src/main.c` | The `ppmp` command |
+| `src/wasm/` | What the WebAssembly build adds: the functions the page calls, and the small part of a C library that the core needs |
+| `web/engine.js`, `web/worker.js` | The interpreter in the page, and the background worker it runs in |
+| `web/scene.js`, `web/text3d.js` | The 3D scene, its movements and its text |
+| `web/main.js` | The controls of the page |
+| `web/build.mjs` | Puts all of it into one file |
+| `tests/*.test` | Test cases, run by `tests/run.sh` |
+| `tests/fuzz.py` | Checks arithmetic and text operations against Python's integers |
+| `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
+| `tests/session_test.c` | Checks stepping back and undo on random programs, against the states seen on the way forward |
+| `tests/tui.py` | Tests the terminal view in a pseudo terminal, with `tests/term.py` as its screen |
+| `tests/alloc_test.c` | Tests the allocator of the WebAssembly build |
+| `tests/wasm_test.mjs` | Runs the test cases in the WebAssembly build |
+| `tests/visualizer.mjs` | Tests the page in Chrome or Edge without a window |
+| `examples/` | The example programs from the specification |
+
+`ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
+names another compiler and `PPMP_CFLAGS` replaces `-O2`.
+
+## Memory analysis
+
+`ppmp build` warns on standard error about every loop whose memory grows on
+each pass, and then builds the program as usual.
+
+```
+lines.ppmp:1:1: warning: memory grows on every pass
+  [c:s^]
+  ^ stores a value and moves MP up 1
+```
+
+`--explain-memory` adds a line for every loop and block, saying whether it is
+bounded, grows or is unknown, and why:
+
+```
+factorial.ppmp:2:1: note: block 1 grows: calls itself through block 2 and still has work left to do, so every call waits for the next
+factorial.ppmp:2:5: note: block 2 is bounded: a call leaves the stack height and MP where they were
+```
+
+The analysis runs the program on values that are either a known number or
+"something that was made like this". It follows calls into blocks, including a
+block number kept in a cell, and runs a loop pass by pass while its test is a
+known number. A loop it cannot run to the end is answered from what one pass
+does from any state a pass can start in.
+
+## Terminal view
+
+```
+fib.ppmp   step 45   paused
+-- code 1:15 -------------------------------------------------
+1 0[:p10w:s+gz:]
+              ^
+-- stack ------------- memory  MP 0 --------------------------
+ 3  top                -1    0    1    2    3    4    5    6
+ 2                      0   [2]   0    0    0    0    0    0
+-- output ----------------------------------------------------
+0 1 1 2
+-- prompt ----------------------------------------------------
+> +                                                 preview: 5
+```
+
+Type a line of PPMP and press Enter to run it on the current stack and memory.
+`.help` lists the commands and keys. Tab moves to the memory, where the arrows
+scroll, `n` and `p` find cells in use, `d` switches between numbers, text and
+hexadecimal, and Enter edits a cell.
+
+Stepping back does not record every step. The session keeps snapshots of the
+state, and gets to an earlier step by running again from the one before it.
+
+## 3D visualizer
+
+`make visualizer` writes `build/visualizer.html`. It is one file with
+everything in it, so it can be opened from disk or put on any web host. It
+needs a browser with WebGL 2 and asks the network for nothing.
+
+Building it takes a `clang` that knows WebAssembly, with `wasm-ld` beside it
+(LLVM from Homebrew has both, Apple's clang has not), and `bun`, and `npm`,
+which fetches three.js the first time. `make visualizer WASM_CC=...` names
+another clang. The tests also need `node`.
+
+A click on a tile sets a breakpoint, and a click on a box or a column shows
+its value in full. Space plays and pauses, the arrow keys step forward and
+back, and Home restarts. An edit to the program loads by itself.
+
+Up to 30 steps a second every step is shown, one movement each. Above that the
+scene shows the latest state in every frame. The page asks the worker for
+steps and never the other way round, so a pause takes effect at once.
+
+## Choices the specification leaves open
+
+- **Calls in last place do not nest.** A call that is the last operation of
+  its block replaces that block, so a block can call itself there any number
+  of times. All other calls count towards the limit of 100,000 nested calls.
+- **A number is checked to be a block only when it is called.** `0 99?` is
+  fine, since nothing is called.
+- **Trace.** Positions on the tape are hexadecimal strings like values, since
+  MP does not fit a JSON number either. `set` is `[cell, value]` and `clear`
+  is `[first, last]`. The header is the first line and holds `file`, `seed`
+  (a decimal string), `source`, `ops` (`line`, `col`, `text`) and `blocks`
+  (`start`, `end`, as operation indexes).
+- **Columns count characters**, not bytes, and only the first compile error
+  is reported.
+- **`x` with a count past the end of the tape** clears up to the last cell.
+- A carriage return in source is whitespace, so files with Windows line
+  endings work.
+- **Memory analysis.**
+  - A loop is run pass by pass for at most 10,000 passes. Longer loops still
+    get a count if they count up or down in fixed steps to a known number, as
+    in `1-:]` or `1+:101<]`.
+  - A pass that moves MP and stores into cells it has read first, as in
+    `[g1+s^ ...]`, is answered "unknown": those cells may be in use already.
+    Only storing into cells the pass has not looked at is a warning.
+  - A block that calls itself as its last step is treated as a loop, and can
+    get the warning. One that calls itself with work left to do gets the note.
+  - A loop or block met in several places gets the worst answer of them.
+    One that is never reached is checked on its own, with nothing known about
+    the stack and the tape.
+  - `--explain-memory` writes `(from pass N on)` when the first passes of a
+    loop do something else than the later ones.
+  - Not done: keeping stack values in C variables where the height is known.
+- **Terminal view.**
+  - `.quit` leaves, and so does Ctrl-D on an empty line. When the program
+    waits for input, Ctrl-D ends the input instead.
+  - `.input TEXT` adds TEXT and a newline. If the program was waiting for it,
+    it goes on by itself.
+  - `.undo` also takes back `.input`, `.reset` and `.seed`. It cannot go past
+    a reload of the file.
+  - `.reset` goes back to the start of the open file. The input will be read
+    again, and blocks typed at the prompt stay.
+  - `.break` alone lists the breakpoints, and giving one again removes it.
+    `.step` does not stop at them.
+  - Restarting after a save goes to the breakpoint for as many times as it had
+    been reached. A program that had ended or failed runs to its end again.
+    Lines typed at the prompt are gone after a restart, blocks included, so
+    `.save` them first or use `.live keep`.
+  - In keep mode a block number written out in the file, as in `1@`, still
+    means the oldest block with that number. Pointers made with `{` are right.
+  - After a typed line, the cells the whole line changed are marked. After
+    `.step` or `.run`, those the last step changed.
+  - The view shows numbers longer than 4096 bits as `~2^n`, and keeps the last
+    16 KB of the output.
+  - It reads the state from the interpreter it runs, and not from the JSON of
+    `--trace`. The rules are in one place either way.
+- **3D visualizer.**
+  - The memory limit for a program is 256 MB.
+  - One operation may take 3 seconds. Then it is stopped with the state intact,
+    and playing on gives it four times as long.
+  - The tower shows the top 10 values and says how many are below. The row
+    shows 19 cells around MP. The newest 12 waiting calls have an arc.
+  - Labels are numbers, texts or automatic. Automatic shows a value as text if
+    it is at least 3 bytes that can all be read, so a number can happen to look
+    like a text. A value that is clicked is shown as both.
+  - A line sent while the program waits is added to the input, so a restart
+    reads it again. The box "The input ends here" says that no more will come.
+  - Like the terminal view, it reads the state and not the JSON of `--trace`.

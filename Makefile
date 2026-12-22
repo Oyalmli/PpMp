@@ -1,0 +1,84 @@
+# PPMP 2. `make` builds ./ppmp, `make -j4 test` runs the tests. `make visualizer`
+# builds the 3D visualizer, and `make -j2 test-visualizer` tests it.
+
+CC      ?= cc
+CFLAGS  ?= -O2 -g
+CFLAGS  += -std=gnu11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
+
+BUILD   := build
+
+# The runtime, in the order it is pasted into compiled programs.
+RT_H    := src/rt/ppmp.h src/rt/host.h
+RT_C    := src/rt/mem.c src/rt/big.c src/rt/tape.c src/rt/io.c src/rt/ops.c src/rt/host.c
+
+SRC     := src/main.c src/parse.c src/interp.c src/compile.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
+OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o
+
+ppmp: $(OBJ)
+	$(CC) $(CFLAGS) -o $@ $(OBJ)
+
+$(BUILD)/%.o: %.c $(wildcard src/*.h) $(RT_H)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+# The runtime source as one C string, for `ppmp build` to write out.
+$(BUILD)/embed: tools/embed.c
+	@mkdir -p $(BUILD)
+	$(CC) -O1 -o $@ $<
+
+$(BUILD)/runtime_source.c: $(BUILD)/embed $(RT_H) $(RT_C)
+	$(BUILD)/embed ppmp_runtime_source $(RT_H) $(RT_C) > $@
+
+$(BUILD)/runtime_source.o: $(BUILD)/runtime_source.c
+	$(CC) -O1 -c -o $@ $<
+
+# The interpreter and the session as WebAssembly, for the visualizer. This
+# needs a clang that knows wasm32, with wasm-ld beside it.
+WASM_CC  ?= clang
+WASM_SRC := src/parse.c src/interp.c src/session.c src/rt/mem.c src/rt/big.c src/rt/tape.c src/rt/io.c src/rt/ops.c src/wasm/api.c src/wasm/libc.c
+$(BUILD)/ppmp.wasm: $(WASM_SRC) $(wildcard src/*.h src/wasm/include/*.h) $(RT_H)
+	@mkdir -p $(BUILD)
+	$(WASM_CC) --target=wasm32 -std=gnu11 -O3 -Wall -Wextra -mbulk-memory -mmutable-globals \
+		-nostdlib -ffreestanding -isystem src/wasm/include \
+		-Wl,--no-entry -Wl,--export=__stack_pointer -Wl,--strip-all -Wl,--max-memory=2147483648 \
+		-Wl,-z,stack-size=1048576 -o $@ $(WASM_SRC)
+
+# The visualizer: one page with everything in it. This needs bun.
+visualizer: $(BUILD)/visualizer.html
+$(BUILD)/visualizer.html: $(BUILD)/ppmp.wasm $(wildcard web/*.js web/*.mjs web/*.css web/*.html examples/*.ppmp) web/node_modules
+	bun web/build.mjs $(BUILD)/ppmp.wasm $@
+
+web/node_modules: web/package-lock.json
+	cd web && npm ci --ignore-scripts
+	@touch $@
+
+# Going back and undo, on random programs.
+$(BUILD)/session_test: tests/session_test.c $(BUILD)/src/session.o $(BUILD)/src/interp.o $(BUILD)/src/parse.o $(RT_C:%.c=$(BUILD)/%.o)
+	$(CC) $(CFLAGS) -o $@ $^
+
+# The parts do not depend on each other, so -j runs them at the same time.
+test: test-programs test-session test-view test-alloc
+test-programs: ppmp
+	sh tests/run.sh
+test-session: $(BUILD)/session_test
+	$(BUILD)/session_test
+test-view: ppmp
+	python3 tests/tui.py
+test-alloc: $(BUILD)/alloc_test
+	$(BUILD)/alloc_test
+
+# The allocator of the WebAssembly build, compiled for this machine.
+$(BUILD)/alloc_test: tests/alloc_test.c src/wasm/libc.c
+	@mkdir -p $(BUILD)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -o $@ $^
+
+test-visualizer: test-wasm test-page
+test-wasm: $(BUILD)/ppmp.wasm
+	node tests/wasm_test.mjs
+test-page: $(BUILD)/visualizer.html ppmp
+	node tests/visualizer.mjs
+
+clean:
+	rm -rf $(BUILD) ppmp
+
+.PHONY: visualizer test test-programs test-session test-view test-alloc test-visualizer test-wasm test-page clean

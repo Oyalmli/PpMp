@@ -1,0 +1,2 @@
+# Adds up one number per line and stops at the first line that is not a number.
+[cizg+s]gp 10w

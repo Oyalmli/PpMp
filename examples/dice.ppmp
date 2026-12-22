@@ -1,0 +1,2 @@
+# Rolls a die ten times. With --seed 42 it prints 6 4 3 5 3 6 5 6 5 3.
+1[6u1+p10w1+:11<]

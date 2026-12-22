@@ -1,0 +1,83 @@
+/* A parsed PPMP program: the list of operations the interpreter runs and
+ * the compiler translates. */
+#ifndef PPMP_PROGRAM_H
+#define PPMP_PROGRAM_H
+
+#include "rt/ppmp.h"
+
+typedef enum {
+    OP_PUSH, /* a number or text; arg is the index of the literal */
+
+    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_NEG,
+    OP_XOR,
+    OP_EQ, OP_LT, OP_GT, OP_NOT,
+    OP_RAND,
+
+    OP_DUP, OP_DROP, OP_SWAP, OP_OVER, OP_ROT,
+
+    OP_GET, OP_SET, OP_CLEAR, OP_WHERE, OP_GOTO, OP_UP, OP_DOWN, OP_MOVE,
+    OP_MOVE_CELL,
+
+    OP_BLOCK,     /* {  arg is the block number */
+    OP_RETURN,    /* }  arg is the block number */
+    OP_CALL,      /* @ */
+    OP_IF,        /* ? */
+    OP_IF_ELSE,   /* ; */
+    OP_LOOP,      /* [  arg is the index of the matching ] */
+    OP_LOOP_END,  /* ]  arg is the index of the matching [ */
+    OP_MLOOP,     /* (  arg is the index of the matching ) */
+    OP_MLOOP_END, /* )  arg is the index of the matching ( */
+
+    OP_JOIN, OP_LENGTH, OP_TO_INT, OP_SPLIT, OP_CUT, OP_FIRST, OP_PREPEND,
+
+    OP_WRITE, OP_WRITE_CELL, OP_PRINT, OP_PRINT_CELL, OP_FIXED,
+    OP_LINE, OP_LINE_CELL, OP_NUMBER, OP_NUMBER_CELL,
+
+    OP_KINDS
+} OpKind;
+
+typedef struct OpInfo {
+    char ch;        /* the character in source, or 0 for OP_PUSH */
+    uint8_t pops;   /* values taken off the stack */
+    uint8_t pushes; /* values left on it */
+    const char *stack; /* the stack effect as the specification writes it */
+    const char *help;  /* what the operation does */
+} OpInfo;
+
+extern const OpInfo op_info[OP_KINDS];
+
+typedef struct Op {
+    uint8_t kind;
+    uint32_t arg;
+    uint32_t line, col;  /* position in the source, both from 1 */
+    uint32_t start, len; /* the bytes of the source it was read from */
+} Op;
+
+typedef struct Block {
+    uint32_t open, close; /* indexes of its { and } */
+} Block;
+
+typedef struct Program {
+    char *file; /* the name used in messages */
+    char *src;
+    size_t src_len;
+    Op *ops;
+    uint32_t nops, ops_cap;
+    Val *lits;
+    uint32_t nlits, lits_cap;
+    Block *blocks; /* block n is blocks[n - 1] */
+    uint32_t nblocks, blocks_cap;
+} Program;
+
+typedef struct Diag {
+    uint32_t line, col;
+    char msg[160];
+    bool unfinished; /* a bracket or text is still open at the end */
+} Diag;
+
+/* Parses src into p. Returns false and fills in err for a compile error. */
+bool program_parse(Program *p, const char *file, const char *src, size_t len,
+                   Diag *err);
+void program_free(Program *p);
+
+#endif

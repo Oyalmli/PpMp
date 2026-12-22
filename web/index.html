@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>PPMP visualizer</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<section class="side" aria-label="Program">
+  <header>
+    <h1>PPMP</h1>
+    <label class="example">Example <select id="example"></select></label>
+  </header>
+  <label for="source">Source</label>
+  <textarea id="source" class="code" spellcheck="false" autocapitalize="off" autocomplete="off" rows="12" aria-describedby="problem"></textarea>
+  <p id="problem" class="problem" role="alert" hidden></p>
+  <div class="row"><button id="break-here">Breakpoint at cursor</button></div>
+  <label for="input">Input</label>
+  <textarea id="input" class="code" spellcheck="false" autocapitalize="off" autocomplete="off" rows="4"></textarea>
+  <label class="check"><input type="checkbox" id="input-ends"> The input ends here</label>
+  <label class="seed">Random seed <input id="seed" inputmode="numeric" value="0" autocomplete="off"></label>
+</section>
+
+<main>
+  <div class="stage">
+    <canvas id="scene" tabindex="0" aria-label="The program in 3D. The status line below describes each step in words."></canvas>
+    <div id="tip" class="tip" hidden></div>
+    <form id="ask" class="ask" hidden>
+      <label for="more">The program is waiting for input.</label>
+      <div class="row">
+        <input id="more" class="code" autocomplete="off" spellcheck="false">
+        <button class="main">Send line</button>
+        <button type="button" id="no-more">End the input</button>
+      </div>
+    </form>
+  </div>
+  <div class="status" id="status" role="status"></div>
+  <div class="bar" role="group" aria-label="Running">
+    <button id="restart" title="Restart (Home)"><svg viewBox="0 0 16 16"><path d="M3 3h2v10H3zM14 3v10L6 8z"/></svg>Restart</button>
+    <button id="back" title="Step back (left arrow)"><svg viewBox="0 0 16 16"><path d="M11 3v10L4 8z"/></svg>Back</button>
+    <button id="play" class="main" title="Play or pause (space)"><svg viewBox="0 0 16 16"><path class="go" d="M4 2.5v11L13.5 8z"/><path class="stop" d="M3.5 3h3v10h-3zM9.5 3h3v10h-3z"/></svg><span>Play</span></button>
+    <button id="step" title="Step forward (right arrow)"><svg viewBox="0 0 16 16"><path d="M5 3v10l7-5z"/></svg>Step</button>
+    <label class="speed">Speed <input type="range" id="speed" min="0" step="1"><output id="speed-now" for="speed"></output></label>
+  </div>
+  <div class="bar small" role="group" aria-label="View">
+    <label>Labels
+      <select id="labels"><option value="auto">Automatic</option><option value="number">Numbers</option><option value="text">Text</option></select>
+    </label>
+    <label class="check"><input type="checkbox" id="follow"> Follow the program pointer</label>
+    <label class="check"><input type="checkbox" id="calm"> Reduce motion</label>
+    <button id="overview">Show everything</button>
+  </div>
+</main>
+
+<section class="side" aria-label="Output and state">
+  <h2 id="output-title">Output</h2>
+  <pre id="output" class="code" tabindex="0" aria-labelledby="output-title"></pre>
+  <details id="as-text">
+    <summary>Stack and memory as text</summary>
+    <h3>Stack, top first</h3>
+    <ol id="stack-list"></ol>
+    <h3>Cells in use near MP</h3>
+    <ul id="cell-list"></ul>
+  </details>
+</section>
+
+<dialog id="value" aria-labelledby="value-title">
+  <h2 id="value-title"></h2>
+  <h3 id="value-size"></h3>
+  <pre id="value-number" class="code" tabindex="0" aria-label="As a number"></pre>
+  <h3>As text</h3>
+  <pre id="value-text" class="code" tabindex="0"></pre>
+  <form method="dialog"><button class="main">Close</button></form>
+</dialog>
+
+<script type="application/json" id="data">/*DATA*/</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

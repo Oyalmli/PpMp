@@ -1,0 +1,2 @@
+# 25 factorial. The block is stored in cell 0 and calls itself through g@.
+{:1>{:1-g@*}?}s 25g@p 10w

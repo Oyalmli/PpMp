@@ -1,0 +1,307 @@
+### unknown-character
+1 2 q
+--- err
+t.ppmp:1:5: error: unknown character 'q'
+--- exit 2
+### unknown-character-utf8
+"æøå" é
+--- err
+t.ppmp:1:7: error: unknown character 'é'
+--- exit 2
+### unknown-character-on-line-three
+1p
+# a comment with a q in it
+  2 . 3
+--- err
+t.ppmp:3:5: error: unknown character '.'
+--- exit 2
+### compile-error-runs-nothing
+"this is never written"w d
+--- err
+t.ppmp:1:26: error: unknown character 'd'
+--- exit 2
+### unmatched-closer
+1 ]
+--- err
+t.ppmp:1:3: error: ']' has no matching opening bracket
+--- exit 2
+### wrong-nesting
+[{]}
+--- err
+t.ppmp:1:3: error: ']' cannot close the '{' at 1:2
+--- exit 2
+### loop-across-block
+{[}]
+--- err
+t.ppmp:1:3: error: '}' cannot close the '[' at 1:2
+--- exit 2
+### never-closed
+1 { 2 (
+3
+--- err
+t.ppmp:1:7: error: '(' is never closed
+--- exit 2
+### text-never-closed
+1 "abc
+def
+--- err
+t.ppmp:1:3: error: text without a closing quote
+--- exit 2
+### unknown-escape
+"a\qb"
+--- err
+t.ppmp:1:3: error: unknown escape \q
+--- exit 2
+### bad-hex-escape
+"\x4"
+--- err
+t.ppmp:1:2: error: \x needs two hexadecimal digits
+--- exit 2
+### stack-underflow-add
+1+
+--- err
+t.ppmp:1:2: error: too few values on the stack
+--- exit 1
+### stack-underflow-everywhere
+# Each block needs more values than it is given. The cell counts the errors
+# that did not happen.
+{$}s g@
+--- err
+t.ppmp:3:2: error: too few values on the stack
+--- exit 1
+### stack-underflow-rot
+1 2r
+--- err
+t.ppmp:1:4: error: too few values on the stack
+--- exit 1
+### stack-underflow-if-else
+{}{};
+--- err
+t.ppmp:1:5: error: too few values on the stack
+--- exit 1
+### stack-underflow-loop
+[]
+--- err
+t.ppmp:1:2: error: too few values on the stack
+--- exit 1
+### output-before-error
+"hi"w 1 0/
+--- out
+hi\c
+--- err
+t.ppmp:1:10: error: division by zero
+--- exit 1
+### remainder-by-zero
+5 0%
+--- err
+t.ppmp:1:4: error: remainder by zero
+--- exit 1
+### big-division-by-zero
+100000000000000000000 0/
+--- err
+t.ppmp:1:24: error: division by zero
+--- exit 1
+### random-below-one
+0u
+--- err
+t.ppmp:1:2: error: random number from a range below 1
+--- exit 1
+### random-negative
+5_u
+--- err
+t.ppmp:1:3: error: random number from a range below 1
+--- exit 1
+### negative-decimals
+1 1_f
+--- err
+t.ppmp:1:5: error: negative number of decimals
+--- exit 1
+### call-not-a-block
+{}$ 5@
+--- err
+t.ppmp:1:6: error: call to 5, which is not a block
+--- exit 1
+### call-zero
+0@
+--- err
+t.ppmp:1:2: error: call to 0, which is not a block
+--- exit 1
+### call-negative
+{}$ 1_@
+--- err
+t.ppmp:1:7: error: call to -1, which is not a block
+--- exit 1
+### call-huge
+{}$ 1234567890123456789012345678901234567890@
+--- err
+t.ppmp:1:45: error: call to 123456789012345678901234567890..., which is not a block
+--- exit 1
+### if-not-a-block
+1 7?
+--- err
+t.ppmp:1:4: error: call to 7, which is not a block
+--- exit 1
+### if-else-not-a-block
+0{}9;
+--- err
+t.ppmp:1:5: error: call to 9, which is not a block
+--- exit 1
+### negative-text-write
+1_w
+--- err
+t.ppmp:1:3: error: negative number used as text
+--- exit 1
+### negative-text-write-cell
+1_sW
+--- err
+t.ppmp:1:4: error: negative number used as text
+--- exit 1
+### negative-text-length
+1_l
+--- err
+t.ppmp:1:3: error: negative number used as text
+--- exit 1
+### negative-text-join-left
+1_ 1&
+--- err
+t.ppmp:1:5: error: negative number used as text
+--- exit 1
+### negative-text-join-right
+1 1_&
+--- err
+t.ppmp:1:5: error: negative number used as text
+--- exit 1
+### negative-text-to-int
+1_i
+--- err
+t.ppmp:1:3: error: negative number used as text
+--- exit 1
+### negative-text-split
+1_","k
+--- err
+t.ppmp:1:6: error: negative number used as text
+--- exit 1
+### negative-text-cut
+1_ 1h
+--- err
+t.ppmp:1:5: error: negative number used as text
+--- exit 1
+### negative-text-first
+1_b
+--- err
+t.ppmp:1:3: error: negative number used as text
+--- exit 1
+### negative-text-prepend
+1_ 65a
+--- err
+t.ppmp:1:6: error: negative number used as text
+--- exit 1
+### cut-negative
+"abc"1_h
+--- err
+t.ppmp:1:8: error: text cut at a negative position
+--- exit 1
+### prepend-not-a-byte
+"a"256a
+--- err
+t.ppmp:1:7: error: byte outside 0-255
+--- exit 1
+### prepend-negative-byte
+"a"1_a
+--- err
+t.ppmp:1:6: error: byte outside 0-255
+--- exit 1
+### split-not-a-byte
+"a"256k
+--- err
+t.ppmp:1:7: error: byte outside 0-255
+--- exit 1
+### split-with-text
+"a,b"", "k
+--- err
+t.ppmp:1:10: error: byte outside 0-255
+--- exit 1
+### mp-goto-too-far
+9223372036854775807t 9223372036854775808t
+--- err
+t.ppmp:1:41: error: MP moved outside the signed 64-bit range
+--- exit 1
+### mp-goto-lowest
+9223372036854775808_t mp 9223372036854775809_t
+--- out
+-9223372036854775808\c
+--- err
+t.ppmp:1:46: error: MP moved outside the signed 64-bit range
+--- exit 1
+### mp-up-too-far
+9223372036854775807t^
+--- err
+t.ppmp:1:21: error: MP moved outside the signed 64-bit range
+--- exit 1
+### mp-down-too-far
+9223372036854775808_tv
+--- err
+t.ppmp:1:22: error: MP moved outside the signed 64-bit range
+--- exit 1
+### mp-move-too-far
+9223372036854775807t 1j
+--- err
+t.ppmp:1:23: error: MP moved outside the signed 64-bit range
+--- exit 1
+### mp-move-by-cell-too-far
+100000000000000000000sJ
+--- err
+t.ppmp:1:23: error: MP moved outside the signed 64-bit range
+--- exit 1
+### input-not-a-number
+1p n
+--- in
+abc
+--- out
+1\c
+--- err
+t.ppmp:1:4: error: input is not a number
+--- exit 1
+### input-lone-minus
+n
+--- in
+- 5
+--- err
+t.ppmp:1:1: error: input is not a number
+--- exit 1
+### input-not-a-number-into-cell
+N
+--- in
+x
+--- err
+t.ppmp:1:1: error: input is not a number
+--- exit 1
+### too-many-nested-calls
+{g@1}s g@
+--- err
+t.ppmp:1:3: error: too many nested calls
+--- exit 1
+### error-inside-block-on-line
+{
+  1 0/
+}@
+--- err
+t.ppmp:2:6: error: division by zero
+--- exit 1
+### memory-limit --max-memory 256K
+# Squaring doubles the length of the number on every pass.
+3[:*:]
+--- anyerr
+--- exit 1
+--- warn
+t.ppmp:2:2: warning: memory grows on every pass
+  3[:*:]
+   ^ multiplies a value on the stack by itself, doubling its length
+### memory-limit-stack --max-memory 4M
+[1:]
+--- anyerr
+--- exit 1
+--- warn
+t.ppmp:1:1: warning: memory grows on every pass
+  [1:]
+  ^ leaves 1 more value on the stack

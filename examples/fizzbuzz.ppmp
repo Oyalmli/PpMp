@@ -1,0 +1,7 @@
+# FizzBuzz, from 1 to 100.
+1[
+  :3%!{"Fizz"w}?
+  :5%!{"Buzz"w}?
+  :3%!o5%!+!{:p}?      # print the number if neither matched
+  10w
+  1+:101<]

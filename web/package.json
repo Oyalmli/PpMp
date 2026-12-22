@@ -1,0 +1,9 @@
+{
+  "name": "ppmp-visualizer",
+  "private": true,
+  "type": "module",
+  "description": "The 3D visualizer for PPMP 2. `make visualizer` in the folder above builds it.",
+  "dependencies": {
+    "three": "0.188.0"
+  }
+}

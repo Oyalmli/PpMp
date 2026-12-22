@@ -1,0 +1,336 @@
+# The memory analysis of `ppmp build`. `--- warn` holds the warnings a build
+# gives and `--- explain` what --explain-memory gives. Most cases are marked
+# norun: they test the analysis, and many would not stop.
+### warn-tape-filled
+[c:s^]
+--- warn
+t.ppmp:1:1: warning: memory grows on every pass
+  [c:s^]
+  ^ stores a value and moves MP up 1
+### warn-stack-taller
+[c:]
+--- warn
+t.ppmp:1:1: warning: memory grows on every pass
+  [c:]
+  ^ leaves 1 more value on the stack
+### bounded-write
+# Writes each line and keeps nothing.
+[c:w]
+--- explain
+t.ppmp:2:1: note: loop is bounded: each pass leaves the stack height and MP where they were
+### warn-multiplied-by-itself
+3[:*:]
+--- warn
+t.ppmp:1:2: warning: memory grows on every pass
+  3[:*:]
+   ^ multiplies a value on the stack by itself, doubling its length
+--- norun
+### warn-joined-to-itself
+"ab"[:&:]
+--- warn
+t.ppmp:1:5: warning: memory grows on every pass
+  "ab"[:&:]
+      ^ joins a text on the stack to itself, doubling its length
+--- norun
+### warn-cell-multiplied-by-itself
+2s(g:*s)
+--- warn
+t.ppmp:1:3: warning: memory grows on every pass
+  2s(g:*s)
+    ^ multiplies the value in a cell by itself, doubling its length
+--- norun
+### warn-position
+# The ^ goes under the loop, on the line it is on.
+"x"w
+    [c:]
+--- warn
+t.ppmp:3:5: warning: memory grows on every pass
+      [c:]
+      ^ leaves 1 more value on the stack
+--- norun
+### warn-tape-downwards
+[c:sv]
+--- warn
+t.ppmp:1:1: warning: memory grows on every pass
+  [c:sv]
+  ^ stores a value and moves MP down 1
+### warn-four-values
+[c:c:1]
+--- warn
+t.ppmp:1:1: warning: memory grows on every pass
+  [c:c:1]
+  ^ leaves 4 more values on the stack
+--- norun
+### warn-if-moves-mp
+# The stack grows, whatever the ? does to MP.
+1[n:{^}?1]
+--- warn
+t.ppmp:2:2: warning: memory grows on every pass
+  1[n:{^}?1]
+   ^ leaves 1 more value on the stack
+--- explain
+t.ppmp:2:2: warning: memory grows on every pass
+  1[n:{^}?1]
+   ^ leaves 1 more value on the stack
+t.ppmp:2:5: note: block 1 is bounded: a call leaves the stack height where it was and moves MP up 1
+--- norun
+### warn-inner-loop
+# The outer loop cannot be settled, because the inner one grows.
+[c:[c:]]
+--- warn
+t.ppmp:2:4: warning: memory grows on every pass
+  [c:[c:]]
+     ^ leaves 1 more value on the stack
+--- explain
+t.ppmp:2:1: note: loop is unknown: the stack height after a pass is not known: the loop at 2:4 changes it by an amount that depends on its number of passes
+t.ppmp:2:4: warning: memory grows on every pass
+  [c:[c:]]
+     ^ leaves 1 more value on the stack
+--- norun
+### warn-block-loop
+# A block that calls itself as its last step works like a loop.
+{c:w:{1@}?}1@
+--- warn
+t.ppmp:2:1: warning: memory grows every time this block calls itself
+  {c:w:{1@}?}1@
+  ^ leaves 1 more value on the stack
+--- explain
+t.ppmp:2:1: warning: memory grows every time this block calls itself
+  {c:w:{1@}?}1@
+  ^ leaves 1 more value on the stack
+t.ppmp:2:6: note: block 2 is bounded: its last step calls block 1 again
+--- norun
+### bounded-block-loop
+{c:w{1@}?}1@
+--- explain
+t.ppmp:1:1: note: block 1 is bounded: calls itself as its last step, and each pass leaves the stack height and MP where they were
+t.ppmp:1:5: note: block 2 is bounded: its last step calls block 1 again
+### note-factorial
+# A block that calls itself with work left to do is a note, not a warning.
+{:1>{:1-g@*}?}s 25g@p
+--- explain
+t.ppmp:2:1: note: block 1 grows: calls itself through block 2 and still has work left to do, so every call waits for the next
+t.ppmp:2:5: note: block 2 is bounded: a call leaves the stack height and MP where they were
+--- norun
+### note-two-calls-to-itself
+{:2<{}{:1-g@z2-g@+};}s 20g@p
+--- explain
+t.ppmp:1:1: note: block 1 grows: calls itself through block 3 and still has work left to do, so every call waits for the next
+t.ppmp:1:5: note: block 2 is bounded: a call leaves the stack height and MP where they were
+t.ppmp:1:7: note: block 3 is bounded: a call leaves the stack height and MP where they were
+--- norun
+### note-fibonacci
+# A number that grows by adding is a note.
+1 0[:p10w:s+gz:]
+--- explain
+t.ppmp:2:4: note: loop is bounded: each pass leaves the stack height and MP where they were
+t.ppmp:2:4: note: a number on the stack grows slowly: each pass adds to it or multiplies it by another
+--- norun
+### note-sum-in-cell
+[cizg+s]gp
+--- explain
+t.ppmp:1:1: note: loop is bounded: each pass leaves the stack height and MP where they were
+t.ppmp:1:1: note: the number in a cell grows slowly: each pass adds to it or multiplies it by another
+--- norun
+### bounded-copy
+(CW)
+--- explain
+t.ppmp:1:1: note: loop is bounded: each pass leaves the stack height and MP where they were
+### counted-dice
+# The number of passes is known.
+1[6u1+p10w1+:11<]
+--- explain
+t.ppmp:2:2: note: loop is bounded: runs 10 times
+--- norun
+### counted-text
+"Hello"[bgzas:]$gw
+--- explain
+t.ppmp:1:8: note: loop is bounded: runs 5 times
+--- norun
+### counted-unbalanced
+# It fills the tape, but for a known number of passes.
+100[:s^1-:]
+--- explain
+t.ppmp:2:4: note: loop is bounded: runs 100 times
+--- norun
+### counted-long-down
+# Too many passes to run one by one: the count is worked out.
+1000000[:s^1-:]
+--- explain
+t.ppmp:2:8: note: loop is bounded: runs 1000000 times
+--- norun
+### counted-long-up
+1[:s^1+:1000001<]
+--- explain
+t.ppmp:1:2: note: loop is bounded: runs 1000000 times
+--- norun
+### counted-long-until-equal
+0[1+:s^:1000000=!]
+--- explain
+t.ppmp:1:2: note: loop is bounded: runs 1000000 times
+--- norun
+### counted-long-cell
+1000000s(g1-s)
+--- explain
+t.ppmp:1:9: note: loop is bounded: runs 1000000 times
+--- norun
+### counted-long-by-two
+2000000[2-:]
+--- explain
+t.ppmp:1:8: note: loop is bounded: runs 1000000 times
+--- norun
+### counted-never-zero
+# Steps over 0 and never ends, so there is no count.
+2000001[2-:]
+--- explain
+t.ppmp:2:8: note: loop is bounded: each pass leaves the stack height and MP where they were
+--- norun
+### counted-nested
+3[4[1-:]$1-:]
+--- explain
+t.ppmp:1:2: note: loop is bounded: runs 3 times
+t.ppmp:1:4: note: loop is bounded: runs 4 times
+--- norun
+### count-unknown-fills
+# The count comes from the input.
+n[:s^1-:]
+--- warn
+t.ppmp:2:2: warning: memory grows on every pass
+  n[:s^1-:]
+   ^ stores a value and moves MP up 1
+--- norun
+### unknown-call
+# A call to a block the compiler cannot identify.
+{1p}{2p}[n@c]
+--- explain
+t.ppmp:2:1: note: block 1 is bounded: a call leaves the stack height and MP where they were (checked on its own)
+t.ppmp:2:5: note: block 2 is bounded: a call leaves the stack height and MP where they were (checked on its own)
+t.ppmp:2:9: note: loop is unknown: the stack height after a pass is not known: the call at 2:11 goes to a block the compiler cannot identify
+--- norun
+### unknown-move
+# j with a computed number.
+[ci$jc]
+--- explain
+t.ppmp:2:1: note: loop is unknown: the position of MP after a pass is not known: j at 2:5 moves MP by a computed number
+--- norun
+### unknown-goto
+[ci$tc]
+--- explain
+t.ppmp:1:1: note: loop is unknown: the position of MP after a pass is not known: t at 1:5 moves MP to a computed position
+--- norun
+### unknown-move-by-cell
+[CJc]
+--- explain
+t.ppmp:1:1: note: loop is unknown: the position of MP after a pass is not known: J at 1:3 moves MP by a number the compiler cannot see
+--- norun
+### unknown-if
+{c}s n[g@:!{$}?1-:]
+--- explain
+t.ppmp:1:1: note: block 1 is bounded: a call leaves 1 more value on the stack and leaves MP where it was
+t.ppmp:1:7: note: loop is unknown: the stack height after a pass is not known: the block called by ? at 1:15 changes it, and the call depends on a test
+t.ppmp:1:12: note: block 2 is bounded: a call takes 1 value off the stack and leaves MP where it was
+--- norun
+### unknown-if-else
+[c:{1}{};:]
+--- explain
+t.ppmp:1:1: note: loop is unknown: the stack height after a pass is not known: the two blocks called by ; at 1:9 change it differently
+t.ppmp:1:4: note: block 1 is bounded: a call leaves 1 more value on the stack and leaves MP where it was
+t.ppmp:1:7: note: block 2 is bounded: a call leaves the stack height and MP where they were
+--- norun
+### unknown-cells-in-use
+# Each cell is read before it is stored into, so it may be in use already.
+n[g1+s^1-:]
+--- explain
+t.ppmp:2:2: note: loop is unknown: each pass moves MP up 1 and stores into cells that may or may not be in use already
+--- norun
+### bounded-if-else
+[c:{w}{$};1]
+--- explain
+t.ppmp:1:1: note: loop is bounded: each pass leaves the stack height and MP where they were
+t.ppmp:1:4: note: block 1 is bounded: a call takes 1 value off the stack and leaves MP where it was
+t.ppmp:1:7: note: block 2 is bounded: a call takes 1 value off the stack and leaves MP where it was
+--- norun
+### bounded-walk
+# Walks along cells that are in use. Never called, so it is checked on its own.
+{(g1+s^)}
+--- explain
+t.ppmp:2:1: note: block 1 is unknown: the position of MP after a call is not known: the loop at 2:2 changes it by an amount that depends on its number of passes (checked on its own)
+t.ppmp:2:2: note: loop is bounded: each pass moves MP up 1 without storing in new cells (checked on its own)
+--- norun
+### bounded-tape-as-stack
+[cs^vg0sw1]
+--- explain
+t.ppmp:1:1: note: loop is bounded: each pass leaves the stack height and MP where they were
+--- norun
+### bounded-takes-values
+{[$:]}
+--- explain
+t.ppmp:1:1: note: block 1 is unknown: the stack height after a call is not known: the loop at 1:2 changes it by an amount that depends on its number of passes (checked on its own)
+t.ppmp:1:2: note: loop is bounded: each pass takes 1 value off the stack (checked on its own)
+--- norun
+### bounded-ones
+# 1 times 1 stays 1.
+1[:*:]
+--- explain
+t.ppmp:2:2: note: loop is bounded: each pass leaves the stack height and MP where they were
+--- norun
+### bounded-from-pass
+# The first two passes move MP, the later ones do not.
+5[t3 1-:]$
+--- explain
+t.ppmp:2:2: note: loop is bounded: each pass leaves the stack height and MP where they were (from pass 3 on)
+--- norun
+### bounded-save-and-restore-mp
+# m and t bring MP back, wherever j took it.
+[m c i$j t c]
+--- explain
+t.ppmp:2:1: note: loop is bounded: each pass leaves the stack height and MP where they were
+--- norun
+### block-effects
+{1 2}@{$$}@{^^}@{v}@
+--- explain
+t.ppmp:1:1: note: block 1 is bounded: a call leaves 2 more values on the stack and leaves MP where it was
+t.ppmp:1:7: note: block 2 is bounded: a call takes 2 values off the stack and leaves MP where it was
+t.ppmp:1:12: note: block 3 is bounded: a call leaves the stack height where it was and moves MP up 2
+t.ppmp:1:17: note: block 4 is bounded: a call leaves the stack height where it was and moves MP down 1
+### block-differs
+{:{$}?}1 1@ 0 1@
+--- explain
+t.ppmp:1:1: note: block 1 is bounded: what a call does to the stack height and MP is known each time, but is not always the same
+t.ppmp:1:3: note: block 2 is bounded: a call takes 1 value off the stack and leaves MP where it was
+--- norun
+### block-never-returns
+{1[1]}@
+--- explain
+t.ppmp:1:1: note: block 1 is bounded: a call never returns
+t.ppmp:1:3: note: loop is bounded: each pass leaves the stack height and MP where they were
+--- norun
+### block-last-step-calls
+{2@}{1@}1@
+--- explain
+t.ppmp:1:1: note: block 1 is bounded: calls itself as its last step, and each pass leaves the stack height and MP where they were
+t.ppmp:1:5: note: block 2 is bounded: its last step calls block 1 again
+--- norun
+### loop-stuck
+# The second $ finds an empty stack.
+1[$$1]
+--- explain
+t.ppmp:2:2: note: loop is bounded: a pass never gets to the end of the loop
+--- norun
+### loop-runs-out-of-values
+1 2 3 4[$:]
+--- explain
+t.ppmp:1:8: note: loop is bounded: runs at most 4 times
+--- norun
+### loop-after-endless-loop
+1[1][c:]
+--- warn
+t.ppmp:1:5: warning: memory grows on every pass
+  1[1][c:]
+      ^ leaves 1 more value on the stack
+--- explain
+t.ppmp:1:2: note: loop is bounded: each pass leaves the stack height and MP where they were
+t.ppmp:1:5: warning: memory grows on every pass
+  1[1][c:]
+      ^ leaves 1 more value on the stack
+--- norun

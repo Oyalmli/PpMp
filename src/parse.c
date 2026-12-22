@@ -1,0 +1,381 @@
+/* Source text to operations. */
+#include "program.h"
+
+#include <string.h>
+
+const OpInfo op_info[OP_KINDS] = {
+    [OP_PUSH]      = {0,   0, 1, "- -> a",           "Push a number or a text"},
+
+    [OP_ADD]       = {'+', 2, 1, "a b -> a+b",       "Add"},
+    [OP_SUB]       = {'-', 2, 1, "a b -> a-b",       "Subtract"},
+    [OP_MUL]       = {'*', 2, 1, "a b -> a*b",       "Multiply"},
+    [OP_DIV]       = {'/', 2, 1, "a b -> a/b",       "Divide, rounding down"},
+    [OP_MOD]       = {'%', 2, 1, "a b -> a mod b",   "Remainder, with the same sign as b"},
+    [OP_NEG]       = {'_', 1, 1, "a -> -a",          "Flip the sign"},
+    [OP_XOR]       = {'~', 2, 1, "a b -> a xor b",   "1 in every bit where a and b differ"},
+    [OP_EQ]        = {'=', 2, 1, "a b -> f",         "1 if a equals b, else 0"},
+    [OP_LT]        = {'<', 2, 1, "a b -> f",         "1 if a is less than b, else 0"},
+    [OP_GT]        = {'>', 2, 1, "a b -> f",         "1 if a is greater than b, else 0"},
+    [OP_NOT]       = {'!', 1, 1, "a -> f",           "1 if a is 0, else 0"},
+    [OP_RAND]      = {'u', 1, 1, "n -> r",           "Random whole number from 0 to n-1, each equally likely"},
+
+    [OP_DUP]       = {':', 0, 1, "a -> a a",         "Duplicate the top"},
+    [OP_DROP]      = {'$', 1, 0, "a -> -",           "Drop the top"},
+    [OP_SWAP]      = {'z', 2, 2, "a b -> b a",       "Swap the top two"},
+    [OP_OVER]      = {'o', 0, 1, "a b -> a b a",     "Copy the second value to the top"},
+    [OP_ROT]       = {'r', 3, 3, "a b c -> b c a",   "Bring the third value to the top"},
+
+    [OP_GET]       = {'g', 0, 1, "- -> cell",        "Push the cell"},
+    [OP_SET]       = {'s', 1, 0, "a -> -",           "Store a in the cell"},
+    [OP_CLEAR]     = {'x', 1, 0, "n -> -",           "Clear n cells from MP upwards, setting them to 0"},
+    [OP_WHERE]     = {'m', 0, 1, "- -> MP",          "Push the position of MP"},
+    [OP_GOTO]      = {'t', 1, 0, "n -> -",           "Move MP to cell n"},
+    [OP_UP]        = {'^', 0, 0, "-",                "Move MP up one cell"},
+    [OP_DOWN]      = {'v', 0, 0, "-",                "Move MP down one cell"},
+    [OP_MOVE]      = {'j', 1, 0, "n -> -",           "Move MP by n cells, where a negative n moves it down"},
+    [OP_MOVE_CELL] = {'J', 0, 0, "-",                "Move MP by the number in the cell, leaving the cell unchanged"},
+
+    [OP_BLOCK]     = {'{', 0, 1, "- -> p",           "Push a pointer to this block, then skip past its }"},
+    [OP_RETURN]    = {'}', 0, 0, "-",                "Return from the block"},
+    [OP_CALL]      = {'@', 1, 0, "p -> -",           "Call the block p"},
+    [OP_IF]        = {'?', 2, 0, "f p -> -",         "If: call the block p if f is not 0"},
+    [OP_IF_ELSE]   = {';', 3, 0, "f p q -> -",       "If-else: call the block p if f is not 0, otherwise the block q"},
+    [OP_LOOP]      = {'[', 0, 0, "-",                "Start of a stack loop"},
+    [OP_LOOP_END]  = {']', 1, 0, "f -> -",           "Go back to the matching [ if f is not 0"},
+    [OP_MLOOP]     = {'(', 0, 0, "-",                "Start of a memory loop"},
+    [OP_MLOOP_END] = {')', 0, 0, "-",                "Go back to the matching ( if the cell is not 0"},
+
+    [OP_JOIN]      = {'&', 2, 1, "t u -> tu",        "Join two texts, with u after t"},
+    [OP_LENGTH]    = {'l', 1, 1, "t -> n",           "Length of t in bytes"},
+    [OP_TO_INT]    = {'i', 1, 2, "t -> n ok",        "Read t as a whole number. ok is 1 if it was one, else 0"},
+    [OP_SPLIT]     = {'k', 2, 2, "t c -> rest first", "Split t at the first byte c"},
+    [OP_CUT]       = {'h', 2, 2, "t n -> rest first", "Cut t after its first n bytes"},
+    [OP_FIRST]     = {'b', 1, 2, "t -> rest c",      "Split off the first byte c"},
+    [OP_PREPEND]   = {'a', 2, 1, "rest c -> t",      "Put the byte c in front of rest"},
+
+    [OP_WRITE]       = {'w', 1, 0, "t -> -",         "Write t as text"},
+    [OP_WRITE_CELL]  = {'W', 0, 0, "-",              "Write the cell as text"},
+    [OP_PRINT]       = {'p', 1, 0, "a -> -",         "Write a as a decimal number"},
+    [OP_PRINT_CELL]  = {'P', 0, 0, "-",              "Write the cell as a decimal number"},
+    [OP_FIXED]       = {'f', 2, 0, "a d -> -",       "Write a with a decimal point before its last d digits"},
+    [OP_LINE]        = {'c', 0, 1, "- -> t",         "Read a line as text"},
+    [OP_LINE_CELL]   = {'C', 0, 0, "-",              "Read a line as text into the cell"},
+    [OP_NUMBER]      = {'n', 0, 1, "- -> a",         "Read a number"},
+    [OP_NUMBER_CELL] = {'N', 0, 0, "-",              "Read a number into the cell"},
+};
+
+/* ------------------------------------------------------------------ */
+
+typedef struct Parser {
+    Program *p;
+    const char *src;
+    size_t len, i;
+    uint32_t line, col;
+    uint32_t *open; /* indexes of brackets not closed yet */
+    size_t nopen, open_cap;
+    Diag *err;
+} Parser;
+
+static void msg_str(Diag *d, const char *s) {
+    size_t n = strlen(d->msg), k = strlen(s);
+    if (k > sizeof d->msg - 1 - n) k = sizeof d->msg - 1 - n;
+    memcpy(d->msg + n, s, k);
+    d->msg[n + k] = 0;
+}
+
+static void msg_num(Diag *d, uint32_t v) {
+    char tmp[12];
+    int n = 0;
+    do tmp[n++] = (char)('0' + v % 10); while (v /= 10);
+    char out[12];
+    for (int k = 0; k < n; k++) out[k] = tmp[n - 1 - k];
+    out[n] = 0;
+    msg_str(d, out);
+}
+
+static bool fail(Parser *ps, uint32_t line, uint32_t col) {
+    ps->err->line = line;
+    ps->err->col = col;
+    return false;
+}
+
+/* Moves past one byte, keeping line and column up to date. Columns count
+ * characters, so the bytes that continue a UTF-8 character do not count. */
+static void advance(Parser *ps) {
+    unsigned char c = (unsigned char)ps->src[ps->i++];
+    if (c == '\n') {
+        ps->line++;
+        ps->col = 1;
+    } else if ((c & 0xc0) != 0x80) {
+        ps->col++;
+    }
+}
+
+static void *grow(void *p, uint32_t *cap, size_t item) {
+    uint32_t n = *cap ? *cap * 2 : 64;
+    p = ppmp_realloc(p, *cap * item, n * item);
+    *cap = n;
+    return p;
+}
+
+static Op *add_op(Parser *ps, OpKind kind, uint32_t line, uint32_t col,
+                  size_t start) {
+    Program *p = ps->p;
+    if (p->nops == p->ops_cap) p->ops = grow(p->ops, &p->ops_cap, sizeof *p->ops);
+    Op *op = &p->ops[p->nops++];
+    op->kind = (uint8_t)kind;
+    op->arg = 0;
+    op->line = line;
+    op->col = col;
+    op->start = (uint32_t)start;
+    op->len = (uint32_t)(ps->i - start);
+    return op;
+}
+
+static void add_literal(Parser *ps, Val v, uint32_t line, uint32_t col,
+                        size_t start) {
+    Program *p = ps->p;
+    if (p->nlits == p->lits_cap) p->lits = grow(p->lits, &p->lits_cap, sizeof *p->lits);
+    p->lits[p->nlits] = v;
+    add_op(ps, OP_PUSH, line, col, start)->arg = p->nlits++;
+}
+
+static int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Reads a text. ps->i is at the opening quote. */
+static bool parse_text(Parser *ps) {
+    uint32_t line = ps->line, col = ps->col;
+    size_t start = ps->i;
+    PpmpBuf bytes = {0};
+    advance(ps);
+    for (;;) {
+        if (ps->i >= ps->len) {
+            ppmp_buf_free(&bytes);
+            msg_str(ps->err, "text without a closing quote");
+            ps->err->unfinished = true;
+            return fail(ps, line, col);
+        }
+        char c = ps->src[ps->i];
+        if (c == '"') {
+            advance(ps);
+            break;
+        }
+        if (c != '\\') {
+            ppmp_buf_add(&bytes, &c, 1);
+            advance(ps);
+            continue;
+        }
+        uint32_t eline = ps->line, ecol = ps->col;
+        advance(ps);
+        char e = ps->i < ps->len ? ps->src[ps->i] : 0;
+        char byte;
+        switch (e) {
+        case 'n': byte = '\n'; break;
+        case 't': byte = '\t'; break;
+        case 'r': byte = '\r'; break;
+        case '0': byte = 0; break;
+        case '\\': byte = '\\'; break;
+        case '"': byte = '"'; break;
+        case 'x': {
+            int hi = ps->i + 1 < ps->len ? hex_value(ps->src[ps->i + 1]) : -1;
+            int lo = ps->i + 2 < ps->len ? hex_value(ps->src[ps->i + 2]) : -1;
+            if (hi < 0 || lo < 0) {
+                ppmp_buf_free(&bytes);
+                msg_str(ps->err, "\\x needs two hexadecimal digits");
+                return fail(ps, eline, ecol);
+            }
+            byte = (char)(hi * 16 + lo);
+            advance(ps);
+            advance(ps);
+            break;
+        }
+        default: {
+            ppmp_buf_free(&bytes);
+            if (ps->i >= ps->len) {
+                msg_str(ps->err, "text without a closing quote");
+                ps->err->unfinished = true;
+                return fail(ps, line, col);
+            }
+            /* Show the whole character after the backslash. */
+            char shown[8] = {e};
+            size_t n = 1;
+            while (n < 4 && ps->i + n < ps->len &&
+                   ((unsigned char)ps->src[ps->i + n] & 0xc0) == 0x80) {
+                shown[n] = ps->src[ps->i + n];
+                n++;
+            }
+            if ((unsigned char)e < 0x20) shown[0] = 0;
+            msg_str(ps->err, "unknown escape \\");
+            msg_str(ps->err, shown);
+            return fail(ps, eline, ecol);
+        }
+        }
+        advance(ps);
+        ppmp_buf_add(&bytes, &byte, 1);
+    }
+    add_literal(ps, val_from_bytes(bytes.p, bytes.len), line, col, start);
+    ppmp_buf_free(&bytes);
+    return true;
+}
+
+static bool is_opener(uint8_t kind) {
+    return kind == OP_BLOCK || kind == OP_LOOP || kind == OP_MLOOP;
+}
+
+static bool is_closer(uint8_t kind) {
+    return kind == OP_RETURN || kind == OP_LOOP_END || kind == OP_MLOOP_END;
+}
+
+static void msg_quoted(Diag *d, uint8_t kind) {
+    char s[4] = {'\'', op_info[kind].ch, '\'', 0};
+    msg_str(d, s);
+}
+
+static bool close_bracket(Parser *ps, uint32_t index) {
+    Program *p = ps->p;
+    Op *closer = &p->ops[index];
+    if (ps->nopen == 0) {
+        msg_quoted(ps->err, closer->kind);
+        msg_str(ps->err, " has no matching opening bracket");
+        return fail(ps, closer->line, closer->col);
+    }
+    uint32_t open_index = ps->open[ps->nopen - 1];
+    Op *opener = &p->ops[open_index];
+    /* Each closer is the kind right after its opener. */
+    if (closer->kind != opener->kind + 1) {
+        msg_quoted(ps->err, closer->kind);
+        msg_str(ps->err, " cannot close the ");
+        msg_quoted(ps->err, opener->kind);
+        msg_str(ps->err, " at ");
+        msg_num(ps->err, opener->line);
+        msg_str(ps->err, ":");
+        msg_num(ps->err, opener->col);
+        return fail(ps, closer->line, closer->col);
+    }
+    ps->nopen--;
+    if (closer->kind == OP_RETURN) {
+        closer->arg = opener->arg;
+        p->blocks[opener->arg - 1].close = index;
+    } else {
+        closer->arg = open_index;
+        opener->arg = index;
+    }
+    return true;
+}
+
+static void open_bracket(Parser *ps, uint32_t index) {
+    Program *p = ps->p;
+    if (ps->nopen == ps->open_cap) {
+        size_t cap = ps->open_cap ? ps->open_cap * 2 : 32;
+        ps->open = ppmp_realloc(ps->open, ps->open_cap * sizeof *ps->open,
+                                cap * sizeof *ps->open);
+        ps->open_cap = cap;
+    }
+    ps->open[ps->nopen++] = index;
+    if (p->ops[index].kind == OP_BLOCK) {
+        if (p->nblocks == p->blocks_cap)
+            p->blocks = grow(p->blocks, &p->blocks_cap, sizeof *p->blocks);
+        p->blocks[p->nblocks].open = index;
+        p->blocks[p->nblocks].close = 0;
+        p->ops[index].arg = ++p->nblocks;
+    }
+}
+
+static bool parse_all(Parser *ps) {
+    static uint8_t kind_of[256];
+    if (!kind_of['+'])
+        for (int k = 0; k < OP_KINDS; k++)
+            if (op_info[k].ch) kind_of[(unsigned char)op_info[k].ch] = (uint8_t)k;
+
+    while (ps->i < ps->len) {
+        unsigned char c = (unsigned char)ps->src[ps->i];
+        uint32_t line = ps->line, col = ps->col;
+        size_t start = ps->i;
+
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            advance(ps);
+        } else if (c == '#') {
+            while (ps->i < ps->len && ps->src[ps->i] != '\n') advance(ps);
+        } else if (c >= '0' && c <= '9') {
+            while (ps->i < ps->len && ps->src[ps->i] >= '0' && ps->src[ps->i] <= '9')
+                advance(ps);
+            add_literal(ps, val_from_dec(ps->src + start, ps->i - start, false),
+                        line, col, start);
+        } else if (c == '"') {
+            if (!parse_text(ps)) return false;
+        } else if (kind_of[c]) {
+            advance(ps);
+            Op *op = add_op(ps, (OpKind)kind_of[c], line, col, start);
+            uint32_t index = ps->p->nops - 1;
+            if (is_opener(op->kind)) open_bracket(ps, index);
+            else if (is_closer(op->kind) && !close_bracket(ps, index)) return false;
+        } else {
+            /* Show the whole character, or its code if it cannot be shown. */
+            char shown[8] = {0};
+            size_t n = 0;
+            if (c >= 0x20 && c != 0x7f) {
+                shown[n++] = (char)c;
+                while (n < 4 && ps->i + n < ps->len &&
+                       ((unsigned char)ps->src[ps->i + n] & 0xc0) == 0x80) {
+                    shown[n] = ps->src[ps->i + n];
+                    n++;
+                }
+                msg_str(ps->err, "unknown character '");
+                msg_str(ps->err, shown);
+                msg_str(ps->err, "'");
+            } else {
+                msg_str(ps->err, "unknown character with code ");
+                msg_num(ps->err, c);
+            }
+            return fail(ps, line, col);
+        }
+    }
+
+    if (ps->nopen) {
+        Op *opener = &ps->p->ops[ps->open[ps->nopen - 1]];
+        msg_quoted(ps->err, opener->kind);
+        msg_str(ps->err, " is never closed");
+        ps->err->unfinished = true;
+        return fail(ps, opener->line, opener->col);
+    }
+    return true;
+}
+
+bool program_parse(Program *p, const char *file, const char *src, size_t len,
+                   Diag *err) {
+    memset(p, 0, sizeof *p);
+    memset(err, 0, sizeof *err);
+    if (len > 0x7fffffff) {
+        msg_str(err, "the source is larger than 2 GiB");
+        err->line = err->col = 1;
+        return false;
+    }
+    size_t file_len = strlen(file) + 1;
+    p->file = ppmp_alloc(file_len);
+    memcpy(p->file, file, file_len);
+    p->src = ppmp_alloc(len + 1);
+    memcpy(p->src, src, len);
+    p->src[len] = 0;
+    p->src_len = len;
+
+    Parser ps = {.p = p, .src = p->src, .len = len, .line = 1, .col = 1, .err = err};
+    bool ok = parse_all(&ps);
+    ppmp_free(ps.open, ps.open_cap * sizeof *ps.open);
+    if (!ok) program_free(p);
+    return ok;
+}
+
+void program_free(Program *p) {
+    for (uint32_t i = 0; i < p->nlits; i++) val_drop(p->lits[i]);
+    ppmp_free(p->lits, p->lits_cap * sizeof *p->lits);
+    ppmp_free(p->ops, p->ops_cap * sizeof *p->ops);
+    ppmp_free(p->blocks, p->blocks_cap * sizeof *p->blocks);
+    if (p->file) ppmp_free(p->file, strlen(p->file) + 1);
+    ppmp_free(p->src, p->src_len + 1);
+    memset(p, 0, sizeof *p);
+}
