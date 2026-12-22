@@ -106,7 +106,13 @@ python3 bench/bench.py old=../old/ppmp new=./ppmp         # compiled programs
 python3 bench/bench.py --run old=../old/ppmp new=./ppmp   # ppmp run
 python3 bench/bench.py --dir bench/more new=./ppmp        # more; also bench/tape
 python3 bench/against_c.py new=./ppmp                     # the same programs in C
+python3 bench/languages/compare.py                        # six other languages
 ```
+
+`bench/languages/` has eight programs in PPMP, C, Rust, Java, C#, JavaScript and
+Python. Each is there twice: in `idiomatic/` as one would normally write it, and
+in `optimized/` written for speed. The script builds them, checks that all
+answers agree and times them, in about a minute.
 
 ## Memory analysis
 
