@@ -1,6 +1,7 @@
 /* The ppmp command. */
 #include "analyze.h"
 #include "compile.h"
+#include "fast.h"
 #include "interp.h"
 #include "rt/host.h"
 #include "tui.h"
@@ -141,6 +142,8 @@ static int cmd_run(int argc, char **argv) {
 
     interp_init(&run_in, &run_prog, seed);
     run_in.rt.out_fn = ppmp_host_write;
+    tape_use_window(&run_in.rt.tape);
+    run_in.unseen = true;
     if (trace_path) {
         run_trace = fopen(trace_path, "w");
         if (!run_trace) {
@@ -153,8 +156,12 @@ static int cmd_run(int argc, char **argv) {
     ppmp_mem_set_limit(limit);
 
     int st;
-    while ((st = interp_run(&run_in, UINT64_MAX)) == INTERP_WAIT || st == INTERP_MORE)
-        if (st == INTERP_WAIT) ppmp_host_read(&run_in.rt);
+    if (!run_trace) {
+        st = fast_run(&run_in, limit != 0, ppmp_host_read);
+    } else {
+        while ((st = interp_run(&run_in, UINT64_MAX)) == INTERP_WAIT || st == INTERP_MORE)
+            if (st == INTERP_WAIT) ppmp_host_read(&run_in.rt);
+    }
     ppmp_flush(&run_in.rt);
     if (run_trace) fclose(run_trace);
     if (st == INTERP_ERROR) {

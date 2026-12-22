@@ -80,4 +80,8 @@ bool program_parse(Program *p, const char *file, const char *src, size_t len,
                    Diag *err);
 void program_free(Program *p);
 
+/* True if the operation g at index `at` reads a cell that the program sets
+ * before anything else can look at it, as in `g "x" & s`. */
+bool cell_is_replaced(const Program *p, uint32_t at);
+
 #endif

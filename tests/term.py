@@ -20,6 +20,7 @@ class Term:
         self.status = None
         self.frames = 0      # full redraws seen to their end
         self.full = False    # in one now
+        self.stale = False   # the size changed, and it has not been drawn anew
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             if cwd:
@@ -33,10 +34,11 @@ class Term:
         """Changes the size, and waits for the view to draw itself again."""
         if (width, height) == (self.w, self.h):
             return
-        self.settle()  # nothing drawn for the old size is still on its way
+        self.settle()
         self.w, self.h = width, height
         self.main = [[" "] * width for _ in range(height)]
         self.attrs = [[""] * width for _ in range(height)]
+        self.stale = True  # a running program may still draw for the old size
         frames = self.frames
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         self.until(lambda t: t.frames > frames)
@@ -83,7 +85,7 @@ class Term:
                 continue
             assert ch >= " " and ch != "\x7f", "control character %r on the screen" % ch
             wide = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
-            if self.alt:
+            if self.alt and not self.stale:
                 assert self.r < self.h and self.c + wide <= self.w, "drawing outside the screen: %r at %d,%d of %dx%d" % (ch, self.r, self.c, self.w, self.h)
                 self.main[self.r][self.c] = ch
                 self.attrs[self.r][self.c] = self.attr
@@ -101,6 +103,7 @@ class Term:
         elif kind == "J":
             assert args == "2"
             self.full = True
+            self.stale = False
             self.main = [[" "] * self.w for _ in range(self.h)]
             self.attrs = [[""] * self.w for _ in range(self.h)]
         elif kind in "hl":

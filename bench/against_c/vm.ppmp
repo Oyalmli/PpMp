@@ -1,0 +1,7 @@
+# A small machine: cells 100.. hold op and argument pairs, registers in 0..3.
+# r0 counts down from 1000000: r1 += r0; r2 = r1 xor r2; r0 -= 1; jump if r0.
+# Stack: pc. Ops are blocks chosen by nested ifs.
+100t1s101t0s102t2s103t0s104t3s105t0s106t4s107t0s108t0s
+0t1000000s
+0[:2*100+tg:1={$1t g0tg+1ts1+}{:2={$1tg2tg~2ts1+}{:3={$0tg1-s1+}{4={0tg{$0}{1+};}{$1_};};};};:0<!]$
+1tgp10w2tgp10w

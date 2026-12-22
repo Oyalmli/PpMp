@@ -1,0 +1,2 @@
+# A million values on the stack.
+0 1000000[:1-:]$[g+s:]gp10w

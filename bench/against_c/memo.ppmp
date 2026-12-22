@@ -1,0 +1,3 @@
+# Longest Collatz chains with every length kept, keys up to billions.
+{:1={$1}{:tg:{z$}{$:2%{:3*1+}{:2/};1@1+zt:s};};}$
+0 1[:1@roo<{z$}{$};z1+:150000<]$p10w

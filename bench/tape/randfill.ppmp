@@ -1,0 +1,2 @@
+# Fill 1M cells in a mixed order, then add up.
+0[:7368787*1048576%t:s1+:1048576<]$ 0 0[:tg r+z1+:1048576<]$p10w

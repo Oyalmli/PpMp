@@ -1,0 +1,2 @@
+# A queue of 1000 cells that moves up, zeros behind it.
+0 0[:1000+t:1+s:tg r+z:t0s1+:3000000<]$p10w

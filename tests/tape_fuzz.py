@@ -29,7 +29,7 @@ def position(rng, spots):
     elif kind == 1:
         p = rng.randrange(-300, 300)
     elif kind == 2:  # the edges of a page and of the tables, for any size
-        p = rng.choice([1, -1]) * (1 << rng.randrange(3, 18)) + rng.randrange(-2, 3)
+        p = rng.choice([1, -1]) * (1 << rng.randrange(3, 21)) + rng.randrange(-2, 3)
     elif kind == 3:
         p = rng.randrange(-5000, 100000)
     elif kind == 4:
@@ -57,7 +57,7 @@ def make(rng):
         elif kind < 0.6:
             read(p)
         elif kind < 0.75:  # store n, n-1 .. 1 (or 0 in all) in a row of cells
-            n = rng.choice([3, 40, 700, 6000])
+            n = rng.choice([3, 40, 700, 6000, 6000, 90000])
             if p + n > HIGH:
                 continue
             zero = rng.random() < 0.3
@@ -66,7 +66,7 @@ def make(rng):
                 cells[p + i] = 0 if zero else n - i
             spots.append(p + n)
         else:
-            n = rng.choice([1, -1]) * rng.choice([0, 1, 5, 64, 1000, 50000, 1 << 45, 1 << 80])
+            n = rng.choice([1, -1]) * rng.choice([0, 1, 5, 64, 1000, 50000, 300000, 1 << 45, 1 << 80])
             code.append(f"{lit(p)}t {lit(n)}x")
             first, last = (p, p + n - 1) if n > 0 else (p + n + 1, p)
             if n:

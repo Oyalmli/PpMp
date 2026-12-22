@@ -48,14 +48,17 @@ PPMP_FN void ppmp_grow(Rt *rt) {
     rt->cap *= 2;
 }
 
-/* Replaces the top two values with r. */
+/* Replaces the top two values, which something has taken, with r. */
 static int binary_result(Rt *rt, Val r) {
-    Val a = TOP(1), b = TOP(0);
     TOP(1) = r;
     rt->sp--;
-    val_drop(a);
-    val_drop(b);
     return PPMP_OK;
+}
+/* The same for a comparison, which has not taken them. */
+static int compare_result(Rt *rt, bool r) {
+    val_drop(TOP(1));
+    val_drop(TOP(0));
+    return binary_result(rt, r ? VAL_ONE : VAL_ZERO);
 }
 
 /* ------------------------------------------------------------------ */
@@ -80,45 +83,39 @@ PPMP_FN int ppmp_mul_any(Rt *rt) {
 PPMP_FN int ppmp_div_any(Rt *rt) {
     NEED(2);
     if (val_is_zero(TOP(0))) return ppmp_fail(rt, "division by zero");
-    Val q;
-    val_divmod(TOP(1), TOP(0), &q, NULL);
-    return binary_result(rt, q);
+    return binary_result(rt, val_div(TOP(1), TOP(0)));
 }
 
 PPMP_FN int ppmp_mod_any(Rt *rt) {
     NEED(2);
     if (val_is_zero(TOP(0))) return ppmp_fail(rt, "remainder by zero");
-    Val r;
-    val_divmod(TOP(1), TOP(0), NULL, &r);
-    return binary_result(rt, r);
+    return binary_result(rt, val_mod(TOP(1), TOP(0)));
 }
 
 PPMP_FN int ppmp_negate(Rt *rt) {
     NEED(1);
-    Val a = TOP(0);
-    TOP(0) = val_neg(a);
-    val_drop(a);
+    TOP(0) = val_neg(TOP(0));
     return PPMP_OK;
 }
 
-PPMP_FN int ppmp_xor(Rt *rt) {
+PPMP_FN int ppmp_xor_any(Rt *rt) {
     NEED(2);
     return binary_result(rt, val_xor(TOP(1), TOP(0)));
 }
 
 PPMP_FN int ppmp_equal_any(Rt *rt) {
     NEED(2);
-    return binary_result(rt, val_eq(TOP(1), TOP(0)) ? VAL_ONE : VAL_ZERO);
+    return compare_result(rt, val_eq(TOP(1), TOP(0)));
 }
 
 PPMP_FN int ppmp_less_any(Rt *rt) {
     NEED(2);
-    return binary_result(rt, val_cmp(TOP(1), TOP(0)) < 0 ? VAL_ONE : VAL_ZERO);
+    return compare_result(rt, val_cmp(TOP(1), TOP(0)) < 0);
 }
 
 PPMP_FN int ppmp_greater_any(Rt *rt) {
     NEED(2);
-    return binary_result(rt, val_cmp(TOP(1), TOP(0)) > 0 ? VAL_ONE : VAL_ZERO);
+    return compare_result(rt, val_cmp(TOP(1), TOP(0)) > 0);
 }
 
 PPMP_FN int ppmp_random(Rt *rt) {
@@ -223,13 +220,9 @@ PPMP_FN int ppmp_split(Rt *rt) {
     uint8_t c;
     if (val_is_neg(t)) return ppmp_fail(rt, err_text);
     if (!as_byte(TOP(0), &c)) return ppmp_fail(rt, err_byte);
-    uint64_t word, len = val_text_len(t);
-    const uint8_t *p = val_text_bytes(t, &word);
-    const uint8_t *found = memchr(p, c, (size_t)len);
-    if (found) {
-        uint64_t at = (uint64_t)(found - p);
-        TOP(0) = val_text_sub(t, 0, at);
-        TOP(1) = val_text_rest(t, at + 1);
+    uint64_t len = val_text_len(t), at = val_text_find(t, len, c);
+    if (at < len) {
+        TOP(0) = val_text_split(t, at, 1, &TOP(1));
     } else {
         TOP(0) = t;
         TOP(1) = VAL_ZERO;
@@ -245,18 +238,16 @@ PPMP_FN int ppmp_cut(Rt *rt) {
     uint64_t len = val_text_len(t);
     int64_t k;
     uint64_t at = val_to_i64(n, &k) && (uint64_t)k < len ? (uint64_t)k : len;
-    TOP(0) = val_text_sub(t, 0, at);
-    TOP(1) = val_text_rest(t, at);
+    TOP(0) = val_text_split(t, at, 0, &TOP(1));
     val_drop(n);
     return PPMP_OK;
 }
 
 PPMP_FN int ppmp_first(Rt *rt) {
     NEED(1);
-    Val t = TOP(0);
-    if (val_is_neg(t)) return ppmp_fail(rt, err_text);
-    uint8_t c = val_text_byte(t, 0);
-    TOP(0) = val_text_rest(t, 1);
+    if (val_is_neg(TOP(0))) return ppmp_fail(rt, err_text);
+    if (rt->sp == rt->cap) ppmp_grow(rt);
+    uint8_t c = val_text_first(&TOP(0));
     return ppmp_push(rt, val_of_small(c));
 }
 

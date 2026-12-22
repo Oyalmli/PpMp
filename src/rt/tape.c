@@ -1,237 +1,175 @@
-/* The tape: an endless row of cells, kept as pages of 32 in a hash table,
- * with a direct way to the pages near cell 0. */
+/* The tape: an endless row of cells. Those around cell 0 are in the window,
+ * the others in far.c. */
 #include "ppmp.h"
 
 #include <string.h>
 
-static size_t tape_home(const Tape *t, int64_t index) {
-    uint64_t h = (uint64_t)index * 0x9e3779b97f4a7c15ull;
-    return (size_t)(h ^ (h >> 32)) & (t->nslots - 1);
-}
-
 PPMP_FN void tape_init(Tape *t) { memset(t, 0, sizeof *t); }
 
-/* The place of a page in the table of near pages, or NULL if it has none. */
-static Page **tape_place(const Tape *t, int64_t index) {
-    uint64_t k = (uint64_t)index + PPMP_NEAR_BELOW;
-    return k < t->nnear ? &t->near[k] : NULL;
-}
+/* ------------------------------------------------------------------ */
+/* The window                                                          */
+/* ------------------------------------------------------------------ */
 
-static Page *tape_find(Tape *t, int64_t index) {
-    Page **place = tape_place(t, index);
-    if (place) return *place;
-    if (t->last && t->last->index == index) return t->last;
-    if (!t->nslots) return NULL;
-    for (size_t i = tape_home(t, index);; i = (i + 1) & (t->nslots - 1)) {
-        Page *p = t->slots[i];
-        if (!p) return NULL;
-        if (p->index == index) return t->last = p;
+/* Sizes are in cells. The window is PPMP_BELOW and a power of two long. */
+#define WINDOW_FREE (1u << 17) /* cells above 0 that may always be in it */
+#define WINDOW_MIN 512
+#define WINDOW_MAX (1u << (sizeof(size_t) > 4 ? 30 : 24)) /* 8 GB, or 128 MB */
+#define SAMPLES 64
+#define SPREAD 2 /* a window grows if one in so many stretches is in use */
+
+PPMP_FN void tape_use_window(Tape *t) { t->nmax = PPMP_BELOW + WINDOW_MAX; }
+
+static bool window_open(Tape *t) {
+    for (; t->nmax > PPMP_BELOW + WINDOW_FREE; t->nmax = PPMP_BELOW + (t->nmax - PPMP_BELOW) / 2) {
+        Val *p = ppmp_reserve(t->nmax * sizeof *p);
+        if (!p) continue;
+        t->cell0 = p + PPMP_BELOW;
+        return true;
     }
+    t->nmax = 0; /* this system does not want to, so do without */
+    return false;
 }
 
-static void tape_put(Tape *t, Page *p) {
-    size_t i = tape_home(t, p->index);
-    while (t->slots[i]) i = (i + 1) & (t->nslots - 1);
-    t->slots[i] = p;
+/* The size of the window that has the first k cells in it. */
+static uint32_t window_size(uint64_t k) {
+    uint64_t above = WINDOW_MIN;
+    while (PPMP_BELOW + above < k) above *= 2;
+    return PPMP_BELOW + (uint32_t)above;
 }
 
-static void tape_insert(Tape *t, Page *p) {
-    if ((t->count + 1) * 4 > t->nslots * 3) {
-        Page **old = t->slots;
-        size_t old_n = t->nslots;
-        size_t n = old_n ? old_n * 2 : 16;
-        /* Allocated first: if this fails, the table is still whole. */
-        Page **slots = ppmp_alloc(n * sizeof *slots);
-        t->nslots = n;
-        t->slots = slots;
-        memset(t->slots, 0, t->nslots * sizeof *t->slots);
-        for (size_t i = 0; i < old_n; i++)
-            if (old[i]) tape_put(t, old[i]);
-        ppmp_free(old, old_n * sizeof *old);
+/* Makes the window n cells long and moves the far cells there into it. */
+static bool window_grow(Tape *t, uint32_t n) {
+    if (n > t->nheld) {
+        size_t more = (size_t)(n - t->nheld) * sizeof(Val);
+        if (!ppmp_mem_plenty(more)) return false;
+        ppmp_mem_count(0, more);
+        t->nheld = n;
     }
-    tape_put(t, p);
-    t->count++;
+    t->nnear = n;
+    if (!t->far.nslots) return true;
+    Row row;
+    for (size_t at = 0; far_next(&t->far, &at, &row);) {
+        if (!tape_in_window(t, row.first)) continue;
+        for (int i = 0; i < row.count; i++) t->cell0[row.first + i] = val_keep(row.cell[i]);
+    }
+    int64_t last = (int64_t)n - PPMP_BELOW - 1;
+    far_clear(&t->far, -PPMP_BELOW, last);
+    for (int b = page_bits(last >> PPMP_PAGE_BITS); b > 0; b--) t->far.sizes[b] = 0;
+    return true;
+}
 
-    /* Give the page a place in the near table. The table may have up to 8
-     * places for every page there is, which takes a quarter of the memory that
-     * the pages take. */
-    uint64_t k = (uint64_t)p->index + PPMP_NEAR_BELOW;
-    if (k >= t->nnear && k < (t->count + PPMP_NEAR_BELOW) * 8) {
-        size_t old_n = t->nnear, n = old_n ? old_n : PPMP_NEAR_BELOW * 2;
-        while (n <= k) n *= 2;
-        t->near = ppmp_realloc(t->near, old_n * sizeof *t->near, n * sizeof *t->near);
-        t->nnear = n;
-        memset(t->near + old_n, 0, (n - old_n) * sizeof *t->near);
-        /* Pages that were too far away until now. */
-        for (size_t i = 0; i < t->nslots; i++) {
-            Page **place = t->slots[i] ? tape_place(t, t->slots[i]->index) : NULL;
-            if (place) *place = t->slots[i];
+/* Looks at a few places in the upper half of the window. Are many in use? */
+static bool window_is_dense(const Tape *t) {
+    uint64_t half = (t->nnear - PPMP_BELOW) / 2, part = half / SAMPLES;
+    uint64_t rnd = 1;
+    int used = 0;
+    for (uint64_t i = 0; i < SAMPLES; i++) {
+        /* Not at even distances, since cells in use often are. */
+        rnd = rnd * 0x5851f42d4c957f2dull + 1;
+        const Val *c = t->cell0 + half + i * part + ((rnd >> 32) % part & ~(uint64_t)7);
+        used += (c[0] | c[1] | c[2] | c[3] | c[4] | c[5] | c[6] | c[7]) != 0;
+    }
+    return used >= SAMPLES / 4;
+}
+
+/* A cell outside the window, and new or not used last, is about to get a value.
+ * Puts it in the window if that does not waste memory: always when it is close
+ * to cell 0, and else when the cells before it are in use too. */
+static bool tape_reach(Tape *t, int64_t pos) {
+    uint64_t k = (uint64_t)pos + PPMP_BELOW;
+    if (k >= t->nmax || (!t->cell0 && !window_open(t))) return false;
+    if (k < PPMP_BELOW + WINDOW_FREE) return window_grow(t, window_size(k + 1));
+
+    /* The next cells of a row that grows upwards. A program that uses cells
+     * for a while and sets them to 0 again gets a no each time, so ask less
+     * and less often. */
+    uint32_t next = t->nnear < PPMP_BELOW + WINDOW_FREE ? 0 : t->nnear * 2 - PPMP_BELOW;
+    if (k < next && next <= t->nmax && t->tries++ >= t->wait) {
+        t->tries = 0;
+        if (window_is_dense(t) && window_grow(t, next)) {
+            t->wait = 0;
+            return true;
         }
-    } else if (k < t->nnear) {
-        t->near[k] = p;
+        t->wait = t->wait < 1 << 20 ? t->wait * 2 + 1 : t->wait;
+    }
+
+    /* Cells in any other order: are there enough stretches in use between the
+     * window and the next power of two above this one? */
+    uint64_t need = (k - PPMP_BELOW) / 2 / SPREAD / PPMP_PAGE_CELLS; /* at least */
+    if (t->far.used < need && t->nnear < PPMP_BELOW + (k - PPMP_BELOW) / 2) return false;
+    uint32_t size = window_size(k + 1);
+    uint64_t pages = 1;
+    for (int b = page_bits(pos >> PPMP_PAGE_BITS); b > 0; b--) pages += t->far.sizes[b];
+    return size <= t->nmax && pages * PPMP_PAGE_CELLS * SPREAD >= size - t->nnear &&
+           window_grow(t, size);
+}
+
+/* Sets n cells to 0. */
+static void cells_clear(Val *c, uint64_t n) {
+    for (; n >= 8; c += 8, n -= 8) {
+        Val any = c[0] | c[1] | c[2] | c[3] | c[4] | c[5] | c[6] | c[7];
+        if (!any) continue;
+        if (!val_is_small(any))
+            for (int i = 0; i < 8; i++) val_drop(c[i]);
+        memset(c, 0, 8 * sizeof *c);
+    }
+    for (; n; c++, n--) {
+        val_drop(*c);
+        *c = VAL_ZERO;
     }
 }
 
-/* Takes the page in slot i out of the table and frees it. Later pages in the
- * same run of slots move back so that lookups still find them. */
-static void tape_remove_at(Tape *t, size_t i) {
-    Page *p = t->slots[i];
-    size_t mask = t->nslots - 1;
-    size_t j = i;
-    for (;;) {
-        j = (j + 1) & mask;
-        Page *q = t->slots[j];
-        if (!q) break;
-        size_t k = tape_home(t, q->index);
-        /* q stays if its home slot lies after i, going round to j. */
-        bool stays = i <= j ? (i < k && k <= j) : (i < k || k <= j);
-        if (stays) continue;
-        t->slots[i] = q;
-        i = j;
+/* Clears the cells of the window that lie in first..last. */
+static void window_clear(Tape *t, int64_t first, int64_t last) {
+    int64_t end = (int64_t)t->nnear - PPMP_BELOW;
+    if (first < -PPMP_BELOW) first = -PPMP_BELOW;
+    if (last >= end) last = end - 1;
+    if (first > last) return;
+    cells_clear(t->cell0 + first, (uint64_t)(last - first) + 1);
+
+    /* If nothing is left above either, make the window shorter. The next time
+     * that all is cleared then costs no more than what is used until then.
+     * Look no further than what clearing has cost already. */
+    if (end - 1 - last > last - first) return;
+    for (int64_t i = last + 1; i < end; i++)
+        if (!val_is_zero(t->cell0[i])) return;
+    t->nnear = window_size((uint64_t)first + PPMP_BELOW);
+    uint32_t keep = t->nnear > PPMP_BELOW + WINDOW_FREE ? t->nnear : PPMP_BELOW + WINDOW_FREE;
+    if (t->nheld > keep) {
+        size_t size = (size_t)(t->nheld - keep) * sizeof(Val);
+        ppmp_reserve_reset(t->cell0 - PPMP_BELOW + keep, size);
+        ppmp_mem_count(size, 0);
+        t->nheld = keep;
     }
-    t->slots[i] = NULL;
-    t->count--;
-    Page **place = tape_place(t, p->index);
-    if (place) *place = NULL;
-    if (t->last == p) t->last = NULL;
-    if (t->empty == p) t->empty = NULL;
-    ppmp_free(p, sizeof *p);
 }
 
-static void tape_remove(Tape *t, Page *p) {
-    size_t i = tape_home(t, p->index);
-    while (t->slots[i] != p) i = (i + 1) & (t->nslots - 1);
-    tape_remove_at(t, i);
-}
-
-/* p has just lost its last value. It becomes the one empty page that is
- * kept, and the empty page kept until now is freed. */
-static void tape_emptied(Tape *t, Page *p) {
-    if (t->empty && t->empty != p) tape_remove(t, t->empty);
-    t->empty = p;
-}
-
-PPMP_FN Val tape_get_far(Tape *t, int64_t pos) {
-    Page *p = tape_find(t, pos >> PPMP_PAGE_BITS);
-    return p ? p->cell[pos & (PPMP_PAGE_CELLS - 1)] : VAL_ZERO;
-}
+/* ------------------------------------------------------------------ */
 
 PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v) {
-    int64_t index = pos >> PPMP_PAGE_BITS;
-    Page *p = tape_find(t, index);
-    if (!p) {
-        if (val_is_zero(v)) return;
-        p = ppmp_alloc(sizeof *p);
-        p->index = index;
-        p->used = 0;
-        for (int i = 0; i < PPMP_PAGE_CELLS; i++) p->cell[i] = VAL_ZERO;
-        tape_insert(t, p);
-        t->last = p;
-    }
-    Val *cell = &p->cell[pos & (PPMP_PAGE_CELLS - 1)];
-    Val old = *cell;
-    *cell = v;
-    if (val_is_zero(old) && !val_is_zero(v)) {
-        p->used++;
-        if (t->empty == p) t->empty = NULL;
-    } else if (!val_is_zero(old) && val_is_zero(v)) {
-        if (--p->used == 0) tape_emptied(t, p);
-    }
-    val_drop(old);
-}
-
-/* Clears the cells of p that lie in first..last. Returns true if that left
- * the page without values. */
-static bool page_clear(Page *p, int64_t first, int64_t last) {
-    if (p->used == 0) return false;
-    /* The page lies inside the range of pages, so base <= last and
-     * first <= end, and the subtractions below cannot overflow. */
-    int64_t base = (int64_t)((uint64_t)p->index << PPMP_PAGE_BITS);
-    int64_t end = base + (PPMP_PAGE_CELLS - 1);
-    int from = first > base ? (int)(first - base) : 0;
-    int to = last < end ? (int)(last - base) : PPMP_PAGE_CELLS - 1;
-    for (int i = from; i <= to && p->used; i++) {
-        if (val_is_zero(p->cell[i])) continue;
-        val_drop(p->cell[i]);
-        p->cell[i] = VAL_ZERO;
-        p->used--;
-    }
-    return p->used == 0;
+    if (!val_is_zero(v) && tape_reach(t, pos)) t->cell0[pos] = v;
+    else far_set(&t->far, pos, v);
 }
 
 PPMP_FN void tape_clear(Tape *t, int64_t first, int64_t last) {
-    int64_t pf = first >> PPMP_PAGE_BITS, pl = last >> PPMP_PAGE_BITS;
-    if (!t->count) return;
-
-    /* A short range: look up each page it touches. */
-    if ((uint64_t)pl - (uint64_t)pf < t->count) {
-        for (int64_t index = pf;; index++) {
-            Page *p = tape_find(t, index);
-            if (p && page_clear(p, first, last)) tape_emptied(t, p);
-            if (index == pl) break;
-        }
-        return;
-    }
-
-    /* A long range: visit the pages that exist instead, so the cost follows
-     * the memory in use and not the size of the range. */
-    for (size_t i = 0; i < t->nslots; i++) {
-        Page *p = t->slots[i];
-        if (p && p->index >= pf && p->index <= pl) page_clear(p, first, last);
-    }
-    /* Free the empty pages, all but one. Removing a page can move a later
-     * one into its slot, so the slot is looked at again. */
-    Page *keep = NULL;
-    for (size_t i = 0; i < t->nslots;) {
-        Page *p = t->slots[i];
-        if (p && p->used == 0) {
-            if (!keep) {
-                keep = p;
-            } else if (p != keep) {
-                tape_remove_at(t, i);
-                continue;
-            }
-        }
-        i++;
-    }
-    t->empty = keep;
+    if (t->nnear) window_clear(t, first, last);
+    far_clear(&t->far, first, last);
 }
 
 PPMP_FN void tape_free(Tape *t) {
-    for (size_t i = 0; i < t->nslots; i++) {
-        Page *p = t->slots[i];
-        if (!p) continue;
-        for (int k = 0; k < PPMP_PAGE_CELLS; k++) val_drop(p->cell[k]);
-        ppmp_free(p, sizeof *p);
+    if (t->cell0) {
+        cells_clear(t->cell0 - PPMP_BELOW, t->nnear);
+        ppmp_unreserve(t->cell0 - PPMP_BELOW, t->nmax * sizeof(Val));
+        ppmp_mem_count(t->nheld * sizeof(Val), 0);
     }
-    ppmp_free(t->slots, t->nslots * sizeof *t->slots);
-    ppmp_free(t->near, t->nnear * sizeof *t->near);
-    memset(t, 0, sizeof *t);
+    far_free(&t->far);
+    tape_init(t);
 }
 
 PPMP_FN void tape_copy(Tape *dst, const Tape *src) {
     tape_init(dst);
-    if (!src->nslots) return;
-    dst->nslots = src->nslots;
-    dst->count = src->count;
-    dst->slots = ppmp_alloc(dst->nslots * sizeof *dst->slots);
-    dst->nnear = src->nnear;
-    if (src->nnear) {
-        dst->near = ppmp_alloc(dst->nnear * sizeof *dst->near);
-        memset(dst->near, 0, dst->nnear * sizeof *dst->near);
-    }
-    for (size_t i = 0; i < src->nslots; i++) {
-        Page *p = src->slots[i];
-        if (!p) {
-            dst->slots[i] = NULL;
-            continue;
-        }
-        Page *q = ppmp_alloc(sizeof *q);
-        memcpy(q, p, sizeof *q);
-        for (int k = 0; k < PPMP_PAGE_CELLS; k++) val_keep(q->cell[k]);
-        dst->slots[i] = q;
-        Page **place = tape_place(dst, q->index);
-        if (place) *place = q;
-        if (src->empty == p) dst->empty = q;
-    }
+    far_copy(&dst->far, &src->far);
+}
+
+PPMP_FN bool tape_next(const Tape *t, size_t *at, Row *row) {
+    return far_next(&t->far, at, row);
 }

@@ -394,6 +394,49 @@ def test_step_back_run():
     has(t.message(), "as far back as it goes")
 
 
+def test_running_at_a_speed():
+    t = View("fib.ppmp", files={"fib.ppmp": FIB})
+    t.send(".run 20\r")
+    t.until("running, 20 steps a second")
+    start = time.time()
+    time.sleep(1.5)
+    t.settle()
+    n, most = t.step_no(), (time.time() - start + 0.3) * 20 + 2
+    assert 10 <= n <= most, (n, most)
+    # Another speed while it runs, and then as fast as it goes.
+    t.send(".run 0.5\r")
+    t.until("running, 0.5 steps a second")
+    n = t.step_no()
+    time.sleep(1)
+    t.settle()
+    assert t.step_no() <= n + 2, (n, t.step_no())
+    t.send(".run\r")
+    t.until(lambda t: t.status_line().endswith("running"))
+    time.sleep(0.2)
+    t.send("\x03")
+    t.until("paused")
+    t.settle()
+    assert t.step_no() > n + 1000, (n, t.step_no())
+    for bad in ["0", "-5", "fast", "1.2.3", "."]:
+        t.enter(".run " + bad)
+        has(t.message(), "as in .run 10")
+
+
+def test_a_speed_lasts():
+    """Through input, a breakpoint gives it back, and an end is an end."""
+    t = View("a.ppmp", files={"a.ppmp": "c$ 1 2 3 4+++p\n"})
+    t.enter(".run 100")
+    has(t.status_line(), "waiting for input")
+    t.send(".input x\r")
+    t.until("running, 100 steps a second")
+    t.until("ended")
+    eq(t.output(), "10")
+    t.enter(".reset", ".input x", ".break 1:10", ".run 50")
+    has(t.status_line(), "paused at a breakpoint")
+    t.enter(".run 50")
+    has(t.status_line(), "ended")
+
+
 def test_going_far_back():
     t = View("a.ppmp", files={"a.ppmp": "0[1+:3000000<]p\n"})
     t.send(".run\r")
@@ -685,7 +728,7 @@ def random_keys(seed):
             "\x0b", "\x01", "\x1b[5~", "\x1b[6~", "\x1b[3~", "n", "p", "d", "f", "[", "]", "{", "}", "@", "(", ")",
             "1", "2", ":", "*", "s", "g", "^", "v", "\"", "\xe6", "\u4f60", "+", " ", "j", "x", "c", "?",
             "0[1+1]\r", "\x03", "{1}\r", "5s^6s\r", "\x1b[200~1 2\n3\x1b[201~"]
-    commands = [".run", ".step", ".step 7", ".back", ".back 9", ".undo", ".undo", ".reset", ".break 1:8", ".goto 77",
+    commands = [".run", ".run 3000", ".run 0.5", ".step", ".step 7", ".back", ".back 9", ".undo", ".undo", ".reset", ".break 1:8", ".goto 77",
                 ".goto -9223372036854775808", ".follow", ".input 12", ".seed 3", ".help", ".help +", ".live keep",
                 ".live restart", ".x"]
     done = []

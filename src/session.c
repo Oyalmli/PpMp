@@ -163,13 +163,13 @@ static Val copy_val(Copier *c, Val v) {
     } else {
         size_t size = sizeof(Big) + (size_t)b->cap * sizeof b->d[0];
         Big *copy = ppmp_alloc(size);
-        memcpy(copy, b, sizeof(Big) + (size_t)b->len * sizeof b->d[0]);
+        memcpy(copy, b, sizeof(Big) + b->start + (size_t)b->len * sizeof b->d[0]);
         copy->refs = 1;
         c->from[i] = b;
         c->to[i] = copy;
         c->n++;
     }
-    return (Val)(uintptr_t)c->to[i];
+    return val_of_big(c->to[i]);
 }
 
 static void copier_free(Copier *c) {
@@ -180,11 +180,11 @@ static void copier_free(Copier *c) {
 static void copy_tape(Copier *c, Tape *dst, const Tape *src) {
     tape_copy(dst, src);
     if (!c->deep) return;
-    for (size_t i = 0; i < dst->nslots; i++) {
-        Page *p = dst->slots[i];
-        for (int k = 0; p && k < PPMP_PAGE_CELLS; k++) {
-            Val v = p->cell[k];
-            p->cell[k] = copy_val(c, v);
+    Row row;
+    for (size_t at = 0; tape_next(dst, &at, &row);) {
+        for (int k = 0; k < row.count; k++) {
+            Val v = row.cell[k];
+            row.cell[k] = copy_val(c, v);
             val_drop(v);
         }
     }
@@ -835,18 +835,16 @@ bool session_changed(Session *s, int64_t pos, bool whole_line) {
 }
 
 bool session_find_cell(const Session *s, int64_t pos, int dir, int64_t *out) {
-    const Tape *t = &s->in.rt.tape;
     bool found = false;
-    for (size_t i = 0; i < t->nslots; i++) {
-        const Page *p = t->slots[i];
-        if (!p || !p->used) continue;
-        int64_t base = (int64_t)((uint64_t)p->index << PPMP_PAGE_BITS);
-        /* Skip pages that cannot hold a nearer cell. */
-        if (dir > 0 ? base + (PPMP_PAGE_CELLS - 1) <= pos : base >= pos) continue;
-        if (found && (dir > 0 ? base > *out : base + (PPMP_PAGE_CELLS - 1) < *out)) continue;
-        for (int k = 0; k < PPMP_PAGE_CELLS; k++) {
-            int64_t at = base + k;
-            if (val_is_zero(p->cell[k]) || (dir > 0 ? at <= pos : at >= pos)) continue;
+    Row row;
+    for (size_t i = 0; tape_next(&s->in.rt.tape, &i, &row);) {
+        int64_t end = row.first + (row.count - 1);
+        /* Skip rows that cannot hold a nearer cell. */
+        if (dir > 0 ? end <= pos : row.first >= pos) continue;
+        if (found && (dir > 0 ? row.first > *out : end < *out)) continue;
+        for (int k = 0; k < row.count; k++) {
+            int64_t at = row.first + k;
+            if (val_is_zero(row.cell[k]) || (dir > 0 ? at <= pos : at >= pos)) continue;
             if (!found || (dir > 0 ? at < *out : at > *out)) *out = at, found = true;
         }
     }

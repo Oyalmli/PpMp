@@ -25,6 +25,21 @@
  * itself a compiler may well do the opposite. */
 #define PPMP_HOT static inline __attribute__((always_inline))
 #define PPMP_RARE __attribute__((noinline, cold)) PPMP_FN
+/* For operations that compiled programs have only where they look rarely used.
+ * Put right there they would be made small instead of fast. */
+#define PPMP_LONG __attribute__((noinline)) PPMP_FN
+
+/* Most values are small numbers. This tells the compiler to put the code for
+ * them in one straight line and the rest out of the way. The rest is not rare
+ * enough in programs that work on text to call it cold. */
+#ifdef __has_builtin
+#if __has_builtin(__builtin_expect_with_probability)
+#define PPMP_USUAL(x) __builtin_expect_with_probability((x), 1, 0.8)
+#endif
+#endif
+#ifndef PPMP_USUAL
+#define PPMP_USUAL(x) __builtin_expect((x), 1)
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Memory                                                              */
@@ -37,6 +52,15 @@ PPMP_FN void *ppmp_realloc(void *p, size_t old_size, size_t size);
 PPMP_FN void ppmp_free(void *p, size_t size);
 PPMP_FN size_t ppmp_mem_used(void);
 PPMP_FN void ppmp_mem_set_limit(size_t bytes); /* 0 means no limit */
+
+/* A range of addresses that takes no memory until it is written to, and reads
+ * as zeros, or NULL. What is used of it is counted by hand. */
+PPMP_FN void *ppmp_reserve(size_t size);
+PPMP_FN void ppmp_unreserve(void *p, size_t size);
+PPMP_FN void ppmp_reserve_reset(void *p, size_t size); /* back to unused zeros */
+PPMP_FN void ppmp_mem_count(size_t old_size, size_t size);
+/* Is so much memory a small part of what is left under the limit? */
+PPMP_FN bool ppmp_mem_plenty(size_t size);
 
 /* Called for errors that cannot be reported by returning, such as running
  * out of memory in the middle of a multiplication. It must not return. */
@@ -53,61 +77,69 @@ PPMP_FN void ppmp_poll(void); /* the long operations call this as they go */
 /* Values                                                              */
 /* ------------------------------------------------------------------ */
 
-/* A value is one 64-bit word. If the lowest bit is 1, the other 63 bits hold
- * a small signed integer. Otherwise the word is a pointer to a Big on the
- * heap. A number that fits in 63 bits is always stored small, so two values
- * are equal small numbers exactly when their words are equal. */
+/* A value is one 64-bit word. If the lowest bit is 0, the other 63 bits hold
+ * a small signed integer, so the word of n is 2n and a word of zeros is 0.
+ * Otherwise the word is a pointer to a Big on the heap, plus 1. A number that
+ * fits in 63 bits is always stored small, so two values are equal small
+ * numbers exactly when their words are equal. */
 typedef uint64_t Val;
 
 typedef struct Big {
-    uint32_t refs; /* how many stack slots and cells hold this value */
-    uint32_t len;  /* limbs in use; the top one is never 0 */
-    uint32_t cap;  /* limbs allocated */
-    uint32_t neg;  /* 1 if negative */
-    uint32_t d[];  /* magnitude, lowest limb first */
+    uint32_t refs;     /* how many stack slots and cells hold this value */
+    uint32_t len;      /* 64-bit limbs in use; the top one is never 0 */
+    uint32_t cap : 31; /* limbs allocated */
+    uint32_t neg : 1;  /* 1 if negative */
+    uint32_t start;    /* bytes in d before the magnitude */
+    uint64_t d[];      /* magnitude, lowest limb first */
 } Big;
 
 #define VAL_SMALL_MAX ((int64_t)0x3fffffffffffffff)
 #define VAL_SMALL_MIN (-VAL_SMALL_MAX - 1)
-#define VAL_ZERO ((Val)1)
-#define VAL_ONE ((Val)3)
+#define VAL_ZERO ((Val)0)
+#define VAL_ONE ((Val)2)
 
 __attribute__((noinline)) PPMP_FN void ppmp_big_free(Big *b);
 
-PPMP_HOT bool val_is_small(Val v) { return (v & 1) != 0; }
+PPMP_HOT bool val_is_small(Val v) { return (v & 1) == 0; }
 PPMP_HOT int64_t val_small(Val v) { return (int64_t)v >> 1; }
-PPMP_HOT Val val_of_small(int64_t n) { return ((uint64_t)n << 1) | 1; }
-PPMP_HOT Big *val_big(Val v) { return (Big *)(uintptr_t)v; }
+PPMP_HOT Val val_of_small(int64_t n) { return (uint64_t)n << 1; }
+PPMP_HOT Big *val_big(Val v) { return (Big *)(uintptr_t)(v - 1); }
+PPMP_HOT Val val_of_big(const Big *b) { return (Val)(uintptr_t)b + 1; }
 PPMP_HOT bool val_is_zero(Val v) { return v == VAL_ZERO; }
 PPMP_HOT bool val_is_neg(Val v) {
     return val_is_small(v) ? (int64_t)v < 0 : val_big(v)->neg != 0;
 }
 /* One more place holds the value. */
 PPMP_HOT Val val_keep(Val v) {
-    if (!val_is_small(v)) val_big(v)->refs++;
+    if (!PPMP_USUAL(val_is_small(v))) val_big(v)->refs++;
     return v;
 }
 /* One place less holds the value. */
 PPMP_HOT void val_drop(Val v) {
-    if (!val_is_small(v)) {
+    if (!PPMP_USUAL(val_is_small(v))) {
         Big *b = val_big(v);
         if (--b->refs == 0) ppmp_big_free(b);
     }
 }
 
-/* The functions below borrow their arguments and return a new value that the
- * caller owns. */
 PPMP_FN Val val_from_i64(int64_t n);
 PPMP_FN Val val_from_u64(uint64_t n);
 PPMP_FN bool val_to_i64(Val v, int64_t *out); /* false if it does not fit */
 
-PPMP_FN Val val_add(Val a, Val b);
-PPMP_FN Val val_sub(Val a, Val b);
-PPMP_FN Val val_mul(Val a, Val b);
-/* Floor division. b must not be 0. q or r may be NULL. */
-PPMP_FN void val_divmod(Val a, Val b, Val *q, Val *r);
+/* These take their arguments, so that a large one can become the result if
+ * nothing else holds it. */
+__attribute__((noinline)) PPMP_FN Val val_add(Val a, Val b);
+__attribute__((noinline)) PPMP_FN Val val_sub(Val a, Val b);
+__attribute__((noinline)) PPMP_FN Val val_mul(Val a, Val b);
+__attribute__((noinline)) PPMP_FN Val val_div(Val a, Val b); /* floor division; b must not be 0 */
+__attribute__((noinline)) PPMP_FN Val val_mod(Val a, Val b);
 PPMP_FN Val val_neg(Val a);
-PPMP_FN Val val_xor(Val a, Val b);
+__attribute__((noinline)) PPMP_FN Val val_xor(Val a, Val b);
+/* a * b modulo m for small values, where m is not 0. With `const`, which says
+ * that it touches no memory, a C compiler can keep more in registers. */
+__attribute__((noinline, cold, const)) PPMP_FN Val val_small_mul_mod(Val a, Val b, Val m);
+
+/* These borrow them. */
 PPMP_FN int val_cmp(Val a, Val b); /* -1, 0 or 1 */
 PPMP_FN bool val_eq(Val a, Val b);
 PPMP_FN uint64_t val_bit_len(Val v); /* bits in the magnitude */
@@ -124,7 +156,7 @@ PPMP_FN char *val_to_hex(Val v, size_t *len, size_t *cap);
  * The arguments must not be negative. */
 /* The bytes themselves, val_text_len of them. A small text is put in *word. */
 PPMP_HOT const uint8_t *val_text_bytes(Val t, uint64_t *word) {
-    if (!val_is_small(t)) return (const uint8_t *)val_big(t)->d;
+    if (!val_is_small(t)) return (const uint8_t *)val_big(t)->d + val_big(t)->start;
     *word = (uint64_t)val_small(t);
     return (const uint8_t *)word;
 }
@@ -132,10 +164,13 @@ PPMP_FN uint64_t val_text_len(Val t);
 PPMP_FN uint8_t val_text_byte(Val t, uint64_t i);
 PPMP_FN Val val_from_bytes(const uint8_t *p, size_t n);
 PPMP_FN void val_text_copy(Val t, uint8_t *out, uint64_t from, size_t n);
-PPMP_FN Val val_text_sub(Val t, uint64_t from, uint64_t count);
-PPMP_FN Val val_text_rest(Val t, uint64_t from); /* takes t */
-PPMP_FN Val val_text_join(Val t, Val u);
-PPMP_FN Val val_text_prepend(Val rest, uint8_t c);
+PPMP_FN uint64_t val_text_find(Val t, uint64_t n, uint8_t c);
+
+/* These take the texts. */
+__attribute__((noinline)) PPMP_FN Val val_text_split(Val t, uint64_t at, uint64_t skip, Val *rest);
+__attribute__((noinline)) PPMP_FN uint8_t val_text_first(Val *t);
+__attribute__((noinline)) PPMP_FN Val val_text_join(Val t, Val u);
+__attribute__((noinline)) PPMP_FN Val val_text_prepend(Val rest, uint8_t c);
 
 /* Draws a number from 0 to n-1 with SplitMix64. n must be at least 1. */
 PPMP_FN Val val_random(uint64_t *state, Val n);
@@ -149,61 +184,121 @@ PPMP_FN Val val_random(uint64_t *state, Val n);
 
 typedef struct Page {
     int64_t index; /* cell position >> PPMP_PAGE_BITS */
-    uint32_t used; /* cells that are not 0 */
     Val cell[PPMP_PAGE_CELLS];
 } Page;
 
-/* Pages live in a hash table keyed by page index. A page exists only while
- * one of its cells is not 0, except for one empty page that is kept so that
- * stepping back and forth over a page edge does not allocate every time. */
-typedef struct Tape {
-    Page **slots;
+PPMP_FN Page *page_new(int64_t index);
+PPMP_FN int page_bits(int64_t index);
+PPMP_FN Page *page_copy(const Page *p);
+PPMP_FN void page_clear(Page *p, int64_t first, int64_t last);
+PPMP_FN uint32_t page_used(const Page *p);
+
+/* Some cells in a row, for going through the tape. */
+typedef struct Row {
+    int64_t first;
+    int count;
+    Val *cell;
+} Row;
+PPMP_FN Row page_row(Page *p);
+
+/* The cells that lie far from cell 0, in a hash table. See far.c. */
+typedef struct Cell {
+    int64_t pos;
+    Val v;
+} Cell;
+typedef struct Far {
+    Cell *slots;
     size_t nslots; /* a power of two, or 0 */
-    size_t count;  /* pages in the table */
-    Page *last;    /* the page used most recently, or NULL */
-    Page *empty;   /* the one empty page that is kept, or NULL */
-    /* The pages near cell 0 can also be found without a search: page index i
-     * is at near[i + PPMP_NEAR_BELOW]. NULL there means that all its cells
-     * are 0. The table grows with the tape for as long as it is well filled. */
-    Page **near;
-    size_t nnear;
+    size_t used;   /* slots that hold something, 0 included */
+    size_t npages; /* the slots that hold a page */
+    size_t zeroed; /* cells set to 0 since the last look for empty pages */
+    size_t sizes[64]; /* about how many stretches have an index of so many bits */
+    size_t steps;  /* slots passed by when adding cells, since the last rebuild */
+    uint64_t mix;  /* for the hash, and shift is 64 - log2(nslots) */
+    int shift;
+    /* The cells used most recently: a page, a lone cell or nothing. The next
+     * access is often to one of them, such as storing what was just read. */
+    uint64_t nlast;
+    int64_t last;
+    Val *last_cell;
+} Far; /* all 0 is an empty one */
+
+__attribute__((noinline)) PPMP_FN Val far_get(Far *f, int64_t pos); /* borrowed */
+PPMP_FN void far_set(Far *f, int64_t pos, Val v); /* takes v */
+PPMP_FN void far_clear(Far *f, int64_t first, int64_t last);
+PPMP_FN void far_free(Far *f);
+PPMP_FN void far_copy(Far *dst, const Far *src); /* dst is uninitialised */
+/* Goes through the cells in no special order: start with *at = 0 and call it
+ * until it returns false. A row may have zeros in it. */
+PPMP_FN bool far_next(const Far *f, size_t *at, Row *row);
+
+/* The cells around cell 0 lie in one long row, the window, so that finding one
+ * takes a comparison and nothing else. The row is a range of addresses that is
+ * reserved once, much longer than most programs need. The system only gives it
+ * memory where it is used, and that memory starts as zeros, which are cells of
+ * 0. So the window never moves and growing it is just a higher limit.
+ *
+ * All other cells are in far. A cell is there only if it is outside the window.
+ *
+ * A tape has no window until tape_use_window. Snapshots of a session need
+ * many tapes that can be copied, and WebAssembly cannot reserve addresses, so
+ * those keep all cells in far. */
+typedef struct Tape {
+    Val *cell0;     /* the place of cell 0, or NULL if nothing is reserved */
+    /* The window holds nnear cells from -PPMP_BELOW on. 32 bits are enough, and
+     * tell the compiler that storing a Val does not change it. */
+    uint32_t nnear;
+    uint32_t nmax;  /* what nnear may become; 0 for a tape without a window */
+    uint32_t nheld; /* the cells that memory is counted for, at least nnear */
+    uint32_t tries, wait; /* see tape_reach */
+
+    Far far;
 } Tape;
-#define PPMP_NEAR_BELOW 64 /* pages below cell 0 that have a place in near */
+#define PPMP_BELOW 16384 /* cells below cell 0 that are in the window */
 
 PPMP_FN void tape_init(Tape *t);
 PPMP_FN void tape_free(Tape *t);
-__attribute__((noinline)) PPMP_FN Val tape_get_far(Tape *t, int64_t pos);
+PPMP_FN void tape_use_window(Tape *t); /* right after tape_init */
 __attribute__((noinline)) PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v);
 
-/* The page with the cell at pos if there is a quick way to it, or NULL. */
-PPMP_HOT Page *tape_near(const Tape *t, int64_t pos) {
-    int64_t index = pos >> PPMP_PAGE_BITS;
-    uint64_t k = (uint64_t)index + PPMP_NEAR_BELOW;
-    if (k < t->nnear) return t->near[k];
-    Page *p = t->last;
-    return p && p->index == index ? p : NULL;
+PPMP_HOT bool tape_in_window(const Tape *t, int64_t pos) {
+    return __builtin_expect((uint64_t)pos + PPMP_BELOW < t->nnear, 1);
 }
 PPMP_HOT Val tape_get(Tape *t, int64_t pos) { /* borrowed */
-    const Page *p = tape_near(t, pos);
-    return p ? p->cell[pos & (PPMP_PAGE_CELLS - 1)] : tape_get_far(t, pos);
+    if (tape_in_window(t, pos)) return t->cell0[pos];
+    uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
+    return k < t->far.nlast ? t->far.last_cell[k] : far_get(&t->far, pos);
 }
 PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
-    Page *p = tape_near(t, pos);
-    /* Storing 0 may empty the page, which takes more work. */
-    if (!p || val_is_zero(v)) {
-        tape_set_far(t, pos, v);
-        return;
+    Val *cell;
+    if (tape_in_window(t, pos)) {
+        cell = &t->cell0[pos];
+    } else {
+        uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
+        if (k >= t->far.nlast) {
+            tape_set_far(t, pos, v);
+            return;
+        }
+        cell = &t->far.last_cell[k];
+        if (val_is_zero(v)) t->far.zeroed++;
     }
-    Val *cell = &p->cell[pos & (PPMP_PAGE_CELLS - 1)], old = *cell;
+    Val old = *cell;
     *cell = v;
-    if (val_is_zero(old)) {
-        p->used++;
-        if (t->empty == p) t->empty = NULL;
-    }
     val_drop(old);
 }
+/* Like tape_get, for a cell that is about to be set. A large value is taken
+ * out of the cell, which holds some small number until then: nothing else
+ * holds the value now, so an operation can change it where it is. */
+PPMP_HOT Val tape_take(Tape *t, int64_t pos) {
+    Val v = tape_get(t, pos);
+    /* Reading the cell has made it one of those used last if it is far. */
+    if (!val_is_small(v)) *(tape_in_window(t, pos) ? &t->cell0[pos] : &t->far.last_cell[pos - t->far.last]) = VAL_ONE;
+    return v;
+}
 PPMP_FN void tape_clear(Tape *t, int64_t first, int64_t last);
-PPMP_FN void tape_copy(Tape *dst, const Tape *src); /* dst is uninitialised */
+/* dst is uninitialised, and src has no window. */
+PPMP_FN void tape_copy(Tape *dst, const Tape *src);
+PPMP_FN bool tape_next(const Tape *t, size_t *at, Row *row); /* as far_next */
 
 /* ------------------------------------------------------------------ */
 /* Runtime state                                                       */
@@ -285,40 +380,43 @@ PPMP_HOT int ppmp_push(Rt *rt, Val v) { /* takes v */
     return PPMP_OK;
 }
 
-/* Math on two small numbers, straight on their words. The word of n is 2n + 1.
+/* Math on two small numbers, straight on their words. The word of n is 2n.
  * These return false for anything else: a big number, a result that is too
- * large, or a 0 to divide by. A small number has its lowest bit set, so both
- * have it if it is still set in a & b. */
+ * large, or a 0 to divide by. A big number has its lowest bit set, so both are
+ * small if it is not set in a | b. */
 #define PPMP_SMALL_MATH(name, expr)                                           \
     PPMP_HOT bool name(Val va, Val vb, Val *out) {                            \
         int64_t a = (int64_t)va, b = (int64_t)vb, r;                          \
-        if (__builtin_expect(!(a & b & 1) || (expr), 0)) return false;        \
-        *out = (Val)r | 1;                                                    \
+        if (!PPMP_USUAL(!((a | b) & 1) && !(expr))) return false;             \
+        *out = (Val)r;                                                        \
         return true;                                                          \
     }
-PPMP_SMALL_MATH(val_small_add, __builtin_add_overflow(a, b - 1, &r))
-PPMP_SMALL_MATH(val_small_sub, __builtin_sub_overflow(a, b - 1, &r))
-PPMP_SMALL_MATH(val_small_mul, __builtin_mul_overflow(a - 1, b >> 1, &r))
+PPMP_SMALL_MATH(val_small_add, __builtin_add_overflow(a, b, &r))
+PPMP_SMALL_MATH(val_small_sub, __builtin_sub_overflow(a, b, &r))
+PPMP_SMALL_MATH(val_small_mul, __builtin_mul_overflow(a, b >> 1, &r))
 PPMP_SMALL_MATH(val_small_equal, (r = (a == b) * 2, 0))
 PPMP_SMALL_MATH(val_small_less, (r = (a < b) * 2, 0))
 PPMP_SMALL_MATH(val_small_greater, (r = (a > b) * 2, 0))
+PPMP_SMALL_MATH(val_small_xor, (r = a ^ b, 0))
 #undef PPMP_SMALL_MATH
 
 /* Floor division: C rounds towards 0, so where the remainder is not 0 and has
  * another sign than b, the quotient is one lower. The only quotient that is
- * too large is the lowest number / -1, so this leaves out -1. */
+ * too large is the lowest number / -1, so this leaves out -1. Words can be
+ * divided as they are: 2a / 2b is a / b, and the remainder is twice as large,
+ * which makes it the word of the remainder. */
 PPMP_HOT bool val_small_div(Val va, Val vb, Val *out) {
-    int64_t a = val_small(va), b = val_small(vb);
-    if (__builtin_expect(!(va & vb & 1) || b == 0 || b == -1, 0)) return false;
+    int64_t a = (int64_t)va, b = (int64_t)vb;
+    if (__builtin_expect(((va | vb) & 1) || b == 0 || b == -2, 0)) return false;
     int64_t q = a / b, r = a % b;
     *out = val_of_small(q - (r != 0 && (r ^ b) < 0));
     return true;
 }
 PPMP_HOT bool val_small_mod(Val va, Val vb, Val *out) {
-    int64_t a = val_small(va), b = val_small(vb);
-    if (__builtin_expect(!(va & vb & 1) || b == 0, 0)) return false;
+    int64_t a = (int64_t)va, b = (int64_t)vb;
+    if (__builtin_expect(((va | vb) & 1) || b == 0, 0)) return false;
     int64_t r = a % b;
-    *out = val_of_small(r != 0 && (r ^ b) < 0 ? r + b : r);
+    *out = (Val)(r != 0 && (r ^ b) < 0 ? r + b : r);
     return true;
 }
 
@@ -327,8 +425,8 @@ PPMP_HOT bool val_small_mod(Val va, Val vb, Val *out) {
     __attribute__((noinline)) PPMP_FN int ppmp_##name##_any(Rt *rt);              \
     PPMP_HOT int ppmp_##name(Rt *rt) {                                            \
         Val r;                                                                    \
-        if (rt->sp < 2 ||                                                         \
-            !val_small_##name(rt->stack[rt->sp - 2], rt->stack[rt->sp - 1], &r))  \
+        if (!PPMP_USUAL(rt->sp >= 2 && val_small_##name(                          \
+                rt->stack[rt->sp - 2], rt->stack[rt->sp - 1], &r)))               \
             return ppmp_##name##_any(rt);                                         \
         rt->stack[--rt->sp - 1] = r;                                              \
         return PPMP_OK;                                                           \
@@ -341,10 +439,10 @@ PPMP_MATH_OP(mod)     /* % */
 PPMP_MATH_OP(equal)   /* = */
 PPMP_MATH_OP(less)    /* < */
 PPMP_MATH_OP(greater) /* > */
+PPMP_MATH_OP(xor)     /* ~ */
 #undef PPMP_MATH_OP
 
 PPMP_FN int ppmp_negate(Rt *rt);  /* _ */
-PPMP_FN int ppmp_xor(Rt *rt);     /* ~ */
 PPMP_FN int ppmp_random(Rt *rt);  /* u */
 
 PPMP_HOT int ppmp_not(Rt *rt) { /* ! */
@@ -387,6 +485,11 @@ PPMP_HOT int ppmp_rot(Rt *rt) { /* r */
 PPMP_HOT int ppmp_get(Rt *rt) { /* g */
     return ppmp_push(rt, val_keep(tape_get(&rt->tape, rt->mp)));
 }
+/* The same for a cell that is set before anything else looks at it. */
+PPMP_HOT int ppmp_get_last(Rt *rt) {
+    if (rt->sp == rt->cap) ppmp_grow(rt);
+    return ppmp_push(rt, tape_take(&rt->tape, rt->mp));
+}
 PPMP_HOT int ppmp_set(Rt *rt) { /* s */
     if (rt->sp < 1) return ppmp_too_few(rt);
     tape_set(&rt->tape, rt->mp, rt->stack[--rt->sp]);
@@ -422,9 +525,9 @@ PPMP_FN int ppmp_cut(Rt *rt);     /* h */
 PPMP_FN int ppmp_first(Rt *rt);   /* b */
 PPMP_FN int ppmp_prepend(Rt *rt); /* a */
 
-PPMP_FN int ppmp_write(Rt *rt);      /* w */
+PPMP_LONG int ppmp_write(Rt *rt);      /* w */
 PPMP_FN int ppmp_write_cell(Rt *rt); /* W */
-PPMP_FN int ppmp_print(Rt *rt);      /* p */
+PPMP_LONG int ppmp_print(Rt *rt);      /* p */
 PPMP_FN int ppmp_print_cell(Rt *rt); /* P */
 PPMP_FN int ppmp_fixed(Rt *rt);      /* f */
 PPMP_FN int ppmp_line(Rt *rt);       /* c */

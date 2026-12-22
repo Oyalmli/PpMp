@@ -11,9 +11,9 @@ BUILD   := build
 RT_H    := src/rt/ppmp.h src/rt/host.h
 # The last part is only for them: it works on values outside the stack.
 RT_REGS := src/rt/regs.h
-RT_C    := src/rt/mem.c src/rt/big.c src/rt/tape.c src/rt/io.c src/rt/ops.c src/rt/host.c
+RT_C    := src/rt/mem.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/ops.c src/rt/host.c
 
-SRC     := src/main.c src/parse.c src/interp.c src/compile.c src/emit.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
+SRC     := src/main.c src/parse.c src/interp.c src/fast.c src/compile.c src/emit.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
 OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o
 
 ppmp: $(OBJ)
@@ -37,7 +37,7 @@ $(BUILD)/runtime_source.o: $(BUILD)/runtime_source.c
 # The interpreter and the session as WebAssembly, for the visualizer. This
 # needs a clang that knows wasm32, with wasm-ld beside it.
 WASM_CC  ?= clang
-WASM_SRC := src/parse.c src/interp.c src/session.c src/rt/mem.c src/rt/big.c src/rt/tape.c src/rt/io.c src/rt/ops.c src/wasm/api.c src/wasm/libc.c
+WASM_SRC := src/parse.c src/interp.c src/session.c src/rt/mem.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/ops.c src/wasm/api.c src/wasm/libc.c
 $(BUILD)/ppmp.wasm: $(WASM_SRC) $(wildcard src/*.h src/wasm/include/*.h) $(RT_H)
 	@mkdir -p $(BUILD)
 	$(WASM_CC) --target=wasm32 -std=gnu11 -O3 -Wall -Wextra -mbulk-memory -mmutable-globals \

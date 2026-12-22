@@ -478,3 +478,17 @@ t.ppmp:1:10: error: too few values on the stack
 --- err
 t.ppmp:1:5: error: division by zero
 --- exit 1
+### cell-value-before-a-block-that-moves
+1 2 3[gps{{v}@}@]
+--- out
+00\c
+--- err
+t.ppmp:1:17: error: too few values on the stack
+--- exit 1
+### blocks-named-by-cells
+{1+}1ts{2*}2ts{1tg@2tg@}3ts 5 3tg@p32w{1_*}1ts 5 3tg@p32w 7 2ts 5{2tg@}@
+--- out
+12 -10 \c
+--- err
+t.ppmp:1:70: error: call to 7, which is not a block
+--- exit 1

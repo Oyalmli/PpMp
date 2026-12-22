@@ -1,0 +1,6 @@
+# Two 60 by 60 tables multiplied, with the loop counters on the tape.
+0[:t:7*101%s1+:3600<]$
+0[:10000+t:13*103%s1+:3600<]$
+0[1_ts0[2_ts0 0[:1_tg60*+tgo60*2_tg+10000+tg*r+z1+:60<]$
+1_tg60*2_tg+20000+ts2_tg1+:60<]$1_tg1+:60<]$
+0 0[:20000+tgr+z1+:3600<]$p10w

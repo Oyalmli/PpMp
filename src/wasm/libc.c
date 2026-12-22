@@ -53,6 +53,22 @@ __int128 __multi3(__int128 a, __int128 b) {
     return (__int128)((unsigned __int128)high << 64 | (mid2 << 32 | (low & 0xffffffff)));
 }
 
+/* And these to shift them. */
+__int128 __ashlti3(__int128 a, int s);
+__int128 __ashlti3(__int128 a, int s) {
+    uint64_t lo = (uint64_t)a, hi = (uint64_t)((unsigned __int128)a >> 64);
+    if (s >= 64) hi = lo << (s - 64), lo = 0;
+    else if (s) hi = hi << s | lo >> (64 - s), lo <<= s;
+    return (__int128)((unsigned __int128)hi << 64 | lo);
+}
+__int128 __lshrti3(__int128 a, int s);
+__int128 __lshrti3(__int128 a, int s) {
+    uint64_t lo = (uint64_t)a, hi = (uint64_t)((unsigned __int128)a >> 64);
+    if (s >= 64) lo = hi >> (s - 64), hi = 0;
+    else if (s) lo = lo >> s | hi << (64 - s), hi >>= s;
+    return (__int128)((unsigned __int128)hi << 64 | lo);
+}
+
 _Noreturn void abort(void) { __builtin_trap(); }
 
 int snprintf(char *out, size_t cap, const char *fmt, ...) {

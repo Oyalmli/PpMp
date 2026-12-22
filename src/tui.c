@@ -37,6 +37,7 @@ typedef struct Goal {
     bool no_breaks;
     bool resume;     /* the first slice may start at a breakpoint */
     bool reloading;  /* running a new version up to where the old one was */
+    double speed;    /* steps a second, or 0 for as fast as it goes */
 } Goal;
 
 typedef struct Break {
@@ -48,6 +49,8 @@ static Session S;
 
 static bool running, quit, dirty = true, redraw;
 static uint64_t run_since; /* milliseconds */
+static uint64_t pace_since; /* with a speed: when it was set, and the steps */
+static double pace_done;    /* taken since then */
 static Goal goal;
 static State state;
 static bool whole_line; /* show what the last line changed, not the last step */
@@ -272,8 +275,37 @@ static void stop_running(State st) {
     moved();
 }
 
+/* At the speed of the goal from now on, beginning with a step at once. */
+static void start_pace(void) {
+    pace_since = millis();
+    pace_done = 0;
+}
+
+/* How many steps are due by now. */
+static uint64_t steps_due(void) {
+    uint64_t t = millis();
+    double due = t < pace_since ? -1 : (double)(t - pace_since) / 1000 * goal.speed + 1 - pace_done;
+    /* After a clock change or a time when the program could not keep up, it
+     * goes on from here instead of catching up all at once. */
+    if (due < 0 || due > goal.speed + 1) {
+        start_pace();
+        due = 1;
+    }
+    return (uint64_t)due;
+}
+
+/* How long the main loop may wait for keys, in milliseconds. */
+static int idle_ms(void) {
+    if (!running) return 50;
+    if (goal.speed == 0) return 0;
+    uint64_t t = millis();
+    double next = pace_done / goal.speed * 1000 - (t < pace_since ? 0 : (double)(t - pace_since));
+    return next <= 0 ? 0 : next < 50 ? (int)next + 1 : 50;
+}
+
 static void start_running(Goal g) {
     goal = g;
+    start_pace();
     if (!running) timer(SLICE_US);
     run_since = millis();
     running = true;
@@ -310,11 +342,18 @@ static void run_slice(void) {
         }
         stops = one;
     }
+    if (goal.speed > 0) {
+        steps = steps_due();
+        if (!steps) return;
+    }
+    uint64_t before = S.in.steps;
     int st = session_go(&S, steps, stops, goal.resume);
     goal.resume = false;
+    pace_done += (double)(S.in.steps - before);
 
-    /* The screen is redrawn a few times a second, not at every slice. */
-    if (++slices % 4 == 0) moved();
+    /* The screen is redrawn a few times a second, not at every slice. A
+     * program with a speed is there to be watched, so that is always shown. */
+    if (++slices % 4 == 0 || goal.speed > 0) moved();
 
     switch (st) {
     case GO_MORE:
@@ -410,7 +449,7 @@ static void load_version(const Str *src) {
             col = S.image.ops[g.op].col;
         }
     } else if (running && !S.line) {
-        if (goal.kind == G_RUN) g = (Goal){.kind = G_RUN, .reloading = true};
+        if (goal.kind == G_RUN) g = (Goal){.kind = G_RUN, .reloading = goal.speed == 0, .speed = goal.speed};
         else g.steps = goal.steps;
         go = true;
     } else if (go && (program_ended() || (!S.line && (state == ST_ERROR || state == ST_WAIT)))) {
@@ -905,7 +944,13 @@ static void draw_output(int row, int rows) {
 }
 
 static const char *status_text(void) {
-    if (running) return goal.reloading ? "running the new version" : "running";
+    if (running && goal.reloading) return "running the new version";
+    if (running && goal.speed > 0) {
+        static char text[64];
+        snprintf(text, sizeof text, "running, %.6g step%s a second", goal.speed, goal.speed == 1 ? "" : "s");
+        return text;
+    }
+    if (running) return "running";
     if (state == ST_WAIT) return "waiting for input";
     if (state == ST_ERROR) return "stopped by an error";
     if (state == ST_BREAK) return "paused at a breakpoint";
@@ -1033,8 +1078,30 @@ static void cmd_open(const char *arg) {
     else open_file(arg);
 }
 
+/* Steps a second, such as 10 or 0.5. */
+static bool parse_speed(const char *p, double *speed) {
+    char *end;
+    if (!*p || p[strspn(p, "0123456789.")]) return false;
+    *speed = strtod(p, &end);
+    return !*end && *speed > 0 && *speed < 1e18;
+}
+
 static void cmd_run(const char *arg) {
-    (void)arg;
+    double speed = 0;
+    if (*arg && !parse_speed(arg, &speed)) {
+        complain(".run takes a number of steps a second, as in .run 10");
+        return;
+    }
+    if (running) {
+        if (goal.kind != G_RUN || goal.reloading || goal.speed == speed) {
+            say("the program is running; Ctrl-C pauses it");
+            return;
+        }
+        goal.speed = speed;
+        start_pace();
+        say("");
+        return;
+    }
     if (session_ended(&S)) {
         say(file_unit() ? "the program has ended; .reset goes back to its start"
             : path.len ? "the file has a compile error, so there is nothing to run"
@@ -1043,7 +1110,7 @@ static void cmd_run(const char *arg) {
     }
     say("");
     if (!S.line) whole_line = false;
-    start_running((Goal){.kind = G_RUN, .resume = true});
+    start_running((Goal){.kind = G_RUN, .resume = true, .speed = speed});
 }
 
 static void cmd_step(const char *arg) {
@@ -1276,7 +1343,7 @@ typedef struct Command {
 
 static const Command commands[] = {
     {".open", " FILE", "Open and watch a file", cmd_open, true},
-    {".run", "", "Run until a breakpoint, an error or the end", cmd_run, false},
+    {".run", " [SPEED]", "Run to a breakpoint, an error or the end. SPEED is in steps a second", cmd_run, true},
     {".step", " [N]", "One step forward, or N", cmd_step, false},
     {".back", " [N]", "One step back, or N", cmd_back, false},
     {".break", " [LINE:COL]", "Pause there, or stop pausing there. Alone: list them", cmd_break, true},
@@ -1602,24 +1669,20 @@ static bool parse_value(const Str *text, Val *out) {
         const char *q = p += 2;
         for (; *q && strchr("0123456789abcdefABCDEF", *q); q++) {
             int d = *q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10;
-            Val sh = val_mul(v, val_of_small(16)), sum = val_add(sh, val_of_small(d));
-            val_drop(v);
-            val_drop(sh);
-            v = sum;
+            v = val_add(val_mul(v, val_of_small(16)), val_of_small(d));
         }
         if (q == p || *skip_space(q)) {
             val_drop(v);
             return false;
         }
-        *out = neg ? val_neg(v) : val_keep(v);
-        val_drop(v);
+        *out = neg ? val_neg(v) : v;
         return true;
     }
     Program prog;
     Diag err;
     if (!program_parse(&prog, "", p, strlen(p), &err)) return false;
     bool ok = prog.nops == 1 && prog.ops[0].kind == OP_PUSH;
-    if (ok) *out = neg ? val_neg(prog.lits[0]) : val_keep(prog.lits[0]);
+    if (ok) *out = neg ? val_neg(val_keep(prog.lits[0])) : val_keep(prog.lits[0]);
     program_free(&prog);
     return ok;
 }
@@ -1786,7 +1849,7 @@ int tui_main(const char *file, uint64_t seed, size_t limit) {
             draw();
         }
         struct pollfd fds[2] = {{0, POLLIN, 0}, {preview_fd, POLLIN, 0}};
-        int k = poll(fds, preview_fd >= 0 ? 2 : 1, running ? 0 : 50);
+        int k = poll(fds, preview_fd >= 0 ? 2 : 1, idle_ms());
         if (k > 0 && (fds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
             if (!read_keys(true) || !(fds[0].revents & POLLIN)) break;
         } else if (k == 0) {

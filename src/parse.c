@@ -379,3 +379,29 @@ void program_free(Program *p) {
     ppmp_free(p->src, p->src_len + 1);
     memset(p, 0, sizeof *p);
 }
+
+bool cell_is_replaced(const Program *p, uint32_t at) {
+    const Op *ops = p->ops;
+    /* Going to the same cell again, as in `3t g 1+ 3t s`, changes nothing. */
+    const Val *home = at >= 2 && ops[at - 1].kind == OP_GOTO && ops[at - 2].kind == OP_PUSH
+                          ? &p->lits[ops[at - 2].arg] : NULL;
+    for (uint32_t i = at + 1; i < p->nops && i < at + 24; i++) {
+        switch ((OpKind)ops[i].kind) {
+        case OP_SET:
+            return true;
+        case OP_GOTO:
+            if (!home || ops[i - 1].kind != OP_PUSH || !val_eq(p->lits[ops[i - 1].arg], *home)) return false;
+            break;
+        case OP_PUSH: case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
+        case OP_NEG: case OP_XOR: case OP_EQ: case OP_LT: case OP_GT: case OP_NOT:
+        case OP_RAND: case OP_DUP: case OP_DROP: case OP_SWAP: case OP_OVER: case OP_ROT:
+        case OP_WHERE: case OP_JOIN: case OP_LENGTH: case OP_TO_INT: case OP_SPLIT:
+        case OP_CUT: case OP_FIRST: case OP_PREPEND: case OP_WRITE: case OP_PRINT:
+        case OP_FIXED: case OP_LINE: case OP_NUMBER:
+            break;
+        default:
+            return false;
+        }
+    }
+    return false;
+}

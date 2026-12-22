@@ -22,12 +22,29 @@ from analysis_fuzz import PPMP, program
 INPUT = b"3\n-1\n0\n12 7\n5\nword and more\n2\n1\n0\n"
 
 
+CELLS = [("0t", 0, 0), ("2t", 0, 0), ("7_t", 0, 0), ("1j", 0, 0), ("2_j", 0, 0), ("J", 0, 0), ("g1+s", 0, 0),
+         ("tg", 1, 0), ("tgz2ts", 1, 0), (":tg1+s", 1, 0), ("^^gvvs", 0, 0), ("g+s", 1, -1), ("2x", 0, 0), ("P", 0, 0),
+         ("t", 1, -1), ("j", 1, -1), ("m", 0, 1), ("99999999999999999999 s", 0, 0), ("0s", 0, 0),
+         ("4611686018427387903 g+s", 0, 0), ("9223372036854775807 t", 0, 0), ("1_s", 0, 0), ("gp", 0, 0)]
+TEXTS = [("l", 1, 0), ("b", 1, 1), ("ba", 1, 0), ("65&", 1, 0), ("66a", 1, 0), ("&", 2, -1), ("a", 2, -1), ("w", 1, -1),
+         ("10w", 0, 0), (":p", 1, 0), ("2h", 1, 1), ("32k", 1, 1), ("i", 1, 1), ("5u", 0, 1), ("c", 0, 1), ("n", 0, 1),
+         ("2/", 1, 0), ("2%", 1, 0), ("7%", 1, 0), ("7/", 1, 0), ("3_/", 1, 0), ("3_%", 1, 0), ("0/", 1, 0),
+         ("1099511627776 *", 1, 0), ("1099511627776 /", 1, 0), ("1f", 1, -1)]
+
+
 def tidy(rng, height, depth):
     """A run of operations that mostly has the values it needs and leaves one
     value more or less than it found, so that much of it can use registers."""
     out = []
     for _ in range(rng.randint(2, 9)):
         pick = rng.random()
+        if pick < 0.12:
+            # Cells, texts and output: (operations, values needed, change)
+            text, needs, change = rng.choice(CELLS if rng.random() < 0.7 else TEXTS)
+            if needs <= height:
+                out.append(text)
+                height += change
+                continue
         if height < 1 or pick < 0.2:
             out.append(rng.choice(["1 ", "2 ", "3 ", "0 ", "7_", "g", "m", '"ab cd"', '"a long text, over 8"',
                                    "4611686018427387903 ", "99999999999999999999 "]))
@@ -47,6 +64,10 @@ def tidy(rng, height, depth):
             arms = [level(rng, height - 1, depth - 1, change) for _ in "ab"]
             out.append("{%s}{%s};" % tuple(arms))
             height += change - 1
+        elif depth and pick < 0.89:
+            # A memory loop. What is in it may change its counter, so there is
+            # another one that ends the program.
+            out.append("9t%ds(%s8tg1+:s9<{}{0 0%%}; 9tg1-:s$)" % (rng.randint(1, 4), level(rng, 0, depth - 1)))
         elif depth and pick < 0.94:
             out.append("{%s}?" % level(rng, height - 1, depth - 1))
             height -= 1
@@ -79,7 +100,84 @@ def recursive(rng):
     ])
 
 
+def crossing(rng):
+    """Loops whose values pass 62 bits and come back, held at different depths."""
+    big = ["*", "::**", "3*", "4611686018427387904+", "2305843009213693951*", "9223372036854775807~", "_", "7919*1+"]
+    small = ["1000003%", "4611686018427387904/", "4611686018427387904-", ":0<{_}?", "97%", ":4611686018427387903>{$5}?"]
+
+    def body(depth, height):
+        out = []
+        for _ in range(rng.randint(2, 6)):
+            pick = rng.random()
+            if pick < 0.3:
+                out.append(rng.choice(big[1:]))
+            elif pick < 0.55:
+                out.append(rng.choice(small))
+            elif pick < 0.65 and height > 1:
+                out.append("o" + rng.choice("+-*~<>="))
+            elif pick < 0.75 and height > 1:
+                out.append(rng.choice(["z", "oz$", "o+z", "z7+z"]))
+            elif pick < 0.85:
+                out.append(rng.choice(["g+", ":s", ":p32w", "^", "v", "g~", ":l$" if rng.random() < 0.3 else "!", '"a long text here"l+']))
+            elif depth:
+                inner = body(depth - 1, height + 1)
+                out.append(rng.choice(["%d[z%sz1-:]$" % (rng.randint(1, 6), inner), "%d 1[%sz1-zo]$$" % (rng.randint(1, 6), inner),
+                                       ":2%%{%s}{%s};" % (body(depth - 1, height), inner), "1@"]))
+        return "".join(out)
+
+    return "{%s}$%s %s 1@%s[p32w%s]" % (body(1, 1).replace("1@", ""), rng.choice(["1", "4611686018427387903", "3 5"]),
+                                        rng.choice(["7", "99999999999999999999"]), body(3, 1), "1" if rng.random() < 0.7 else "g")
+
+
+def computed(rng):
+    """Blocks called through cells or as arguments. Most do the same to the
+    stack, and now and then one does not, or is not a block at all."""
+    n, change = rng.randint(2, 4), rng.choice([0, 0, 0, -1, 1])
+    out = ""
+    for k in range(n):
+        odd = rng.random() < 0.1
+        block = level(rng, rng.randint(1, 2), 1, rng.choice([-1, 0, 1]) if odd else change)
+        out += "9 " if rng.random() < 0.02 else "{%s}" % block
+        out += "%d1ts" % (k + 1)
+    start = rng.choice(["5 ", "4611686018427387900 ", '"some long text"', "3_"])
+    turns = rng.randint(1, 12)
+    pick = "%d%%10*11+tg" % n if rng.random() < 0.7 else "%d%%1+z$1+" % n
+    use = rng.choice(["@", "o1>{@}{$};", ":0>{{3$}$}{}; @", "{@}1z@$", "z:z$@"])
+    pad = "7 " * 14
+    return pad + start + rng.choice([
+        "%d[1_ts:%s%s1_tg1-:]$" % (turns, pick, use),
+        "%d[8ts:%s%s8tg1-:]$" % (turns, pick, use),
+        "%d[z:%s%sz1-:]$" % (turns, pick, use),
+        "{o@}z11tgz%d@" % (n + 1),
+        "{3[1_ts:@1_tg1-:]$}$11tg%d@" % (n + 1),
+    ]) + tidy(rng, 3, 1)[0] + "ppp"
+
+
+def named(rng):
+    """Blocks with names: each is put in a cell and called through it, also by
+    the others. Now and then a cell gets another block or number later on."""
+    n, out = rng.randint(2, 5), "7 " * 8
+    for k in range(1, n + 1):
+        calls = "".join("%dtg@" % rng.randint(1, k - 1) for _ in range(rng.randint(0, 2))) if k > 1 else ""
+        out += "{%s%s}%dts" % (level(rng, 2, 1, rng.choice([0, 0, 0, -1, 1])), calls, k)
+    for _ in range(rng.randint(1, 3)):
+        out += "%d[8ts%dtg@8tg1-:]$" % (rng.randint(1, 6), rng.randint(1, n))
+        if rng.random() < 0.3:
+            out += rng.choice(["{1+}%dts", "2 %dts", "0 %dts", '"some long text"%dts', "3%dts", "1tg%dts"]) % rng.randint(1, n)
+        if rng.random() < 0.2:
+            out += rng.choice(['"some long text"', "4611686018427387900 "])
+    return out + "ppp"
+
+
 def make(rng):
+    kind = rng.random()
+    if kind < 0.15:
+        return named(rng)
+    kind = rng.random()
+    if kind < 0.2:
+        return computed(rng)
+    if kind < 0.35:
+        return crossing(rng)
     kind = rng.random()
     if kind < 0.35:
         return program(rng)

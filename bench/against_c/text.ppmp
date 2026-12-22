@@ -1,0 +1,2 @@
+# Taking short texts apart byte by byte.
+200000 0["The quick brown fox jumps over"[br+z:]$z1-zo]p$10w

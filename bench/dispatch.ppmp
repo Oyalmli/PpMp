@@ -1,0 +1,3 @@
+# Blocks called through a table on the tape.
+{3+}0ts{2*}1ts{7-}2ts{:5%+}3ts
+1 2000000[z1000003%:4%tg@z1-:]$p10w

@@ -22,7 +22,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 | Part | State |
 | --- | --- |
-| Every operation, BigInt values, text, the paged tape | Done |
+| Every operation, BigInt values, text, the tape | Done |
 | `ppmp run`, with `--seed` and `--max-memory` | Done |
 | Execution trace (`ppmp run --trace FILE`) | Done |
 | `ppmp build`, compiling to C with the same runtime | Done |
@@ -34,9 +34,10 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 | Path | Holds |
 | --- | --- |
-| `src/rt/` | The runtime: values, tape, input and output, one function per operation. The interpreter links it, and `ppmp build` pastes its source into every compiled program, so both behave the same. |
+| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), input and output, one function per operation. The interpreter links it, and `ppmp build` pastes its source into every compiled program, so both behave the same. |
 | `src/parse.c` | Source text to a list of operations |
-| `src/interp.c` | The interpreter and the trace. It can run a limited number of steps and pauses when it needs input. |
+| `src/interp.c` | The interpreter that goes step by step, and the trace. It can run a limited number of steps and pauses when it needs input. The terminal view and the visualizer use it. |
+| `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
 | `src/emit.c` | PPMP to C. It follows the stack while writing and keeps values in C variables where it can. |
 | `src/compile.c` | `ppmp build`: runs the C compiler on the result |
 | `src/analyze.c` | The memory analysis |
@@ -51,6 +52,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `web/build.mjs` | Puts all of it into one file |
 | `tests/*.test` | Test cases, run by `tests/run.sh` |
 | `tests/fuzz.py` | Checks arithmetic and text operations against Python's integers |
+| `tests/run_fuzz.py` | Checks that the fast interpreter does what the step-by-step one does, on random programs |
 | `tests/tape_fuzz.py` | Checks storing, reading and clearing cells against a Python dictionary |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
 | `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
@@ -59,6 +61,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/alloc_test.c` | Tests the allocator of the WebAssembly build |
 | `tests/wasm_test.mjs` | Runs the test cases in the WebAssembly build |
 | `tests/visualizer.mjs` | Tests the page in Chrome or Edge without a window |
+| `bench/` | Programs that measure speed, and the scripts that time them |
 | `examples/` | The example programs from the specification |
 
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
@@ -72,9 +75,34 @@ is left of the stack. A block that always takes and leaves the same number of
 values becomes a C function with parameters and a result.
 
 Values go to the stack in memory where their number cannot be known before the
-program runs: around a loop that leaves more values on each pass, and around a
-call to a block that is computed, as in `41-@`. `--emit-c FILE` shows
+program runs: around a loop that leaves more values on each pass, and mostly
+around a call to a block that is computed, as in `41-@`. `--emit-c FILE` shows
 the C, with the position of each operation.
+
+Every function is in the C twice. The first version takes all its values to be
+small numbers, so it needs no reference counts and checks nothing but its
+results. As soon as something does not fit in 63 bits it jumps to the same
+operation in the second version, which handles everything, and that one goes
+back at the start of a loop when all values are small again. The first version
+also keeps the cell at MP in a variable. It calls a block directly where the
+program names it by putting it in a cell, as in `{...}5ts` and later `5tg@`,
+after checking that the cell still holds that block.
+
+## Speed
+
+A tape of 2^64 cells cannot be one piece of memory, so it is two things. Cells
+from -16384 up are a plain row of memory, which grows with the cells in use.
+Cells further away are in a hash table, alone or in groups of 32. A program
+that keeps its lists near cell 0 and uses faraway cells as a map gets both.
+
+`bench/` has programs that measure speed:
+
+```
+python3 bench/bench.py old=../old/ppmp new=./ppmp         # compiled programs
+python3 bench/bench.py --run old=../old/ppmp new=./ppmp   # ppmp run
+python3 bench/bench.py --dir bench/more new=./ppmp        # more; also bench/tape
+python3 bench/against_c.py new=./ppmp                     # the same programs in C
+```
 
 ## Memory analysis
 
@@ -175,7 +203,6 @@ steps and never the other way round, so a pause takes effect at once.
     the stack and the tape.
   - `--explain-memory` writes `(from pass N on)` when the first passes of a
     loop do something else than the later ones.
-  - Not done: keeping stack values in C variables where the height is known.
 - **Terminal view.**
   - `.quit` leaves, and so does Ctrl-D on an empty line. When the program
     waits for input, Ctrl-D ends the input instead.
@@ -193,6 +220,9 @@ steps and never the other way round, so a pause takes effect at once.
     `.save` them first or use `.live keep`.
   - In keep mode a block number written out in the file, as in `1@`, still
     means the oldest block with that number. Pointers made with `{` are right.
+  - `.run 10` runs at 10 steps a second, and `.run 0.5` takes a step every
+    other second. While a program runs, `.run` with another speed changes it,
+    and `.run` alone goes on as fast as it can.
   - After a typed line, the cells the whole line changed are marked. After
     `.step` or `.run`, those the last step changed.
   - The view shows numbers longer than 4096 bits as `~2^n`, and keeps the last

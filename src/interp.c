@@ -220,6 +220,15 @@ static void push_return(Interp *in, uint32_t pos) {
     in->ret[in->nret++] = pos;
 }
 
+/* After a g that pushed a large value: takes it out of the cell if that is
+ * about to be set, so that the value can change where it is. */
+__attribute__((noinline)) static void got_large(Interp *in) {
+    Rt *rt = &in->rt;
+    if (!in->unseen || !cell_is_replaced(in->prog, in->pc)) return;
+    val_drop(rt->stack[rt->sp - 1]);
+    rt->stack[rt->sp - 1] = tape_take(&rt->tape, rt->mp);
+}
+
 int interp_run(Interp *in, uint64_t max_steps) {
     const Program *p = in->prog;
     const Op *ops = p->ops;
@@ -267,7 +276,10 @@ int interp_run(Interp *in, uint64_t max_steps) {
         case OP_OVER: st = ppmp_over(rt); break;
         case OP_ROT: st = ppmp_rot(rt); break;
 
-        case OP_GET: st = ppmp_get(rt); break;
+        case OP_GET:
+            st = ppmp_get(rt);
+            if (st == PPMP_OK && !val_is_small(rt->stack[rt->sp - 1])) got_large(in);
+            break;
         case OP_SET: st = ppmp_set(rt); break;
         case OP_CLEAR: rt->cleared = false; st = ppmp_clear(rt); break;
         case OP_WHERE: st = ppmp_where(rt); break;

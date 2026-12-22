@@ -34,6 +34,10 @@ typedef struct Interp {
      * after the current operation. A signal handler can set it. */
     const volatile int *yield;
 
+    /* True if nobody looks at the cells while the program runs. Then a value
+     * can be taken out of a cell that is about to be set. */
+    bool unseen;
+
     /* If trace is set, it gets one line of JSON per operation run. */
     TraceFn trace;
     void *trace_ctx;
