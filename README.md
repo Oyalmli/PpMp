@@ -147,6 +147,10 @@ from -16384 up are a plain row of memory, which grows with the cells in use.
 Cells further away are in a hash table, alone or in groups of 32. A program
 that keeps its lists near cell 0 and uses faraway cells as a map gets both.
 
+Each slot of that table has a tag of one byte, taken from the hash. A search
+compares eight tags at once and looks at a cell only if its tag fits, so finding
+out that a cell is empty mostly takes the tags alone.
+
 `bench/` has programs that measure speed:
 
 ```

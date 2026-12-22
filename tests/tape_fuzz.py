@@ -22,7 +22,9 @@ def lit(n):
     return f"{-n}_" if n < 0 else f"{n} "
 
 
-def position(rng, spots):
+def position(rng, spots, stretches):
+    if stretches and rng.random() < 0.95:
+        return rng.choice(stretches) + rng.randrange(32)
     kind = rng.randrange(6)
     if kind == 0 and spots:
         p = rng.choice(spots) + rng.randrange(-40, 41)
@@ -43,13 +45,16 @@ def position(rng, spots):
 
 def make(rng):
     cells, spots, code, want = {}, [], [], []
+    # Some programs keep to a few stretches of 32 cells far away, so that those
+    # are filled, emptied and used again many times.
+    stretches = [rng.randrange(1 << 40) << 5 for _ in range(rng.randrange(2, 8))] if rng.random() < 0.4 else []
 
     def read(p):
         code.append(f"{lit(p)}tgp 10w")
         want.append(str(cells.get(p, 0)))
 
-    for _ in range(rng.randrange(20, 200)):
-        p, kind = position(rng, spots), rng.random()
+    for _ in range(rng.randrange(20, 200) * (4 if stretches else 1)):
+        p, kind = position(rng, spots, stretches), rng.random()
         if kind < 0.4:
             v = rng.choice([0, 0, 1, -7, 1 << 62, 1 << 70, rng.randrange(1000)])
             code.append(f"{lit(v)}{lit(p)}ts")
@@ -57,7 +62,7 @@ def make(rng):
         elif kind < 0.6:
             read(p)
         elif kind < 0.75:  # store n, n-1 .. 1 (or 0 in all) in a row of cells
-            n = rng.choice([3, 40, 700, 6000, 6000, 90000])
+            n = rng.choice([3, 3, 9, 32] if stretches else [3, 40, 700, 6000, 6000, 90000])
             if p + n > HIGH:
                 continue
             zero = rng.random() < 0.3
@@ -66,7 +71,7 @@ def make(rng):
                 cells[p + i] = 0 if zero else n - i
             spots.append(p + n)
         else:
-            n = rng.choice([1, -1]) * rng.choice([0, 1, 5, 64, 1000, 50000, 300000, 1 << 45, 1 << 80])
+            n = rng.choice([1, -1]) * rng.choice([1, 5, 32, 64] if stretches else [0, 1, 5, 64, 1000, 50000, 300000, 1 << 45, 1 << 80])
             code.append(f"{lit(p)}t {lit(n)}x")
             first, last = (p, p + n - 1) if n > 0 else (p + n + 1, p)
             if n:

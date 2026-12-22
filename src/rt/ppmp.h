@@ -206,15 +206,21 @@ typedef struct Cell {
     int64_t pos;
     Val v;
 } Cell;
+typedef struct Recent {
+    int64_t first;
+    Val *cell;
+} Recent;
 typedef struct Far {
     Cell *slots;
+    uint64_t *tags; /* a byte for each slot, 8 slots in each number */
+    Recent *recent; /* some pages that were used not long ago */
     size_t nslots; /* a power of two, or 0 */
     size_t used;   /* slots that hold something, 0 included */
     size_t npages; /* the slots that hold a page */
     size_t zeroed; /* cells set to 0 since the last look for empty pages */
     size_t sizes[64]; /* about how many stretches have an index of so many bits */
-    size_t steps;  /* slots passed by when adding cells, since the last rebuild */
-    uint64_t mix;  /* for the hash, and shift is 64 - log2(nslots) */
+    size_t steps;  /* groups passed by when adding cells, since the last rebuild */
+    uint64_t mix;  /* for the hash, and shift is 64 - log2(nslots / 8) */
     int shift;
     /* The cells used most recently: a page, a lone cell or nothing. The next
      * access is often to one of them, such as storing what was just read. */
