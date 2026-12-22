@@ -37,7 +37,8 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `src/rt/` | The runtime: values, tape, input and output, one function per operation. The interpreter links it, and `ppmp build` pastes its source into every compiled program, so both behave the same. |
 | `src/parse.c` | Source text to a list of operations |
 | `src/interp.c` | The interpreter and the trace. It can run a limited number of steps and pauses when it needs input. |
-| `src/compile.c` | PPMP to C |
+| `src/emit.c` | PPMP to C. It follows the stack while writing and keeps values in C variables where it can. |
+| `src/compile.c` | `ppmp build`: runs the C compiler on the result |
 | `src/analyze.c` | The memory analysis |
 | `src/session.c` | A program being explored: snapshots, stepping back, undo, typed lines. It knows nothing about a screen. |
 | `src/tui.c` | The terminal view: panes, commands and keys |
@@ -50,6 +51,8 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `web/build.mjs` | Puts all of it into one file |
 | `tests/*.test` | Test cases, run by `tests/run.sh` |
 | `tests/fuzz.py` | Checks arithmetic and text operations against Python's integers |
+| `tests/tape_fuzz.py` | Checks storing, reading and clearing cells against a Python dictionary |
+| `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
 | `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
 | `tests/session_test.c` | Checks stepping back and undo on random programs, against the states seen on the way forward |
 | `tests/tui.py` | Tests the terminal view in a pseudo terminal, with `tests/term.py` as its screen |
@@ -60,6 +63,18 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
 names another compiler and `PPMP_CFLAGS` replaces `-O2`.
+
+## Compiled programs
+
+`ppmp build` works out where every value on the stack is and keeps it in a C
+variable, which the C compiler puts in a register. In `[::*7%g+s1-:]` nothing
+is left of the stack. A block that always takes and leaves the same number of
+values becomes a C function with parameters and a result.
+
+Values go to the stack in memory where their number cannot be known before the
+program runs: around a loop that leaves more values on each pass, and around a
+call to a block that is computed, as in `41-@`. `--emit-c FILE` shows
+the C, with the position of each operation.
 
 ## Memory analysis
 

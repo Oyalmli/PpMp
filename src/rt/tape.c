@@ -1,4 +1,5 @@
-/* The tape: an endless row of cells, kept as pages of 512 in a hash table. */
+/* The tape: an endless row of cells, kept as pages of 32 in a hash table,
+ * with a direct way to the pages near cell 0. */
 #include "ppmp.h"
 
 #include <string.h>
@@ -10,7 +11,15 @@ static size_t tape_home(const Tape *t, int64_t index) {
 
 PPMP_FN void tape_init(Tape *t) { memset(t, 0, sizeof *t); }
 
+/* The place of a page in the table of near pages, or NULL if it has none. */
+static Page **tape_place(const Tape *t, int64_t index) {
+    uint64_t k = (uint64_t)index + PPMP_NEAR_BELOW;
+    return k < t->nnear ? &t->near[k] : NULL;
+}
+
 static Page *tape_find(Tape *t, int64_t index) {
+    Page **place = tape_place(t, index);
+    if (place) return *place;
     if (t->last && t->last->index == index) return t->last;
     if (!t->nslots) return NULL;
     for (size_t i = tape_home(t, index);; i = (i + 1) & (t->nslots - 1)) {
@@ -42,6 +51,25 @@ static void tape_insert(Tape *t, Page *p) {
     }
     tape_put(t, p);
     t->count++;
+
+    /* Give the page a place in the near table. The table may have up to 8
+     * places for every page there is, which takes a quarter of the memory that
+     * the pages take. */
+    uint64_t k = (uint64_t)p->index + PPMP_NEAR_BELOW;
+    if (k >= t->nnear && k < (t->count + PPMP_NEAR_BELOW) * 8) {
+        size_t old_n = t->nnear, n = old_n ? old_n : PPMP_NEAR_BELOW * 2;
+        while (n <= k) n *= 2;
+        t->near = ppmp_realloc(t->near, old_n * sizeof *t->near, n * sizeof *t->near);
+        t->nnear = n;
+        memset(t->near + old_n, 0, (n - old_n) * sizeof *t->near);
+        /* Pages that were too far away until now. */
+        for (size_t i = 0; i < t->nslots; i++) {
+            Page **place = t->slots[i] ? tape_place(t, t->slots[i]->index) : NULL;
+            if (place) *place = t->slots[i];
+        }
+    } else if (k < t->nnear) {
+        t->near[k] = p;
+    }
 }
 
 /* Takes the page in slot i out of the table and frees it. Later pages in the
@@ -63,6 +91,8 @@ static void tape_remove_at(Tape *t, size_t i) {
     }
     t->slots[i] = NULL;
     t->count--;
+    Page **place = tape_place(t, p->index);
+    if (place) *place = NULL;
     if (t->last == p) t->last = NULL;
     if (t->empty == p) t->empty = NULL;
     ppmp_free(p, sizeof *p);
@@ -81,12 +111,12 @@ static void tape_emptied(Tape *t, Page *p) {
     t->empty = p;
 }
 
-PPMP_FN Val tape_get(Tape *t, int64_t pos) {
+PPMP_FN Val tape_get_far(Tape *t, int64_t pos) {
     Page *p = tape_find(t, pos >> PPMP_PAGE_BITS);
     return p ? p->cell[pos & (PPMP_PAGE_CELLS - 1)] : VAL_ZERO;
 }
 
-PPMP_FN void tape_set(Tape *t, int64_t pos, Val v) {
+PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v) {
     int64_t index = pos >> PPMP_PAGE_BITS;
     Page *p = tape_find(t, index);
     if (!p) {
@@ -175,6 +205,7 @@ PPMP_FN void tape_free(Tape *t) {
         ppmp_free(p, sizeof *p);
     }
     ppmp_free(t->slots, t->nslots * sizeof *t->slots);
+    ppmp_free(t->near, t->nnear * sizeof *t->near);
     memset(t, 0, sizeof *t);
 }
 
@@ -184,6 +215,11 @@ PPMP_FN void tape_copy(Tape *dst, const Tape *src) {
     dst->nslots = src->nslots;
     dst->count = src->count;
     dst->slots = ppmp_alloc(dst->nslots * sizeof *dst->slots);
+    dst->nnear = src->nnear;
+    if (src->nnear) {
+        dst->near = ppmp_alloc(dst->nnear * sizeof *dst->near);
+        memset(dst->near, 0, dst->nnear * sizeof *dst->near);
+    }
     for (size_t i = 0; i < src->nslots; i++) {
         Page *p = src->slots[i];
         if (!p) {
@@ -194,6 +230,8 @@ PPMP_FN void tape_copy(Tape *dst, const Tape *src) {
         memcpy(q, p, sizeof *q);
         for (int k = 0; k < PPMP_PAGE_CELLS; k++) val_keep(q->cell[k]);
         dst->slots[i] = q;
+        Page **place = tape_place(dst, q->index);
+        if (place) *place = q;
         if (src->empty == p) dst->empty = q;
     }
 }

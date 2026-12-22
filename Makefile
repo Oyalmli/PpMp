@@ -9,9 +9,11 @@ BUILD   := build
 
 # The runtime, in the order it is pasted into compiled programs.
 RT_H    := src/rt/ppmp.h src/rt/host.h
+# The last part is only for them: it works on values outside the stack.
+RT_REGS := src/rt/regs.h
 RT_C    := src/rt/mem.c src/rt/big.c src/rt/tape.c src/rt/io.c src/rt/ops.c src/rt/host.c
 
-SRC     := src/main.c src/parse.c src/interp.c src/compile.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
+SRC     := src/main.c src/parse.c src/interp.c src/compile.c src/emit.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
 OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o
 
 ppmp: $(OBJ)
@@ -26,8 +28,8 @@ $(BUILD)/embed: tools/embed.c
 	@mkdir -p $(BUILD)
 	$(CC) -O1 -o $@ $<
 
-$(BUILD)/runtime_source.c: $(BUILD)/embed $(RT_H) $(RT_C)
-	$(BUILD)/embed ppmp_runtime_source $(RT_H) $(RT_C) > $@
+$(BUILD)/runtime_source.c: $(BUILD)/embed $(RT_H) $(RT_C) $(RT_REGS)
+	$(BUILD)/embed ppmp_runtime_source $(RT_H) $(RT_C) $(RT_REGS) > $@
 
 $(BUILD)/runtime_source.o: $(BUILD)/runtime_source.c
 	$(CC) -O1 -c -o $@ $<

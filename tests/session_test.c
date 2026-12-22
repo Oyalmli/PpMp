@@ -165,7 +165,7 @@ static void round_of(uint64_t seed) {
     rng = seed * 0x9e3779b97f4a7c15u + 1;
     log_len = 0;
     note("start");
-    size_t limit = rnd(2) ? (size_t)40 << 10 : 0;
+    size_t limit = rnd(2) ? (size_t)5 << 10 : 0;
     session_snap_every = rnd(3) ? 0 : 0.1;
     session_init(&s, seed, limit);
     Diag err;

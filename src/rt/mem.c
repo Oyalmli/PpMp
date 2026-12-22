@@ -42,16 +42,53 @@ static void mem_count(size_t old_size, size_t size) {
     }
 }
 
+/* Programs that work on text make and drop many small values, so freed blocks
+ * of up to POOL_MAX bytes are kept for the next time, sorted by size. Such a
+ * block is always as large as its size rounded up to 8. The address sanitizer
+ * should see every block come and go, so it turns this off. */
+#if defined(__SANITIZE_ADDRESS__)
+#define POOL_MAX 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define POOL_MAX 0
+#endif
+#endif
+#ifndef POOL_MAX
+#define POOL_MAX 128
+#endif
+#define POOL_KEEP 256 /* blocks kept of each size */
+
+typedef struct Spare {
+    struct Spare *next;
+} Spare;
+
+static struct {
+    Spare *first;
+    size_t count;
+} pool[POOL_MAX / 8 + 1];
+
+static size_t block_size(size_t size) {
+    if (size > POOL_MAX) return size;
+    return size ? (size + 7) & ~(size_t)7 : 8;
+}
+
 PPMP_FN void *ppmp_alloc(size_t size) {
     mem_count(0, size);
-    void *p = malloc(size ? size : 1);
+    size = block_size(size);
+    if (size <= POOL_MAX && pool[size / 8].first) {
+        Spare *s = pool[size / 8].first;
+        pool[size / 8].first = s->next;
+        pool[size / 8].count--;
+        return s;
+    }
+    void *p = malloc(size);
     if (!p) ppmp_fatal("out of memory");
     return p;
 }
 
 PPMP_FN void *ppmp_realloc(void *p, size_t old_size, size_t size) {
     mem_count(old_size, size);
-    void *q = realloc(p, size ? size : 1);
+    void *q = realloc(p, block_size(size));
     if (!q) ppmp_fatal("out of memory");
     return q;
 }
@@ -59,6 +96,14 @@ PPMP_FN void *ppmp_realloc(void *p, size_t old_size, size_t size) {
 PPMP_FN void ppmp_free(void *p, size_t size) {
     if (!p) return;
     mem_used -= size;
+    size = block_size(size);
+    if (size <= POOL_MAX && pool[size / 8].count < POOL_KEEP) {
+        Spare *s = p;
+        s->next = pool[size / 8].first;
+        pool[size / 8].first = s;
+        pool[size / 8].count++;
+        return;
+    }
     free(p);
 }
 

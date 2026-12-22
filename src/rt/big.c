@@ -131,8 +131,19 @@ static int mag_cmp(const uint32_t *a, uint32_t an, const uint32_t *b,
 static void mag_add(uint32_t *r, const uint32_t *a, uint32_t an,
                     const uint32_t *b, uint32_t bn) {
     uint64_t c = 0;
-    uint32_t i;
-    for (i = 0; i < bn; i++) {
+    uint32_t i = 0;
+    /* Two limbs at a time for as long as there are two in both. */
+    for (; i + 2 <= bn; i += 2) {
+        uint64_t x, y;
+        memcpy(&x, a + i, 8);
+        memcpy(&y, b + i, 8);
+        x += c;
+        c = x < c;
+        x += y;
+        c += x < y;
+        memcpy(r + i, &x, 8);
+    }
+    for (; i < bn; i++) {
         c += (uint64_t)a[i] + b[i];
         r[i] = (uint32_t)c;
         c >>= 32;
@@ -165,7 +176,38 @@ static void mag_sub(uint32_t *r, const uint32_t *a, uint32_t an,
 /* r = a * b. r gets an + bn limbs and must not overlap a or b. */
 static void mag_mul(uint32_t *r, const uint32_t *a, uint32_t an,
                     const uint32_t *b, uint32_t bn) {
+    if (an > bn) { /* the long one goes in the inner loop */
+        const uint32_t *t = a;
+        uint32_t tn = an;
+        a = b, an = bn;
+        b = t, bn = tn;
+    }
     memset(r, 0, ((size_t)an + bn) * 4);
+#if defined(__SIZEOF_INT128__) && !defined(__wasm__)
+    /* Two limbs of a times two limbs of b for as long as both have two. */
+    for (; an >= 2 && bn >= 2; a += 2, an -= 2, r += 2) {
+        uint64_t x, carry = 0;
+        memcpy(&x, a, 8);
+        if (bn >= POLL_LIMBS) ppmp_poll();
+        uint32_t j = 0;
+        for (; j + 2 <= bn; j += 2) {
+            uint64_t y, z;
+            memcpy(&y, b + j, 8);
+            memcpy(&z, r + j, 8);
+            __extension__ unsigned __int128 t = (unsigned __int128)x * y + z + carry;
+            z = (uint64_t)t;
+            carry = (uint64_t)(t >> 64);
+            memcpy(r + j, &z, 8);
+        }
+        if (j < bn) { /* the last limb of b, and three limbs of r */
+            __extension__ unsigned __int128 t = (unsigned __int128)x * b[j] + r[j] + carry;
+            r[j] = (uint32_t)t;
+            carry = (uint64_t)(t >> 32);
+            j++;
+        }
+        memcpy(r + j, &carry, 8);
+    }
+#endif
     for (uint32_t i = 0; i < an; i++) {
         uint64_t ai = a[i], carry = 0;
         if (!ai) continue;
@@ -568,7 +610,12 @@ PPMP_FN uint8_t val_text_byte(Val t, uint64_t i) {
 }
 
 PPMP_FN void val_text_copy(Val t, uint8_t *out, uint64_t from, size_t n) {
-    for (size_t i = 0; i < n; i++) out[i] = val_text_byte(t, from + i);
+    uint64_t word;
+    const uint8_t *p = val_text_bytes(t, &word);
+    uint64_t len = val_text_len(t);
+    size_t have = from >= len ? 0 : n < len - from ? n : (size_t)(len - from);
+    memcpy(out, p + (have ? from : 0), have);
+    memset(out + have, 0, n - have);
 }
 
 PPMP_FN Val val_from_bytes(const uint8_t *p, size_t n) {
@@ -580,9 +627,8 @@ PPMP_FN Val val_from_bytes(const uint8_t *p, size_t n) {
     }
     uint64_t limbs = ((uint64_t)n + 3) / 4;
     Big *b = big_new(limbs);
-    memset(b->d, 0, (size_t)limbs * 4);
-    for (size_t i = 0; i < n; i++)
-        b->d[i >> 2] |= (uint32_t)p[i] << ((i & 3) * 8);
+    b->d[limbs - 1] = 0;
+    memcpy(b->d, p, n);
     b->len = (uint32_t)limbs;
     return big_finish(b);
 }
@@ -598,21 +644,26 @@ PPMP_FN Val val_text_sub(Val t, uint64_t from, uint64_t count) {
         if (count < 8) x &= ((uint64_t)1 << (count * 8)) - 1;
         return val_of_small((int64_t)x);
     }
-    Big *b = val_big(t);
-    uint64_t limbs = (count + 3) / 4;
-    Big *r = big_new(limbs);
-    uint64_t first = from >> 2;
-    unsigned sh = (unsigned)(from & 3) * 8;
-    for (uint64_t i = 0; i < limbs; i++) {
-        uint64_t k = first + i;
-        uint32_t lo = k < b->len ? b->d[k] >> sh : 0;
-        uint32_t hi = sh && k + 1 < b->len ? b->d[k + 1] << (32 - sh) : 0;
-        r->d[i] = lo | hi;
+    return val_from_bytes((const uint8_t *)val_big(t)->d + from, (size_t)count);
+}
+
+/* The text t without its first `from` bytes. Takes t, and shortens it where it
+ * is if nothing else holds it. */
+PPMP_FN Val val_text_rest(Val t, uint64_t from) {
+    uint64_t total = val_text_len(t);
+    if (from == 0) return t;
+    if (val_is_small(t) || from >= total || total - from <= 7 || val_big(t)->refs > 1) {
+        Val r = from < total ? val_text_sub(t, from, total - from) : VAL_ZERO;
+        val_drop(t);
+        return r;
     }
-    unsigned tail = (unsigned)(count & 3);
-    if (tail) r->d[limbs - 1] &= ((uint32_t)1 << (tail * 8)) - 1;
-    r->len = (uint32_t)limbs;
-    return big_finish(r);
+    Big *b = val_big(t);
+    uint8_t *p = (uint8_t *)b->d;
+    size_t n = (size_t)(total - from), limbs = (n + 3) / 4;
+    memmove(p, p + from, n);
+    memset(p + n, 0, limbs * 4 - n);
+    b->len = (uint32_t)limbs;
+    return big_finish(b);
 }
 
 /* t followed by u, which is t + u * 256^len(t). */
