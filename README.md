@@ -39,6 +39,8 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `src/interp.c` | The interpreter that goes step by step, and the trace. It can run a limited number of steps and pauses when it needs input. The terminal view and the visualizer use it. |
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
 | `src/emit.c` | PPMP to C. It follows the stack while writing and keeps values in C variables where it can. |
+| `src/emit_text.h`, `src/emit_wide.h` | The parts of it for texts and for numbers of up to 127 bits |
+| `src/ranges.c` | Which numbers and positions are possible in a program, so that tests can be left out |
 | `src/sweep.c` | Loops along the tape that a compiled program can do many passes of at once |
 | `src/compile.c` | `ppmp build`: runs the C compiler on the result |
 | `src/analyze.c` | The memory analysis |
@@ -60,6 +62,9 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/run_fuzz.py` | Checks that the fast interpreter does what the step-by-step one does, on random programs |
 | `tests/tape_fuzz.py` | Checks storing, reading and clearing cells against a Python dictionary |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
+| `tests/calls_fuzz.py` | Does the same for functions in cells, tables of blocks and stacks of unknown height |
+| `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
+| `tests/ranges_fuzz.py` | Checks the proofs that let compiled programs leave out tests, with values and positions close to the limits |
 | `tests/sweep_fuzz.py` | Does the same for loops along the tape, which compiled programs do many passes of at once |
 | `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
 | `tests/session_test.c` | Checks stepping back and undo on random programs, against the states seen on the way forward |
@@ -90,9 +95,29 @@ small numbers, so it needs no reference counts and checks nothing but its
 results. As soon as something does not fit in 63 bits it jumps to the same
 operation in the second version, which handles everything, and that one goes
 back at the start of a loop when all values are small again. The first version
-also keeps the cell at MP in a variable. It calls a block directly where the
-program names it by putting it in a cell, as in `{...}5ts` and later `5tg@`,
-after checking that the cell still holds that block.
+also keeps the cell at MP in a variable, and the stack pointer and the top few
+values where their number is not known.
+
+Texts and numbers of up to 127 bits do not fit in 63 bits, but the first version
+can handle them where it sees them coming. A text is then a pointer and a length:
+a line that is read, cut and compared is never copied. A product that is divided
+right after, as in `a*b+%`, is computed on 128 bits.
+
+Before that, `src/ranges.c` works out which numbers every value, cell and
+position can be, for the program as a whole. Where a result always fits in 63
+bits, a cell is always small or MP is always near cell 0, the test for it is
+left out. With `PPMP_CFLAGS=-DPPMP_CHECK` a compiled program looks at run time
+whether each of those proofs was right, and stops if not.
+
+Calls are where a compiled program guesses. It counts on a block that the
+program puts in a cell to stay there, as in `{...}5ts` and later `5tg@`, and on
+a computed call to do to the stack what most blocks in its table do. So it can
+call these blocks directly, or have a copy of a small one in place of the call.
+If a guess turns out wrong, the program starts over in a version without
+guesses. It gets the same random numbers and the input that was read so far, and
+leaves out the output that is already written, so nobody can tell but by the
+time it takes. This is why a compiled program keeps the input it has read. Set
+`PPMP_CFLAGS="-O2 -DPPMP_TELL"` to have it say when it starts over.
 
 A loop that goes along the tape in even steps gets a third version, a sweep. It
 looks once, before it starts, at how many passes there will be, that all their
@@ -102,8 +127,18 @@ and computes first, and stores only if all values were small enough. Those are
 simple C loops, which the C compiler turns into SIMD, with two cells in one
 instruction on ARM. If anything is unusual the ordinary loop goes on from where
 the sweep was, and it always does the last pass. The loop can have ifs, sums,
-counters in cells and more than one row, but no loops of its own, no positions
-that come from what is in cells, and no input or output.
+counters in cells and more than one row, and loops of its own if they always
+make the same few passes, but no input or output.
+
+Not all loops can do that: a pass may need what the one before it has stored, a
+position may come from what is in a cell, or the values decide when the loop
+ends. Then the sweep does the passes in order, one at a time. It still looks at
+everything it can before it starts, and in a pass it looks at the values only
+once, before it stores the first one. Its ifs are selections without a jump, so
+it is not for loops with much to do in an if that is rarely taken, nor for those
+where the next position waits for that choice, as in a binary search. Where
+`src/ranges.c` shows that the ordinary loop needs no tests at all, that one is
+mostly faster and there is no sweep in order.
 
 ## Speed
 
@@ -117,7 +152,7 @@ that keeps its lists near cell 0 and uses faraway cells as a map gets both.
 ```
 python3 bench/bench.py old=../old/ppmp new=./ppmp         # compiled programs
 python3 bench/bench.py --run old=../old/ppmp new=./ppmp   # ppmp run
-python3 bench/bench.py --dir bench/more new=./ppmp        # more; also bench/tape
+python3 bench/bench.py --dir bench/more new=./ppmp        # more; also bench/tape and bench/calls
 python3 bench/against_c.py new=./ppmp                     # the same programs in C
 python3 bench/languages/compare.py                        # seven other languages
 ```

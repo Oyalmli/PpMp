@@ -1,0 +1,126 @@
+/* ---- numbers of up to 127 bits in the fast version ---- */
+
+/* The fast version of a compiled function has these where a number most likely
+ * does not stay small: a product before `%` or `/`, and what is computed with
+ * constants above 2^62, as in many hashes and random generators. */
+__extension__ typedef __int128 Wide;
+
+PPMP_HOT Wide n_word(Val v) { return val_small(v); }
+PPMP_HOT Wide n_const(uint64_t high, uint64_t low) { return (Wide)((U128)high << 64 | low); }
+
+PPMP_HOT bool n_fits(Val v) {
+    if (val_is_small(v)) return true;
+    const Big *b = val_big(v);
+    return b->len == 1 || (b->len == 2 && t_eight((const uint8_t *)b->d + b->start + 8) >> 63 == 0);
+}
+PPMP_HOT Wide n_look(Val v) { /* does not take v */
+    if (val_is_small(v)) return val_small(v);
+    const Big *b = val_big(v);
+    const uint8_t *p = (const uint8_t *)b->d + b->start;
+    Wide a = n_const(b->len > 1 ? t_eight(p + 8) : 0, t_eight(p));
+    return b->neg ? -a : a;
+}
+PPMP_HOT Wide n_of(Val v) {
+    Wide a = n_look(v);
+    val_drop(v);
+    return a;
+}
+PPMP_HOT bool n_get(int64_t mp, Wide *out) {
+    Val v = tape_get(&R.tape, mp);
+    if (!n_fits(v)) return false;
+    *out = n_look(v);
+    return true;
+}
+
+PPMP_HOT bool n_small(Wide a, Val *out) {
+    int64_t n = (int64_t)a;
+    if (n != a || n > VAL_SMALL_MAX || n < VAL_SMALL_MIN) return false;
+    *out = val_of_small(n);
+    return true;
+}
+__attribute__((noinline)) PPMP_FN Val n_value(Wide a) {
+    return from_two(a < 0 ? (U128)0 - (U128)a : (U128)a, a < 0, VAL_ZERO, VAL_ZERO);
+}
+PPMP_HOT Val n_val(Wide a) {
+    Val v;
+    return n_small(a, &v) ? v : n_value(a);
+}
+/* Stores it in the cell at mp, in the Big that is there if there is one. */
+PPMP_HOT void n_store(int64_t mp, Wide a) {
+    Val v, old = tape_get(&R.tape, mp);
+    if (n_small(a, &v)) {
+        tape_set(&R.tape, mp, v);
+    } else if (!val_is_small(old) && val_big(old)->refs == 1 && val_big(old)->cap <= 8) {
+        Big *b = val_big(old);
+        U128 m = a < 0 ? (U128)0 - (U128)a : (U128)a;
+        b->start = 0;
+        b->d[0] = (uint64_t)m;
+        b->d[1] = (uint64_t)(m >> 64);
+        b->len = b->d[1] ? 2 : 1;
+        b->neg = a < 0;
+    } else {
+        tape_set(&R.tape, mp, n_value(a));
+    }
+}
+
+PPMP_HOT bool n_add(Wide a, Wide b, Wide *out) { return !__builtin_add_overflow(a, b, out); }
+PPMP_HOT bool n_sub(Wide a, Wide b, Wide *out) { return !__builtin_sub_overflow(a, b, out); }
+__attribute__((noinline)) PPMP_FN bool n_mul_far(Wide a, Wide b, Wide *out) {
+    U128 x = a < 0 ? (U128)0 - (U128)a : (U128)a, y = b < 0 ? (U128)0 - (U128)b : (U128)b;
+    uint64_t xh = (uint64_t)(x >> 64), yh = (uint64_t)(y >> 64);
+    if (xh && yh) return false;
+    U128 low = (U128)(uint64_t)x * (uint64_t)y, high = (U128)(xh ? xh : yh) * (uint64_t)(xh ? y : x);
+    if (high >> 63 || (low >> 64) + high >> 63) return false;
+    low += high << 64;
+    *out = (a < 0) != (b < 0) ? -(Wide)low : (Wide)low;
+    return true;
+}
+PPMP_HOT bool n_mul(Wide a, Wide b, Wide *out) {
+    if (__builtin_expect((int64_t)a != a || (int64_t)b != b, 0)) return n_mul_far(a, b, out);
+    *out = (Wide)(int64_t)a * (int64_t)b;
+    return true;
+}
+/* For where only the low bits of the result matter in the end. */
+PPMP_HOT Wide n_add_low(Wide a, Wide b) { return (Wide)((U128)a + (U128)b); }
+PPMP_HOT Wide n_sub_low(Wide a, Wide b) { return (Wide)((U128)a - (U128)b); }
+PPMP_HOT Wide n_mul_low(Wide a, Wide b) { return (Wide)((U128)a * (U128)b); }
+
+/* Divides the magnitude of a, and rounds down like all of PPMP. d is above 0. */
+__attribute__((noinline)) PPMP_FN Wide n_div_far(Wide a, U128 d) {
+    if (a >= 0) return (Wide)((U128)a / d);
+    return -(Wide)(((U128)0 - (U128)a + d - 1) / d);
+}
+PPMP_HOT Wide n_div(Wide a, U128 d) {
+    int64_t n = (int64_t)a;
+    if (__builtin_expect(n != a || d >> 63, 0)) return n_div_far(a, d);
+    int64_t turn = n >> 63;
+    return (Wide)((int64_t)((uint64_t)(n ^ turn) / (uint64_t)d) ^ turn);
+}
+__attribute__((noinline)) PPMP_FN U128 n_mod_far(Wide a, U128 d) {
+    U128 r = (a < 0 ? (U128)0 - (U128)a : (U128)a) % d;
+    return a < 0 && r ? d - r : r;
+}
+/* The remainder for a d that the C compiler can see. v is the reciprocal of
+ * d << s, which has its top bit set. */
+PPMP_HOT uint64_t n_mod(Wide a, uint64_t d, uint64_t v, int s) {
+    int64_t n = (int64_t)a;
+    if (n == a && d >> 63 == 0) {
+        int64_t turn = n >> 63, q = (int64_t)((uint64_t)(n ^ turn) / d) ^ turn;
+        return (uint64_t)n - (uint64_t)q * d;
+    }
+    uint64_t high = (uint64_t)((U128)a >> 64), low = (uint64_t)a, r;
+    if (__builtin_expect(high >= d, 0)) return (uint64_t)n_mod_far(a, d); /* a negative one too */
+    div_by(high << s | low >> 1 >> (63 - s), low << s, d << s, v, &r);
+    return r >> s;
+}
+/* The same for one that only the running program knows. It must be above 0. */
+PPMP_HOT Val n_mod_by(Wide a, int64_t d) {
+    int64_t n = (int64_t)a;
+    if (n == a) {
+        int64_t r = n % d;
+        return val_of_small(r < 0 ? r + d : r);
+    }
+    return val_of_small((int64_t)n_mod_far(a, (U128)d));
+}
+
+PPMP_HOT Val n_flag(bool yes) { return yes ? VAL_ONE : VAL_ZERO; }

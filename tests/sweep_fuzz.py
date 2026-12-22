@@ -5,7 +5,10 @@
 
 Each round makes a program with several loops that go along the tape in steps:
 they add up, copy, compare and set cells, in rows that may overlap, meet a large
-number or leave the window. After each loop the program prints what is on the
+number or leave the window. Some loops take positions from cells, need what the
+pass before has stored, end where a value says so, or have a short loop inside,
+which are done in order. The last line says how often each kind of sweep did
+some passes, since programs that never get there prove nothing. After each loop the program prints what is on the
 stack, MP and all cells near those it used. The interpreter, which has no
 sweeps, must print the same. PPMP names the ppmp binary to test.
 """
@@ -27,8 +30,13 @@ class Loop:
 
     def __init__(self, rng):
         self.rng = rng
+        self.wilder = rng.random() < 0.7
+        # Most of what is unusual makes a sweep give up, so not always all of it.
+        self.tame = rng.random() < (0.7 if self.wilder else 0.2)
         # Rows start near this cell: anywhere, or where the window ends.
         self.base = rng.choice([0, 0, 0, 0, 1000, -16384, -16500, 131072 - 700, 131584 - 700, 262144 - 900, 10**12])
+        if self.tame:
+            self.base = rng.choice([0, 0, 1000])
         # Cells that all passes use: beside the rows or in the middle of them.
         self.cells = [5000 + self.base, 5001 + self.base]
         if rng.random() < 0.5:
@@ -54,10 +62,19 @@ class Loop:
             out += self.num(self.base + off) + "+"
         return out + "t" + rng.choice(["", "", "", "", "^", "v", "^^", "3j"])
 
+    def wild(self):
+        """Turns the value on top into a position that can be any in a row."""
+        rng = self.rng
+        n = rng.choice([1, 2, 5, 16, 64, 100, 300, 700, 1000])
+        off = self.base + rng.choice(self.offsets) + rng.choice([0, 0, 0, 0, 0, 0, 0, 0, 0, 100000])
+        return f"{n} %{self.num(off)}+t"
+
     def leaf(self, i):
         """Pushes a value. `i` is the operation that gets a copy of i."""
         rng = self.rng
         pick = rng.random()
+        if self.wilder and pick < 0.25:
+            return i + self.place() + "g" + self.wild() + rng.choice(["g", "g", "g", "^g", "J1_jg"])
         if pick < 0.6:
             return i + self.place() + "g"
         if pick < 0.7:
@@ -73,6 +90,8 @@ class Loop:
         out = self.leaf(":")
         for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
             out += self.leaf("o") + rng.choice("+++--*<>=~")
+            if self.wilder and rng.random() < 0.15:
+                out += self.leaf("o") + rng.choice(["100%:*1+"] * 6 + ["7%:3<{_1-}{1+};"] * 3 + ["100%99-"]) + rng.choice("/%")
         for _ in range(rng.choice([0, 0, 0, 1, 2])):
             out += rng.choice(["3%", "8%", "7*", "2/", "10/", "_", "!", ":*", "100<", "1+", "!!", "1000003%"])
         return out
@@ -80,6 +99,8 @@ class Loop:
     def step(self, depth=1):
         """Some operations that leave i on top."""
         rng = self.rng
+        if self.wilder and rng.random() < 0.5:
+            return self.wild_step()
         pick = rng.random()
         if pick < 0.38:
             return self.value() + "o" + self.place() + "s"
@@ -96,6 +117,33 @@ class Loop:
             return self.value() + (f"{{{a}}}?" if rng.random() < 0.6 else f"{{{a}}}{{{b}}};")
         return ":" + self.place() + "g1+s"
 
+    def wild_step(self):
+        """The same with positions from cells, short loops and so on."""
+        rng, num = self.rng, self.num
+        cell = num(rng.choice(self.cells))
+        k = rng.choice([1, 2, 3, 5, 9])
+        near, far = self.place(), num(self.base + rng.choice(self.offsets))
+        # A row that has the cell in it, so that now and then a pass finds it there.
+        n = rng.choice([3, 20, 100, 300])
+        around = f"{n} %{num(rng.choice(self.cells) - rng.randrange(n))}+t"
+        return rng.choice([
+            f":{near}g{self.wild()}g1+s",
+            f":{near}g{around}g1+s{cell}tg{rng.choice(['3+s', 'r+z', '2*1000%s'])}",
+            f"{cell}tg1+s:{near}g{around}gr+z",
+            f"{self.value()}o{near}g{self.wild()}s",
+            f"o{self.wild()}gr+z",
+            f"o{self.wild()}grz$z",
+            f"{self.value()}zz$oo{self.wild()}s" if rng.random() < 0.1 else f"{self.value()}ro{self.wild()}rrs" if rng.random() < 0.1 else f"o{self.wild()}1s",
+            f":{near}g1_jgoo>{{s^s}}{{$$}};",
+            f":{near}g:3%{{o{self.wild()}g o{near}s o{self.wild()}s}}{{$}};" if rng.random() < 0.5 else f":{near}m^mgztgoo<{{s^s}}{{$$}};",
+            f":{far}+:1-tgztgo+1000003%s",
+            f":{far}+:1-tgzo1_jgoo<{{$}}{{z$}};zt{{gs}}{{1s}};",
+            f"0[oo+{near}g{cell}tg+s1+:{k}<]$",
+            f"0[oo+{near}{rng.choice(['g1+s', '7s', '^2x', 'vg^s'])}1+:{k}<]$",
+            f"{k} {num(self.cells[0] + 7)}ts({num(self.cells[0] + 7)}tg1-s:{near}g{cell}tg+s{num(self.cells[0] + 7)}t)",
+            f"{self.leaf(':')}{self.leaf('o')}{rng.choice(['100%:*1+', '100%:*1+', '7%:3<{_1-}{1+};'])}{rng.choice('/%')}r+z",
+        ])
+
     def steps(self, depth=1):
         return "".join(self.step(depth) for _ in range(self.rng.choice([1, 1, 1, 2, 2, 3])))
 
@@ -107,18 +155,29 @@ class Loop:
         # or nearly so.
         fill = rng.choice([f"{rng.randint(1, 9999)} *{rng.choice([2, 100, 1009, 99999])} %", ":*", "0*", "100-", f"{2**50}*", f"{2**59}+",
                            f"{rng.randint(10**15, 10**16)} *{2**rng.choice([31, 45, 59, 61])} %"])
+        if self.tame:
+            fill = rng.choice([f"{rng.randint(1, 9999)} *{rng.choice([2, 10, 100, 1009, 5000])} %", "0*", "7%", "", "100-"])
         if rng.random() < 0.9:
             out += f"0[:{num(self.base - 60)}+t:{fill}s1+:{rng.choice([900, 2300])} <]$"
-        for _ in range(rng.choice([0, 0, 1, 3])):
+        for _ in range(rng.choice([0, 0, 1]) if self.tame else rng.choice([0, 0, 1, 3])):
             big = rng.choice(["99999999999999999999 ", "4611686018427387903 ", "4611686018427387904_", '"a long text"',
                               "1152921504606846976 ", "2305843009213693952 ", "99999999999999 "])
-            out += f"{big}{num(self.base + rng.randint(-60, 2200))}ts"
+            out += f"{big}{num(self.base + rng.choice([rng.randint(-60, 2200), rng.randint(0, 60)]))}ts"
         out += num(self.base + rng.randint(0, 1000)) + "t"
         body = self.steps()
+        if self.wilder:
+            n = rng.choice([n, rng.randint(1, 40)])
         total = rng.choice(["0 "] * 6 + ["5 ", "1000000 ", "4611686018427380000 ", "1152921504606846000 ", "99999999999999999999 "])
+        if self.tame:
+            total = rng.choice(["0 ", "1 ", "100 "])
         first = rng.choice([0, 0, 1, 2, rng.randint(0, 400)])
         kind = rng.random()
-        if kind < 0.45:
+        if self.wilder and kind < 0.35:
+            # The end depends on a value.
+            test = self.leaf(":") + rng.choice(["1000=!", "1000=!", "7=!", "0=!", "7%6=!", "50%49<", f"{rng.randint(-50, 5000)} <".replace("-", "0 1-"), "5>", "!"])
+            both = [f":{first + n} <{{{test}}}{{0}};", f":{first + n} <:{{$ {test}}}?", f"{test}{{:{first + n} <}}{{0}};"]
+            out += f"{total}{first} [{body}1+{rng.choice(both)}]"
+        elif kind < 0.45:
             by = rng.choice([1, 1, 1, 2, 7])
             out += f"{total}{first} [{body}{by}+:{first + n * by} <]"
         elif kind < 0.65:
@@ -157,26 +216,37 @@ def run(command, seconds):
 
 def check(seed, tmp):
     source = program(random.Random(seed))
-    # Each loop that never ends would hide those after it.
-    lines = []
+    # Each loop that never ends, or ends in an error, would hide those after it.
+    lines, fails = [], []
     for i, text in enumerate(source.splitlines()):
         name = os.path.join(tmp, f"{seed}_{i}.ppmp")
         with open(name, "w") as f:
             f.write(text)
-        if run([PPMP, "run", name], 0.5) is not None:
-            lines.append(text)
+        alone = run([PPMP, "run", name], 0.5)
+        if alone is not None:
+            (fails if alone[0] else lines).append(text)
         os.unlink(name)
+    lines += fails[:1]
     name = os.path.join(tmp, f"{seed}.ppmp")
     with open(name, "w") as f:
         f.write("\n".join(lines) + "\n")
     want = run([PPMP, "run", name], 20)
+    env = dict(os.environ, PPMP_CFLAGS=os.environ.get("PPMP_CFLAGS", "-O2") + " -DSWEEP_COUNT")
+    if seed % 3 == 0:
+        env["PPMP_SWEEP"] = "in-order"
     build = subprocess.run([PPMP, "build", name, "-o", name[:-5], "--emit-c", name + ".c", "--no-memory-warnings"],
-                           capture_output=True)
+                           capture_output=True, env=env)
     if build.returncode:
-        return seed, "does not build\n" + build.stderr.decode(errors="replace")[:500], 0, name
+        return seed, "does not build\n" + build.stderr.decode(errors="replace")[:500], [0] * 6, name
     with open(name + ".c") as f:
-        sweeps = len(re.findall(r"^SWEEP sweep", f.read(), re.M))
+        text = f.read()
+    sweeps = [len(re.findall(kind, text)) for kind in (", many passes at once", ", in order")]
     got = run([name[:-5]], 20)
+    # The program says how many of its sweeps did something, and all their passes.
+    said = re.search(rb"sweeps: (\d+) (\d+) (\d+) (\d+)\n", got[2]) if got else None
+    if said:
+        got = got[0], got[1], got[2].replace(said[0], b"")
+    sweeps += [int(x) for x in said.groups()] if said else [0] * 4
     wrong = None
     if want is not None and got != want:
         wrong = "never ends" if got is None else f"exit {got[0]}, not {want[0]}"
@@ -196,15 +266,17 @@ def main():
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 200
     first = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(10**9)
     tmp = tempfile.mkdtemp(prefix="sweep-fuzz-")
-    wrong = sweeps = 0
+    wrong, sweeps = 0, [0] * 6
     with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 2)) as pool:
         for seed, what, n, name in pool.map(lambda k: check(first + k, tmp), range(rounds)):
-            sweeps += n
+            sweeps = [a + b for a, b in zip(sweeps, n)]
             if what:
                 wrong += 1
                 if wrong <= 5:
                     print(f"seed {seed}: {what}\n  {name}\n")
-    print(f"{rounds} programs from seed {first}, {sweeps} sweeps, {wrong} wrong")
+    print(f"{rounds} programs from seed {first}, {wrong} wrong")
+    for i, kind in enumerate(["many at once", "in order"]):
+        print(f"  {kind}: {sweeps[i]} loops, {sweeps[2 + i]} sweeps that did {sweeps[4 + i]} passes")
     if not wrong:
         shutil.rmtree(tmp)
     sys.exit(wrong > 0)

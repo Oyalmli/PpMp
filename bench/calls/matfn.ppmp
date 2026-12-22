@@ -1,0 +1,7 @@
+# Two matrices of 90 by 90, with functions for reading and writing.
+{z90*+1000+tg}1ts{z90*+10000+tg}2ts{z90*+20000+ts}3ts
+0[:7%o1000+ts:5%o10000+ts1+:8100<]$
+0[4ts0[5ts7t0s
+ 0[6ts4tg6tg1tg@6tg5tg2tg@*7tg+7ts6tg1+:90<]$
+7tg4tg5tg3tg@5tg1+:90<]$4tg1+:90<]$
+0 0[:20000+tgo*r+1000003%z1+:8100<]$p10w

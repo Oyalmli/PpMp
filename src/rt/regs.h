@@ -197,6 +197,33 @@ typedef struct { Val v[6]; } Val6;
         mp = y_;                                                   \
     } while (0)
 
+/* The fast version of a function has the end of the stack in the variable `sp`,
+ * and where it begins and how far it can go in `bot` and `lim`. R has the right
+ * height only between L_OUT and L_IN. The stores are volatile to keep the
+ * compiler from storing two values as one pair, as for r_push2. */
+#define L_IN() do { if (STACKED) bot = R.stack, sp = bot + R.sp, lim = bot + R.cap; } while (0)
+#define L_OUT() do { if (STACKED) R.sp = (size_t)(sp - bot); } while (0)
+#define L_PUSH(at, v)                                        \
+    do {                                                     \
+        if (RARELY(sp == lim)) {                             \
+            L_OUT();                                         \
+            r_grow(at);                                      \
+            L_IN();                                          \
+        }                                                    \
+        *(volatile Val *)sp++ = (v);                         \
+    } while (0)
+#define L_PUSH2(i, a, j, b)                                  \
+    do {                                                     \
+        L_PUSH(i, a);                                        \
+        L_PUSH(j, b);                                        \
+    } while (0)
+#define L_PUSH3(i, a, j, b, k, c)                            \
+    do {                                                     \
+        L_PUSH(i, a);                                        \
+        L_PUSH(j, b);                                        \
+        L_PUSH(k, c);                                        \
+    } while (0)
+
 /* Are there n values on the stack, all of them small? */
 PPMP_HOT bool r_top_small(size_t n) {
     Val all = 0; /* the bit that marks a large value stays in it */
@@ -295,11 +322,95 @@ PPMP_HOT bool f_prepend(Val rest, Val c, Val *out) {
     return true;
 }
 
+/* The same without a test, for where src/ranges.c has shown that there is no
+ * need for it. Compiled with -DPPMP_CHECK, a program stops if that is wrong. */
+#ifdef PPMP_CHECK
+#define SURE(x) do { if (!(x)) fprintf(stderr, "a proof of ppmp build is wrong: %s\n", #x), abort(); } while (0)
+#else
+#define SURE(x) ((void)0)
+#endif
+PPMP_HOT Val u_add(Val a, Val b) {
+    SURE(!__builtin_add_overflow((int64_t)a, (int64_t)b, &(int64_t){0}));
+    return (Val)((int64_t)a + (int64_t)b);
+}
+PPMP_HOT Val u_sub(Val a, Val b) {
+    SURE(!__builtin_sub_overflow((int64_t)a, (int64_t)b, &(int64_t){0}));
+    return (Val)((int64_t)a - (int64_t)b);
+}
+PPMP_HOT Val u_mul(Val a, Val b) {
+    SURE(!__builtin_mul_overflow((int64_t)a, val_small(b), &(int64_t){0}));
+    return (Val)((int64_t)a * val_small(b));
+}
+PPMP_HOT Val u_negate(Val a) { return u_sub(VAL_ZERO, a); }
+/* The divisor is above 0, and with _natural the other one is not below 0. */
+PPMP_HOT Val u_div(Val a, Val b) {
+    SURE((int64_t)b > 0);
+    int64_t x = (int64_t)a, y = (int64_t)b, q = x / y;
+    return val_of_small(q - (x % y < 0));
+}
+PPMP_HOT Val u_mod(Val a, Val b) {
+    SURE((int64_t)b > 0);
+    int64_t r = (int64_t)a % (int64_t)b;
+    return (Val)(r + (r < 0 ? (int64_t)b : 0));
+}
+PPMP_HOT Val u_div_natural(Val a, Val b) {
+    SURE((int64_t)a >= 0 && (int64_t)b > 0);
+    return a / b << 1;
+}
+PPMP_HOT Val u_mod_natural(Val a, Val b) {
+    SURE((int64_t)a >= 0 && (int64_t)b > 0);
+    return a % b;
+}
+PPMP_HOT Val u_mul_mod(Val a, Val b, int64_t n) { return f_mod_by(u_mul(a, b), n); }
+/* The cell is in the window, */
+PPMP_HOT bool u_get_any(Val *cell0, int64_t mp, Val *out) {
+    SURE(tape_in_window(&R.tape, mp));
+    *out = cell0[mp];
+    return val_is_small(*out);
+}
+PPMP_HOT void u_replace(Val *cell0, int64_t mp, Val v) {
+    SURE(tape_in_window(&R.tape, mp));
+    Val old = cell0[mp];
+    cell0[mp] = v;
+    val_drop(old);
+}
+/* or holds a small number, */
+PPMP_HOT Val u_tape_get(int64_t mp) {
+    Val v = tape_get(&R.tape, mp);
+    SURE(val_is_small(v));
+    return v;
+}
+PPMP_HOT void u_tape_set(Tape *t, int64_t pos, Val v) {
+    if (tape_in_window(t, pos)) {
+        SURE(val_is_small(t->cell0[pos]));
+        t->cell0[pos] = v;
+    } else {
+        tape_set(t, pos, v);
+    }
+}
+/* or both. */
+PPMP_HOT Val u_get(Val *cell0, int64_t mp) {
+    SURE(tape_in_window(&R.tape, mp) && val_is_small(cell0[mp]));
+    return cell0[mp];
+}
+PPMP_HOT void u_set(Val *cell0, int64_t mp, Val v) {
+    SURE(tape_in_window(&R.tape, mp) && val_is_small(cell0[mp]));
+    cell0[mp] = v;
+}
+
+/* Fast versions that count on a window of a certain size run with fewer nested
+ * calls than this, which is none if there is no such window. */
+static uint32_t u_deepest = PPMP_MAX_DEPTH + 1;
+PPMP_FN void u_open(uint32_t cells) {
+    if (cells && !tape_open(&R.tape, cells)) u_deepest = 0;
+}
+
 /* Output that has room in the buffer. */
 PPMP_HOT bool f_write(Val t) {
     if ((int64_t)t < 0 || R.out_len > PPMP_OUT_CAP - 8) return false;
     uint64_t bytes = t >> 1;
-    for (int i = 0, n = f_bytes(t); i < n; i++, bytes >>= 8) R.out[R.out_len++] = (uint8_t)bytes;
+    memcpy(R.out + R.out_len, &bytes, 8);
+    R.out_len += (size_t)f_bytes(t);
     return true;
 }
 __attribute__((noinline)) PPMP_FN bool f_print(Val v) {
@@ -364,7 +475,12 @@ PPMP_HOT Val r_cut(uint32_t at, Val t, Val n, Val *rest) {
  * looking for a result that is too large: the sweep has made sure that there is
  * none, or finds out before it uses the result. */
 #define SWEEP_CHUNK 256        /* passes between two looks at the values */
-#define SWEEP_LEAST 16         /* fewer passes are not worth it */
+#ifndef SWEEP_LEAST
+#define SWEEP_LEAST 8          /* fewer passes are not worth it */
+#endif
+#ifndef SWEEP_FEW
+#define SWEEP_FEW 4            /* the same for passes in order */
+#endif
 #define SWEEP_MOST (INT64_C(1) << 40)
 #if defined(__GNUC__) && !defined(__clang__)
 #define SWEEP __attribute__((noinline, optimize("tree-vectorize", "vect-cost-model=dynamic"))) static int64_t
@@ -372,9 +488,22 @@ PPMP_HOT Val r_cut(uint32_t at, Val t, Val n, Val *rest) {
 #define SWEEP __attribute__((noinline)) static int64_t
 #endif
 
+/* For tests/sweep_fuzz.py, which wants to know what the sweeps do. */
+#ifdef SWEEP_COUNT
+static int64_t sweep_count[2], sweep_passes[2];
+#define SWEPT(kind, n) (sweep_count[kind]++, sweep_passes[kind] += (n))
+__attribute__((destructor)) static void sweep_report(void) {
+    fprintf(stderr, "sweeps: %lld %lld %lld %lld\n", (long long)sweep_count[0], (long long)sweep_count[1],
+            (long long)sweep_passes[0], (long long)sweep_passes[1]);
+}
+#else
+#define SWEPT(kind, n) ((void)0)
+#endif
+
 PPMP_HOT int64_t w_add(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
 PPMP_HOT int64_t w_sub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
 PPMP_HOT int64_t w_mul(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)(b >> 1)); }
+PPMP_HOT int64_t w_mul_short(int64_t a, int64_t b) { return (int64_t)(int32_t)a * (int32_t)(b >> 1); }
 
 /* The passes that go on for sure, starting with one where a value is d, which
  * grows by `by` each time: as long as it is below 0, or is not 0. */
@@ -402,6 +531,9 @@ PPMP_HOT int64_t w_least(int64_t a, int64_t b) { return a < b ? a : b; }
 /* The passes, at most n, whose cells p, p + by, ... are all in the window. */
 PPMP_HOT int64_t w_inside(int64_t p, int64_t by, int64_t n) {
     if (!tape_in_window(&R.tape, p) || by == 0) return 0;
+    /* Mostly they are, and then there is no need to divide. */
+    const int64_t some = INT64_C(1) << 30;
+    if (n < some && by < some && by > -some && tape_in_window(&R.tape, p + (n - 1) * by)) return n;
     int64_t last = (int64_t)R.tape.nnear - PPMP_BELOW - 1;
     return w_least(n, by > 0 ? (last - p) / by + 1 : (p + PPMP_BELOW) / -by + 1);
 }
@@ -434,9 +566,52 @@ PPMP_HOT bool w_small(const Val *c, int64_t by, int64_t m) {
     for (int64_t k = 0; k < m; k++) any |= c[k * by];
     return val_is_small(any);
 }
+/* Division by a number that the C compiler can see. Numbers below 0 are rare, and
+ * guessing right about them is faster than rounding down in any case. The empty
+ * asm keeps the C compiler from computing both and then choosing. The word of a
+ * is 2a, so that by 2n gives the same. */
+PPMP_HOT int64_t w_div_by(int64_t a, int64_t n) {
+    if ((n & (n - 1)) == 0) return (int64_t)f_div_by((Val)a, n);
+    if (!RARELY(a < 0)) return (int64_t)((uint64_t)a / (uint64_t)(2 * n) * 2);
+    __asm__ volatile("");
+    return (int64_t)f_div_by((Val)a, n);
+}
+PPMP_HOT int64_t w_mod_by(int64_t a, int64_t n) {
+    if ((n & (n - 1)) == 0) return (int64_t)f_mod_by((Val)a, n);
+    if (!RARELY(a < 0)) return (int64_t)((uint64_t)a % (uint64_t)(2 * n));
+    __asm__ volatile("");
+    return (int64_t)f_mod_by((Val)a, n);
+}
+/* p, without letting the C compiler know. Where an if does not store, a sweep in
+ * order stores here, and the C compiler is not to make that a jump again. */
+PPMP_HOT Val *w_hide(Val *p) {
+    __asm__("" : "+r"(p));
+    return p;
+}
+/* Division by b, which the sweep makes sure is above 0 before it uses the result. */
+PPMP_HOT int64_t w_mod(int64_t a, int64_t b) {
+    int64_t r = a % (b > 0 ? b : 2);
+    return r + (r < 0 ? b : 0);
+}
+PPMP_HOT int64_t w_div(int64_t a, int64_t b) {
+    int64_t q = a / (b > 0 ? b : 2);
+    return (q - (q * b > a)) * 2;
+}
+/* Is n outside the window, given the word 2n? Large values are too. */
+PPMP_HOT bool w_outside(int64_t w, uint64_t cells) {
+    uint64_t n = (uint64_t)w + 2 * PPMP_BELOW;
+    return (n >> 1 | n << 63) >= cells;
+}
+/* The cell at n, given the word 2n. */
+#define W_CELL(w) ((Val *)((char *)cell0 + (w) * 4))
 /* A sweep that did nothing. The loop runs for longer and longer before the
  * next try, so that trying costs next to nothing where it never works. */
 PPMP_HOT int64_t w_none(int64_t *wait) {
     *wait = *wait < 8 ? 8 : *wait < 4096 ? *wait * 2 : *wait;
     return *wait;
+}
+/* A sweep that did n passes. A few are not worth the start. */
+PPMP_HOT int64_t w_done(int64_t *wait, int64_t n, int64_t least) {
+    if (n < least) return w_none(wait);
+    return *wait = 0;
 }

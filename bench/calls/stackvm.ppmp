@@ -1,0 +1,13 @@
+# A stack machine in cells: pc in 0, sp in 1, handlers in 20.., code in 100.., stack in 1000...
+{0tg:1+0ts100+tg1tg:1+1ts1000+ts}20ts          # push the next number
+{1tg1-:1ts1000+tg1tg1-1000+t g+s}21ts          # add
+{1tg1-:1ts1000+tg1tg1-1000+t gz-s}22ts         # subtract
+{0tg:1+0ts100+tg500+tg1tg:1+1ts1000+ts}23ts    # load a variable
+{0tg:1+0ts100+tg1tg1-:1ts1000+tgz500+ts}24ts   # store a variable
+{0tg:1+0ts100+tg1tg1-:1ts1000+tg{0ts}{$};}25ts # jump if not 0
+{1tg1-:1ts1000+tg1tg1-1000+t g*1000003%s}26ts  # multiply
+{1_0ts}27ts
+100t0s^300000s^4s^0s^0s^1s^4s^1s^
+3s^1s^0s^7s^6s^3s^0s^1s^4s^1s^3s^0s^0s^1s^2s^4s^0s^3s^0s^5s^8s^7s
+[0tg:1+0ts100+tg20+tg@0tg0<!]
+501tgp10w

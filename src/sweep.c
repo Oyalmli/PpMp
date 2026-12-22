@@ -17,10 +17,18 @@
  * To find out what a loop does, one pass of it is run on expressions instead of
  * numbers. What it leaves on the stack, in MP and in cells then shows what each
  * of these is from one pass to the next: always the same, a fixed step more, a
- * sum, or something else. */
+ * sum, or something else.
+ *
+ * Many loops do not allow that: a pass needs what the one before it has stored,
+ * a position comes from what is in a cell, or the values decide when the loop
+ * ends. Their sweep does the passes in order, one by one. It looks once at all
+ * that can be known before, and in each pass only once at the values, before
+ * the pass stores anything. Then the C compiler has no way out of the middle
+ * of a pass to care about, and ifs become selections without a jump. */
 #include "sweep.h"
 
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -33,6 +41,8 @@ typedef enum {
     LOAD,   /* what the cells at place n hold when a pass begins */
     ADD, SUB, MUL, XOR,
     DIV, MOD, /* a by the number n, which is above 0 */
+    READ,       /* what event n loads, in a sweep that goes in order */
+    QUOT, REST, /* a by b, which a sweep in order makes sure is above 0 */
     LESS, EQUAL, /* 1 or 0 */
     SELECT  /* b if a is not 0, or else c */
 } Kind;
@@ -68,7 +78,20 @@ typedef struct {
     int value; /* what the pass stores there, or -1 */
     int first_set, last_get; /* when, counted in operations */
     bool loaded; /* the sweep needs what was there */
+    uint32_t at; /* the first operation that uses it */
+    bool checked; /* the pass has looked at a position that has no even steps */
+    bool small;   /* and at what the cell held, which is not large */
 } Place;
+
+/* What a pass does to the tape, for a sweep that goes in order. */
+typedef struct {
+    enum { LOADS, STORES, POSITIVE } what; /* POSITIVE makes sure of a divisor */
+    int place;
+    int value; /* what is stored, or the divisor */
+    int when;  /* it is stored only if this is not 0, or -1 */
+    int kept;  /* what the pass before has stored there, or -1 */
+    bool done;
+} Event;
 
 /* i % m, which goes up in even steps until it is m */
 typedef struct {
@@ -76,18 +99,24 @@ typedef struct {
     int64_t m;
 } Wrap;
 
-#define MAX_NODES 600
-#define MAX_PLACES 24
+#define MAX_NODES 1500
+#define MAX_PLACES 48
 #define MAX_STATES (SWEEP_HELD + 1 + MAX_PLACES)
 #define MAX_STACK 40
-#define MAX_OPS 400 /* in one pass */
+#define MAX_OPS 1200 /* in one pass */
 #define MAX_WRAPS 16
+#define MAX_EVENTS 100
+#define MAX_PATH 8
+#define MOST_LEFT_OUT 24
+#define NOWHERE (-PPMP_BELOW) /* a cell that is there, for what an if leaves out */
 #define LIMIT 4.6e18 /* a little less than 2^62, where small numbers end */
 #define SUM_BITS 60  /* sums stay below 2^60, and what a chunk adds to them too */
 
 typedef struct {
     const Program *p;
+    const Op *op; /* the loop */
     Node nodes[MAX_NODES];
+    bool same[MAX_NODES]; /* on every pass */
     int nnodes;
     bool failed;
 
@@ -105,10 +134,27 @@ typedef struct {
     uint32_t moved[MAX_PLACES];
     int nmoved;
 
+    /* For a sweep in order. */
+    bool ordered;
+    const char *other; /* the sweep in order that is there for rows that overlap, or NULL */
+    Event events[MAX_EVENTS];
+    int read[MAX_EVENTS]; /* the node of an event that loads */
+    int nevents;
+    int known[MAX_PLACES]; /* what is in the cell now, or -1 */
+    struct { int flag; bool yes; } path[MAX_PATH]; /* the ifs around */
+    int npath;
+    uint32_t loose[MAX_PLACES]; /* operations at positions without even steps */
+    int nloose;
+    bool again; /* there is a new one of these, so look again */
+    int test; /* the loop goes on if this is not 0, or -1 if that is known before */
+
     int time, depth;
+    unsigned seen[MAX_NODES], round; /* seen[a] == round: been there */
+    int steps[2][MAX_NODES]; /* what step_of has found, or -2 */
     bool live[MAX_NODES];
     bool printed[MAX_NODES];
     int bits; /* all values that are read are from -2^bits to 2^bits */
+    double range[MAX_NODES]; /* the largest that each can be then */
     FILE *out;
 } Sweep;
 
@@ -125,6 +171,8 @@ static int fail(Sweep *s) {
     return 0; /* there is always a node 0 */
 }
 
+static bool is_same(const Sweep *s, int a) { return a < 0 || s->same[a]; }
+
 static int add_node(Sweep *s, Node node) {
     for (int i = 0; i < s->nnodes; i++) {
         const Node *old = &s->nodes[i];
@@ -132,6 +180,11 @@ static int add_node(Sweep *s, Node node) {
             return i;
     }
     if (s->nnodes == MAX_NODES) return fail(s);
+    bool same = is_same(s, node.a) && is_same(s, node.b) && is_same(s, node.c);
+    if (node.kind == LOAD || node.kind == READ) same = false;
+    if (node.kind == STATE) same = s->states[node.n].class == SAME;
+    s->same[s->nnodes] = same;
+    s->steps[0][s->nnodes] = s->steps[1][s->nnodes] = -2;
     s->nodes[s->nnodes] = node;
     return s->nnodes++;
 }
@@ -192,8 +245,15 @@ static int equal(Sweep *s, int a, int b) {
     if (is_number(s, a) || (!is_number(s, b) && b < a)) return add_node(s, (Node){EQUAL, b, a, -1, 0});
     return add_node(s, (Node){EQUAL, a, b, -1, 0});
 }
+static int by_path(Sweep *s, int a, int other);
+
 static int by_number(Sweep *s, Kind kind, int a, int b) {
     int64_t m = s->nodes[b].n;
+    if (!is_number(s, b) && s->ordered) {
+        if (s->nevents == MAX_EVENTS) return fail(s);
+        s->events[s->nevents++] = (Event){.what = POSITIVE, .place = -1, .value = by_path(s, b, number(s, 1)), .when = -1, .kept = -1};
+        return add_node(s, (Node){kind == DIV ? QUOT : REST, a, b, -1, 0});
+    }
     if (!is_number(s, b) || m < 1) return fail(s);
     if (is_number(s, a)) {
         int64_t n = s->nodes[a].n, r = n % m;
@@ -206,16 +266,16 @@ static int choose(Sweep *s, int a, int b, int c) {
     if (b == c) return b;
     if (is_number(s, a)) return s->nodes[a].n ? b : c;
     if (s->nodes[a].kind == EQUAL && is_the_number(s, s->nodes[a].b, 0)) return choose(s, s->nodes[a].a, c, b);
+    if ((s->nodes[a].kind == LESS || s->nodes[a].kind == EQUAL) && is_the_number(s, b, 1) && is_the_number(s, c, 0)) return a;
     return add_node(s, (Node){SELECT, a, b, c, 0});
 }
 
-/* Is it the same on every pass? */
-static bool is_same(const Sweep *s, int a) {
-    if (a < 0) return true;
-    const Node *n = &s->nodes[a];
-    if (n->kind == LOAD) return false;
-    if (n->kind == STATE) return s->states[n->n].class == SAME;
-    return is_same(s, n->a) && is_same(s, n->b) && is_same(s, n->c);
+/* Has this walk been at a? Nodes share others, so a walk without this can take
+ * forever. It begins with a new round. */
+static bool been(Sweep *s, int a) {
+    if (s->seen[a] == s->round) return true;
+    s->seen[a] = s->round;
+    return false;
 }
 
 /* Marks a and all that it needs. */
@@ -230,24 +290,87 @@ static void mark(Sweep *s, int a) {
 static int state_node(Sweep *s, int k) { return add_node(s, (Node){STATE, -1, -1, -1, k}); }
 
 /* Does a depend on state k? */
-static bool has_state(const Sweep *s, int a, int k) {
-    if (a < 0) return false;
+static bool find_state(Sweep *s, int a, int k) {
+    if (a < 0 || been(s, a)) return false;
     const Node *n = &s->nodes[a];
     if (n->kind == STATE) return n->n == k;
-    return has_state(s, n->a, k) || has_state(s, n->b, k) || has_state(s, n->c, k);
+    return find_state(s, n->a, k) || find_state(s, n->b, k) || find_state(s, n->c, k);
+}
+static bool has_state(Sweep *s, int a, int k) {
+    s->round++;
+    return find_state(s, a, k);
 }
 
 /* ------------------------------------------------------------------ */
 /* Running a pass on expressions                                       */
 /* ------------------------------------------------------------------ */
 
+/* What a is on the way through the ifs that the pass is on, or else `other`. */
+static int by_path(Sweep *s, int a, int other) {
+    for (int i = s->npath; i-- > 0;)
+        a = s->path[i].yes ? choose(s, s->path[i].flag, a, other) : choose(s, s->path[i].flag, other, a);
+    return a;
+}
+/* The same the other way round: a without the choices that are made already. */
+static int on_path(const Sweep *s, int a) {
+    for (int i = 0; i < s->npath && s->nodes[a].kind == SELECT; i++)
+        if (s->path[i].flag == s->nodes[a].a) {
+            a = s->path[i].yes ? s->nodes[a].b : s->nodes[a].c;
+            i = -1;
+        }
+    return a;
+}
+static void go_on_path(Sweep *s, int flag, bool yes) {
+    while (s->nodes[flag].kind == EQUAL && is_the_number(s, s->nodes[flag].b, 0)) {
+        flag = s->nodes[flag].a;
+        yes = !yes;
+    }
+    if (s->npath == MAX_PATH) {
+        fail(s);
+        return;
+    }
+    s->path[s->npath].flag = flag;
+    s->path[s->npath++].yes = yes;
+}
+
+static bool is_loose(const Sweep *s, uint32_t at) {
+    for (int i = 0; i < s->nloose; i++)
+        if (s->loose[i] == at) return true;
+    return false;
+}
+
+/* Splits a position into a node and a number that is added to it. */
+static int64_t offset(const Sweep *s, int *pos) {
+    const Node *n = &s->nodes[*pos];
+    /* Where an if leaves out what is done here, nothing changes. */
+    while (n->kind == SELECT && (is_the_number(s, n->c, NOWHERE) || is_the_number(s, n->b, NOWHERE))) {
+        *pos = is_the_number(s, n->c, NOWHERE) ? n->b : n->c;
+        n = &s->nodes[*pos];
+    }
+    if (n->kind == CONST) {
+        *pos = -1;
+        return n->n;
+    }
+    if (n->kind != ADD || !is_number(s, n->b)) return 0;
+    *pos = n->a;
+    return s->nodes[n->b].n;
+}
+/* Are the cells at these places never the same one in a pass? */
+static bool apart(const Sweep *s, int i, int j) {
+    int a = s->places[i].pos, b = s->places[j].pos;
+    int64_t x = offset(s, &a), y = offset(s, &b);
+    return a == b && x != y;
+}
+
 /* The place that a pass finds at a position. */
 static int find_place(Sweep *s, int pos, uint32_t at) {
+    if (s->ordered && s->npath && is_loose(s, at)) pos = by_path(s, pos, number(s, NOWHERE));
     for (int i = 0; i < s->nplaces; i++)
         if (s->places[i].pos == pos) return i;
     if (s->nplaces == MAX_PLACES) return fail(s);
     Place *place = &s->places[s->nplaces];
-    *place = (Place){.pos = pos, .state = -1, .step = -1, .value = -1, .first_set = -1, .last_get = -1};
+    *place = (Place){.pos = pos, .state = -1, .step = -1, .value = -1, .first_set = -1, .last_get = -1, .at = at};
+    s->known[s->nplaces] = -1;
     if (is_same(s, pos)) {
         State *state = &s->states[s->nstates];
         *state = (State){.class = SAME, .place = s->nplaces, .end = -1, .part = (int)at};
@@ -258,9 +381,40 @@ static int find_place(Sweep *s, int pos, uint32_t at) {
     return s->nplaces++;
 }
 
+/* What is in the cell at place i now. */
+static int look_at(Sweep *s, int i) {
+    if (s->known[i] >= 0) return s->known[i];
+    if (s->places[i].state >= 0) return s->known[i] = state_node(s, s->places[i].state);
+    if (s->nevents == MAX_EVENTS) return fail(s);
+    s->events[s->nevents] = (Event){.what = LOADS, .place = i, .value = -1, .when = -1, .kept = -1};
+    s->read[s->nevents] = add_node(s, (Node){READ, -1, -1, -1, s->nevents});
+    return s->known[i] = s->read[s->nevents++];
+}
+/* A sweep in order goes all ways through the ifs of a pass. What is stored on a
+ * way that is not taken is what is there already, or it goes to a variable
+ * instead of a cell. The second is better where the old value is not known, or
+ * where the next pass may use the same cell and would wait for it. */
+static void store(Sweep *s, int i, int value) {
+    int when = -1;
+    if (s->places[i].state >= 0 || (s->known[i] >= 0 && !is_loose(s, s->places[i].at))) value = by_path(s, value, look_at(s, i));
+    else if (s->npath) when = by_path(s, number(s, 1), number(s, 0));
+    if (s->failed || value == s->known[i]) return;
+    s->known[i] = when < 0 ? value : -1;
+    if (s->places[i].state >= 0) return;
+    if (s->nevents == MAX_EVENTS) {
+        fail(s);
+        return;
+    }
+    s->events[s->nevents++] = (Event){.what = STORES, .place = i, .value = value, .when = when, .kept = -1};
+    s->places[i].value = value;
+    for (int j = 0; j < s->nplaces; j++)
+        if (j != i && s->places[j].state < 0 && !apart(s, i, j)) s->known[j] = -1;
+}
+
 static int get(Sweep *s, Pass *pass, uint32_t at) {
     int i = find_place(s, pass->mp, at);
     if (s->failed) return 0;
+    if (s->ordered) return on_path(s, look_at(s, i));
     Place *place = &s->places[i];
     place->last_get = s->time;
     if (pass->value[i] < 0)
@@ -268,7 +422,59 @@ static int get(Sweep *s, Pass *pass, uint32_t at) {
     return pass->value[i];
 }
 
+static SweepName *known_names;
+static uint32_t nknown_names;
+static const uint32_t *known_held;
+static const Ranges *known_ranges;
+void sweep_know(SweepName *names, uint32_t count, const uint32_t *held, const Ranges *ranges) {
+    known_ranges = ranges;
+    known_names = names;
+    nknown_names = count;
+    known_held = held;
+}
+
+/* Reads a cell. If it holds a block that is known, this is its number. It is
+ * still a place that the pass uses, so no pass may store there. */
+static int get_known(Sweep *s, Pass *pass, uint32_t at) {
+    int value = get(s, pass, at);
+    if (s->failed || !is_number(s, pass->mp) || s->nodes[value].kind != STATE) return value;
+    if (s->states[s->nodes[value].n].class != SAME) return value;
+    for (uint32_t i = 0; i < nknown_names; i++)
+        if (known_names[i].cell == s->nodes[pass->mp].n && known_names[i].block) {
+            known_names[i].used = true;
+            return number(s, known_names[i].block);
+        }
+    return value;
+}
+
+static void set(Sweep *s, Pass *pass, int pos, int value, uint32_t at) {
+    int i = find_place(s, pos, at);
+    if (s->failed) return;
+    if (s->ordered) {
+        store(s, i, value);
+        return;
+    }
+    pass->value[i] = value;
+    pass->set[i] = true;
+    if (s->places[i].first_set < 0) s->places[i].first_set = s->time;
+}
+
 static void run(Sweep *s, Pass *pass, uint32_t from, uint32_t to);
+
+/* A loop inside the loop, if it is known how many passes it makes. */
+static void run_loop(Sweep *s, Pass *pass, uint32_t at) {
+    const Op *op = &s->p->ops[at];
+    for (bool goes_on = true; goes_on && !s->failed;) {
+        run(s, pass, at + 1, op->arg);
+        if (s->failed || (op->kind == OP_LOOP && !pass->n)) {
+            fail(s);
+            return;
+        }
+        int flag = op->kind == OP_LOOP ? pass->stack[--pass->n] : get(s, pass, op->arg);
+        if (!is_number(s, flag)) fail(s);
+        goes_on = s->nodes[flag].n != 0;
+    }
+}
 
 static void run_block(Sweep *s, Pass *pass, int block) {
     if (!is_number(s, block) || s->nodes[block].n < 1 || s->nodes[block].n > (int64_t)s->p->nblocks || s->depth == 8) {
@@ -289,6 +495,7 @@ static void join(Sweep *s, Pass *pass, const Pass *other, int a) {
     }
     for (int i = 0; i < pass->n; i++) pass->stack[i] = choose(s, a, pass->stack[i], other->stack[i]);
     pass->mp = choose(s, a, pass->mp, other->mp);
+    if (s->ordered) return;
     for (int i = 0; i < s->nplaces; i++) {
         int one = pass->value[i], two = other->value[i];
         if (one < 0 && two < 0) continue;
@@ -345,21 +552,21 @@ static void run(Sweep *s, Pass *pass, uint32_t from, uint32_t to) {
         case OP_OVER: b = POP(), a = POP(); PUSH(a); PUSH(b); PUSH(a); break;
         case OP_ROT: c = POP(), b = POP(), a = POP(); PUSH(b); PUSH(c); PUSH(a); break;
 
-        case OP_GET: PUSH(get(s, pass, i)); break;
-        case OP_SET: {
-            int to_set = find_place(s, pass->mp, i);
-            a = POP();
-            if (s->failed) return;
-            pass->value[to_set] = a;
-            pass->set[to_set] = true;
-            if (s->places[to_set].first_set < 0) s->places[to_set].first_set = s->time;
-            break;
-        }
+        case OP_GET: PUSH(get_known(s, pass, i)); break;
+        case OP_SET: a = POP(); set(s, pass, pass->mp, a, i); break;
         case OP_WHERE: PUSH(pass->mp); break;
         case OP_GOTO: pass->mp = POP(); break;
         case OP_UP: pass->mp = add(s, pass->mp, number(s, 1)); break;
         case OP_DOWN: pass->mp = add(s, pass->mp, number(s, -1)); break;
         case OP_MOVE: a = POP(); pass->mp = add(s, pass->mp, a); break;
+        case OP_MOVE_CELL: pass->mp = add(s, pass->mp, get(s, pass, i)); break;
+        case OP_CLEAR: {
+            a = POP();
+            int64_t n = s->nodes[a].n;
+            if (!is_number(s, a) || n < 0 || n > 8) fail(s);
+            for (int64_t k = 0; k < n && !s->failed; k++) set(s, pass, add(s, pass->mp, number(s, k)), number(s, 0), i);
+            break;
+        }
 
         case OP_CALL: a = POP(); run_block(s, pass, a); break;
         case OP_IF:
@@ -374,11 +581,21 @@ static void run(Sweep *s, Pass *pass, uint32_t from, uint32_t to) {
                 break;
             }
             Pass other = *pass;
+            int npath = s->npath;
+            go_on_path(s, a, true);
             run_block(s, pass, b);
+            s->npath = npath;
+            go_on_path(s, a, false);
             if (c >= 0) run_block(s, &other, c);
+            s->npath = npath;
             if (!s->failed) join(s, pass, &other, a);
             break;
         }
+        case OP_LOOP:
+        case OP_MLOOP:
+            run_loop(s, pass, i);
+            i = op->arg;
+            break;
         default: fail(s);
         }
     }
@@ -391,20 +608,79 @@ static void run(Sweep *s, Pass *pass, uint32_t from, uint32_t to) {
 /* What the pass does                                                  */
 /* ------------------------------------------------------------------ */
 
+/* What the pass before is known to have found, since the loop went on: these
+ * nodes are not 0, or are 0. */
+typedef struct {
+    int flag[MAX_PATH];
+    bool yes[MAX_PATH];
+    int n;
+    int now[MAX_NODES]; /* what simplify has made of a node, or -1 */
+} Facts;
+
+static void add_facts(Sweep *s, Facts *f, int a, bool yes) {
+    const Node *n = &s->nodes[a];
+    if (n->kind == EQUAL && is_the_number(s, n->b, 0)) {
+        add_facts(s, f, n->a, !yes);
+        return;
+    }
+    if (n->kind == SELECT && yes && is_the_number(s, n->c, 0)) {
+        add_facts(s, f, n->a, true);
+        add_facts(s, f, s->nodes[a].b, true);
+        return;
+    }
+    if (n->kind == SELECT && yes && is_the_number(s, n->b, 0)) {
+        add_facts(s, f, n->a, false);
+        add_facts(s, f, s->nodes[a].c, true);
+        return;
+    }
+    if (f->n == MAX_PATH || is_number(s, a)) return;
+    f->flag[f->n] = a;
+    f->yes[f->n++] = yes;
+}
+/* What a is, given the facts. */
+static int simplify(Sweep *s, Facts *f, int a) {
+    if (a < 0) return a;
+    if (f->now[a] >= 0) return f->now[a];
+    Node n = s->nodes[a];
+    int r = a;
+    for (int i = 0; i < f->n; i++)
+        if (f->flag[i] == a && (!f->yes[i] || n.kind == LESS || n.kind == EQUAL)) return f->now[a] = number(s, f->yes[i]);
+    if (n.kind == SELECT) {
+        for (int i = 0; i < f->n; i++)
+            if (f->flag[i] == n.a) return f->now[a] = simplify(s, f, f->yes[i] ? n.b : n.c);
+    }
+    int x = simplify(s, f, n.a), y = simplify(s, f, n.b), z = simplify(s, f, n.c);
+    if (x != n.a || y != n.b || z != n.c) {
+        switch (n.kind) {
+        case ADD: r = add(s, x, y); break;
+        case SUB: r = sub(s, x, y); break;
+        case MUL: r = mul(s, x, y); break;
+        case LESS: r = less(s, x, y); break;
+        case EQUAL: r = equal(s, x, y); break;
+        case SELECT: r = choose(s, x, y, z); break;
+        case DIV: case MOD: r = by_number(s, n.kind, x, number(s, n.n)); break;
+        default: r = add_node(s, (Node){n.kind, x, y, z, n.n}); break;
+        }
+    }
+    if (a < MAX_NODES) f->now[a] = r;
+    return r;
+}
+
 /* Runs one pass, first as if nothing changes from one to the next, and again
  * whenever something turns out to change. Returns the node that says whether the
  * loop goes on. */
 static int look(Sweep *s, uint32_t at) {
     const Op *loop = &s->p->ops[at];
     for (int tries = 0; tries < MAX_PLACES + SWEEP_HELD; tries++) {
-        s->nnodes = s->nplaces = s->nwraps = s->time = s->depth = 0;
+        s->nnodes = s->nplaces = s->nwraps = s->time = s->depth = s->nevents = s->npath = 0;
         s->nstates = s->held + 1;
         number(s, 0);
         Pass pass = {.n = s->held};
         for (int i = 0; i < MAX_PLACES; i++) pass.value[i] = -1;
         for (int i = 0; i <= s->held; i++) {
             s->states[i] = (State){.class = s->held_changes[i] ? CARRIED : SAME, .place = -1, .end = -1, .part = -1};
-            if (i < s->held) pass.stack[i] = state_node(s, i);
+            if (i < s->held && known_held && known_held[i]) pass.stack[i] = number(s, known_held[i]);
+            else if (i < s->held) pass.stack[i] = state_node(s, i);
             else pass.mp = state_node(s, i);
         }
         run(s, &pass, at + 1, loop->arg);
@@ -414,11 +690,36 @@ static int look(Sweep *s, uint32_t at) {
         else if (pass.n) goes_on = pass.stack[--pass.n];
         if (s->failed || goes_on < 0 || pass.n != s->held) return -1;
 
+        /* The sweep never does the last pass, so in all that it does the loop
+         * goes on. That may be all there is to know, as when only a pass that
+         * goes on adds 1 to the counter. */
+        Facts facts = {0};
+        memset(facts.now, -1, sizeof facts.now);
+        add_facts(s, &facts, goes_on, true);
+        for (int i = 0; i < s->nevents; i++) {
+            Event *e = &s->events[i];
+            if (e->what != STORES) continue;
+            e->value = simplify(s, &facts, e->value);
+            e->when = simplify(s, &facts, e->when);
+            if (e->when >= 0 && is_number(s, e->when)) {
+                if (s->nodes[e->when].n) e->when = -1;
+                else *e = (Event){.what = POSITIVE, .place = -1, .value = number(s, 1), .when = -1, .kept = -1}; /* nothing */
+            }
+        }
+
+        for (int i = 0; i < s->nplaces && s->ordered; i++)
+            if (s->places[i].state < 0) s->known[i] = simplify(s, &facts, s->known[i]);
+
         bool again = false;
         for (int i = 0; i < s->nstates; i++) {
             State *state = &s->states[i];
             int was = state_node(s, i);
-            state->end = i < s->held ? pass.stack[i] : i == s->held ? pass.mp : pass.value[state->place];
+            if (i < s->held && known_held && known_held[i]) {
+                if (pass.stack[i] != number(s, known_held[i])) return -1;
+                pass.stack[i] = was;
+            }
+            state->end = i < s->held ? pass.stack[i] : i == s->held ? pass.mp : s->ordered ? s->known[state->place] : pass.value[state->place];
+            state->end = state->end < 0 ? was : simplify(s, &facts, state->end);
             if (state->end == was || state->class != SAME) continue;
             again = true;
             if (i <= s->held) s->held_changes[i] = true;
@@ -428,14 +729,14 @@ static int look(Sweep *s, uint32_t at) {
         if (s->failed) return -1;
         if (again) continue;
         for (int i = 0; i < s->nplaces; i++)
-            if (pass.set[i] && s->places[i].state < 0) s->places[i].value = pass.value[i];
+            if (pass.set[i] && s->places[i].state < 0) s->places[i].value = simplify(s, &facts, pass.value[i]);
         return goes_on;
     }
     return -1;
 }
 
-/* What is added to state k to make a, or -1. */
-static int added(Sweep *s, int a, int k) {
+static int find_added(Sweep *s, int a, int k) {
+    if (++s->time > MAX_OPS) return -1; /* it goes both ways at every if */
     Node n = s->nodes[a];
     if (n.kind == STATE && n.n == k) return number(s, 0);
     bool in_a = has_state(s, n.a, k), in_b = has_state(s, n.b, k), in_c = has_state(s, n.c, k);
@@ -443,25 +744,31 @@ static int added(Sweep *s, int a, int k) {
     switch (n.kind) {
     case ADD:
         if (in_a && in_b) return -1;
-        x = added(s, in_a ? n.a : n.b, k);
+        x = find_added(s, in_a ? n.a : n.b, k);
         return x < 0 ? -1 : add(s, x, in_a ? n.b : n.a);
     case SUB:
         if (in_b || !in_a) return -1;
-        x = added(s, n.a, k);
+        x = find_added(s, n.a, k);
         return x < 0 ? -1 : sub(s, x, n.b);
     case SELECT:
         if (in_a || !in_b || !in_c) return -1;
-        x = added(s, n.b, k);
-        y = added(s, n.c, k);
+        x = find_added(s, n.b, k);
+        y = find_added(s, n.c, k);
         return x < 0 || y < 0 ? -1 : choose(s, n.a, x, y);
     default: return -1;
     }
 }
 
+/* What is added to state k to make a, or -1. */
+static int added(Sweep *s, int a, int k) {
+    s->time = 0;
+    return find_added(s, a, k);
+}
+
 /* How much a grows from one pass to the next, as a node that is always the
  * same, or -1. i % m may count as growing until it starts again at 0. */
-static int step_of(Sweep *s, int a, bool wraps) {
-    if (is_same(s, a)) return number(s, 0);
+static int step_of(Sweep *s, int a, bool wraps);
+static int find_step(Sweep *s, int a, bool wraps) {
     Node n = s->nodes[a];
     int x, y;
     switch (n.kind) {
@@ -494,6 +801,15 @@ static int step_of(Sweep *s, int a, bool wraps) {
     }
     default: return -1;
     }
+}
+
+static int step_of(Sweep *s, int a, bool wraps) {
+    if (is_same(s, a)) return number(s, 0);
+    if (s->steps[wraps][a] == -2) {
+        int step = find_step(s, a, wraps);
+        s->steps[wraps][a] = step;
+    }
+    return s->steps[wraps][a];
 }
 
 /* LOWEST or HIGHEST if state k becomes that of itself and something else,
@@ -550,8 +866,19 @@ static bool find_until(Sweep *s, int goes_on, Until *until) {
     return until->test != NO_WRAP || is_the_number(s, until->by, 1);
 }
 
+/* Marks all that a sweep in order has to compute. */
+static void mark_events(Sweep *s) {
+    if (s->test >= 0) mark(s, s->test);
+    for (int i = 0; i < s->nevents; i++) {
+        const Event *e = &s->events[i];
+        if (e->what != LOADS) mark(s, e->value);
+        mark(s, e->when);
+        if (e->place >= 0 && s->places[e->place].step < 0) mark(s, s->places[e->place].pos);
+    }
+}
+
 /* Finds out what each state is, and marks what has to be computed. */
-static bool sort_out(Sweep *s) {
+static bool sort_out(Sweep *s, int goes_on, Until *until) {
     for (int i = 0; i < s->nstates; i++) {
         State *state = &s->states[i];
         state->part = -1;
@@ -566,18 +893,37 @@ static bool sort_out(Sweep *s) {
         State *state = &s->states[i];
         if (state->class == SAME || state->class == STEPS) continue;
         int more = added(s, state->end, i);
-        state->class = more >= 0 ? SUM : has_state(s, state->end, i) ? find_extreme(s, i) : LAST;
+        state->class = more >= 0 ? SUM : !has_state(s, state->end, i) ? LAST : s->ordered ? CARRIED : find_extreme(s, i);
         if (more >= 0) state->part = more;
         if (state->class == LAST) state->part = step_of(s, state->end, false);
     }
     if (s->failed) return false;
 
+    s->test = -1;
+    if (!find_until(s, goes_on, until)) {
+        if (!s->ordered || s->failed) return false;
+        s->test = goes_on;
+        until->of = until->by = number(s, 0);
+    }
+    for (int i = 0; i < s->nplaces; i++) {
+        Place *place = &s->places[i];
+        if (place->state >= 0) continue;
+        place->step = step_of(s, place->pos, true);
+        if (place->step < 0 && !s->ordered) return false;
+        if (place->step >= 0 || is_loose(s, place->at)) continue;
+        if (s->nloose == MAX_PLACES) return false;
+        s->loose[s->nloose++] = place->at;
+        s->again = true;
+    }
+    if (s->again) return true;
+
     /* Those that something else depends on after all must go step by step. */
     for (bool again = true; again;) {
         again = false;
         memset(s->live, 0, sizeof s->live);
+        if (s->ordered) mark_events(s);
         for (int i = 0; i < s->nplaces; i++)
-            if (s->places[i].value >= 0) mark(s, s->places[i].value);
+            if (s->places[i].value >= 0 && !s->ordered) mark(s, s->places[i].value);
         for (int i = 0; i < s->nstates; i++) {
             const State *state = &s->states[i];
             if (state->class == LAST && state->part < 0) mark(s, state->end);
@@ -598,11 +944,97 @@ static bool sort_out(Sweep *s) {
         Place *place = &s->places[i];
         if (place->state >= 0) continue;
         cells |= place->value >= 0;
-        place->step = step_of(s, place->pos, true);
-        if (place->step < 0) return false;
     }
+    if (s->ordered) return !s->failed;
     for (int i = 0; i < s->nstates; i++) carried |= s->states[i].class == CARRIED;
     return !s->failed && (cells || !carried);
+}
+
+/* Goes to all that a needs whichever way the ifs go. */
+static void mark_always(Sweep *s, int a) {
+    if (a < 0 || been(s, a)) return;
+    const Node *n = &s->nodes[a];
+    if (n->kind == READ && s->places[s->events[n->n].place].step < 0) mark_always(s, s->places[s->events[n->n].place].pos);
+    mark_always(s, n->a);
+    if (n->kind == SELECT) return;
+    mark_always(s, n->b);
+    mark_always(s, n->c);
+}
+/* Does a come from state k? This also goes through the positions of what is loaded. */
+static bool find_carried(Sweep *s, int a, int k) {
+    if (a < 0 || been(s, a)) return false;
+    const Node *n = &s->nodes[a];
+    if (n->kind == STATE) return n->n == k;
+    if (n->kind == READ && s->places[s->events[n->n].place].step < 0) return find_carried(s, s->places[s->events[n->n].place].pos, k);
+    return find_carried(s, n->a, k) || find_carried(s, n->b, k) || find_carried(s, n->c, k);
+}
+/* Does a have one of these loads in it? */
+static bool find_load(Sweep *s, int a, const bool *loads) {
+    if (a < 0 || been(s, a)) return false;
+    const Node *n = &s->nodes[a];
+    if (n->kind == READ) return loads[n->n];
+    return find_load(s, n->a, loads) || find_load(s, n->b, loads) || find_load(s, n->c, loads);
+}
+/* Marks the selections that a has. */
+static void find_selects(Sweep *s, int a, bool *selects) {
+    if (a < 0 || been(s, a)) return;
+    const Node *n = &s->nodes[a];
+    if (n->kind == SELECT) selects[a] = true;
+    find_selects(s, n->a, selects);
+    find_selects(s, n->b, selects);
+    find_selects(s, n->c, selects);
+}
+/* Is there an if whose flag is loaded from a position that the same if of the
+ * pass before has chosen? That is so in a binary search, and for the next
+ * instruction of a machine. A selection has to wait for each load then, while a
+ * processor that guesses which way a jump goes is ahead of them. */
+static bool searches(Sweep *s, bool *waits) {
+    for (int k = 0; k < s->nstates; k++) {
+        if (s->states[k].class != CARRIED) continue;
+        bool loads[MAX_EVENTS] = {false}, selects[MAX_NODES] = {false};
+        for (int i = 0; i < s->nevents; i++) {
+            const Event *e = &s->events[i];
+            if (e->what != LOADS || s->places[e->place].step >= 0) continue;
+            s->round++;
+            loads[i] = find_carried(s, s->places[e->place].pos, k);
+        }
+        s->round++;
+        find_selects(s, s->states[k].end, selects);
+        for (int i = 0; i < s->nnodes; i++) {
+            if (!selects[i]) continue;
+            s->round++;
+            if (find_load(s, s->nodes[i].a, loads)) return true;
+            s->round++;
+            *waits |= find_carried(s, s->nodes[i].a, k);
+        }
+    }
+    return false;
+}
+
+/* A sweep in order computes what an if leaves out too. Is that too much? Even
+ * less of it is fine if the next pass has to wait for the choice. */
+static bool wastes(Sweep *s) {
+    int count = 0;
+    bool waits = false;
+    if (searches(s, &waits)) return true;
+    s->round++;
+    if (s->test >= 0) mark_always(s, s->test);
+    for (int i = 0; i < s->nevents; i++) {
+        const Event *e = &s->events[i];
+        if (e->what != STORES) continue;
+        mark_always(s, e->when);
+        if (e->when < 0) mark_always(s, e->value);
+        else count += 4; /* it also has to load what it may have to put back */
+    }
+    for (int i = 0; i < s->nstates; i++) {
+        const State *state = &s->states[i];
+        if (state->class >= SUM && !(state->class == LAST && state->part >= 0))
+            mark_always(s, state->class == SUM ? state->part : state->end);
+    }
+    for (int i = 0; i < s->nnodes; i++)
+        if (s->live[i] && s->nodes[i].kind != CONST && s->nodes[i].kind != STATE && s->seen[i] != s->round)
+            count += s->nodes[i].kind == READ ? 2 : s->nodes[i].kind >= DIV && s->nodes[i].kind <= REST && s->nodes[i].kind != READ ? 4 : 1;
+    return count > (waits ? MOST_LEFT_OUT / 3 : MOST_LEFT_OUT);
 }
 
 /* The largest that node a can be, below or above 0. */
@@ -612,13 +1044,14 @@ static double largest(const Sweep *s, double *known, int a) {
     double r = 0, x = n->a < 0 ? 0 : largest(s, known, n->a), y = n->b < 0 ? 0 : largest(s, known, n->b);
     switch (n->kind) {
     case CONST: r = (double)(n->n < 0 ? -n->n : n->n); break;
-    case STATE: case LOAD: r = (double)(INT64_C(1) << s->bits); break;
+    case STATE: case LOAD: case READ: r = (double)(INT64_C(1) << s->bits); break;
     case ADD: case SUB: r = x + y; break;
     case MUL: r = x * y; break;
     case XOR:
         for (r = 1; r <= x || r <= y;) r *= 2;
         break;
-    case DIV: r = x + 1; break;
+    case DIV: case QUOT: r = x + 1; break;
+    case REST: r = y; break;
     case MOD: r = (double)n->n; break;
     case LESS: case EQUAL: r = 1; break;
     case SELECT: r = largest(s, known, n->c); r = r > y ? r : y; break;
@@ -626,10 +1059,22 @@ static double largest(const Sweep *s, double *known, int a) {
     return known[a] = r;
 }
 
+/* SIMD can multiply numbers of 32 bits, but not those of 64. */
+static bool can_be_short(const Sweep *s) {
+    bool multiplies = false;
+    for (int i = 0; i < s->nnodes; i++) {
+        const Node *n = &s->nodes[i];
+        if (!s->live[i]) continue;
+        if ((n->kind == DIV || n->kind == MOD) && (n->n & (n->n - 1))) return false; /* no SIMD anyway */
+        multiplies |= n->kind == MUL && !is_same(s, i);
+    }
+    return multiplies && !s->ordered;
+}
+
 /* How large may the values be that go in, if all results are to be small? */
 static bool find_bits(Sweep *s, const Until *until) {
-    for (s->bits = 60; s->bits >= 20; s->bits--) {
-        double known[MAX_NODES];
+    for (s->bits = can_be_short(s) ? 29 : 60; s->bits >= 20; s->bits--) {
+        double *known = s->range;
         for (int i = 0; i < s->nnodes; i++) known[i] = -1;
         bool fits = largest(s, known, until->of) < LIMIT && largest(s, known, until->by) < LIMIT;
         for (int i = 0; i < s->nnodes; i++) fits &= !s->live[i] || largest(s, known, i) < LIMIT;
@@ -675,7 +1120,7 @@ static Name name_of(const Sweep *s, char part, int a) {
     Name r;
     if (n->kind == CONST) {
         snprintf(r.s, sizeof r.s, "INT64_C(%lld)", (long long)(n->n * 2));
-    } else if (n->kind == LOAD) {
+    } else if (n->kind == LOAD || n->kind == READ) {
         snprintf(r.s, sizeof r.s, "x%d", (int)n->n);
     } else if (n->kind == STATE) {
         Class class = s->states[n->n].class;
@@ -690,7 +1135,7 @@ static Name name_of(const Sweep *s, char part, int a) {
 static Name compute(Sweep *s, int depth, char part, int a) {
     Node n = s->nodes[a];
     Name r = name_of(s, part, a);
-    if (n.kind <= LOAD || s->printed[a]) return r;
+    if (n.kind <= LOAD || n.kind == READ || s->printed[a]) return r;
     Name x = compute(s, depth, part, n.a), y = {""}, z = {""};
     if (n.b >= 0) y = compute(s, depth, part, n.b);
     if (n.c >= 0) z = compute(s, depth, part, n.c);
@@ -698,10 +1143,17 @@ static Name compute(Sweep *s, int depth, char part, int a) {
     switch (n.kind) {
     case ADD: line(s, depth, "const int64_t %s = w_add(%s, %s);", r.s, x.s, y.s); break;
     case SUB: line(s, depth, "const int64_t %s = w_sub(%s, %s);", r.s, x.s, y.s); break;
-    case MUL: line(s, depth, "const int64_t %s = w_mul(%s, %s);", r.s, x.s, y.s); break;
+    case MUL: {
+        const double most = INT64_C(1) << 30; /* that a word of 32 bits can have */
+        bool is_short = part == 'b' && s->range[n.a] >= 0 && s->range[n.a] < most && s->range[n.b] >= 0 && s->range[n.b] < most;
+        line(s, depth, "const int64_t %s = %s(%s, %s);", r.s, is_short ? "w_mul_short" : "w_mul", x.s, y.s);
+        break;
+    }
     case XOR: line(s, depth, "const int64_t %s = %s ^ %s;", r.s, x.s, y.s); break;
-    case DIV: line(s, depth, "const int64_t %s = (int64_t)f_div_by((Val)%s, INT64_C(%lld));", r.s, x.s, (long long)n.n); break;
-    case MOD: line(s, depth, "const int64_t %s = (int64_t)f_mod_by((Val)%s, INT64_C(%lld));", r.s, x.s, (long long)n.n); break;
+    case QUOT: line(s, depth, "const int64_t %s = w_div(%s, %s);", r.s, x.s, y.s); break;
+    case REST: line(s, depth, "const int64_t %s = w_mod(%s, %s);", r.s, x.s, y.s); break;
+    case DIV: line(s, depth, "const int64_t %s = w_div_by(%s, INT64_C(%lld));", r.s, x.s, (long long)n.n); break;
+    case MOD: line(s, depth, "const int64_t %s = w_mod_by(%s, INT64_C(%lld));", r.s, x.s, (long long)n.n); break;
     case LESS: line(s, depth, "const int64_t %s = %s < %s ? 2 : 0;", r.s, x.s, y.s); break;
     case EQUAL: line(s, depth, "const int64_t %s = %s == %s ? 2 : 0;", r.s, x.s, y.s); break;
     case SELECT: line(s, depth, "const int64_t %s = %s != 0 ? %s : %s;", r.s, x.s, y.s, z.s); break;
@@ -713,12 +1165,16 @@ static void new_part(Sweep *s) { memset(s->printed, 0, sizeof s->printed); }
 
 /* Is it so without the cells that the pass reads? Then it needs no room
  * between the halves of a chunk. */
-static bool is_free(const Sweep *s, int a) {
-    if (a < 0) return true;
+static bool find_free(Sweep *s, int a) {
+    if (a < 0 || been(s, a)) return true;
     const Node *n = &s->nodes[a];
     if (n->kind == LOAD) return false;
     if (n->kind == STATE) return s->states[n->n].class <= STEPS;
-    return is_free(s, n->a) && is_free(s, n->b) && is_free(s, n->c);
+    return find_free(s, n->a) && find_free(s, n->b) && find_free(s, n->c);
+}
+static bool is_free(Sweep *s, int a) {
+    s->round++;
+    return find_free(s, a);
 }
 
 /* The states in a node that go up in steps, as variables in the passes. */
@@ -729,13 +1185,17 @@ static void write_steps(Sweep *s, int depth, bool *need) {
             line(s, depth, "const int64_t i%d = w_add(s%d, (int64_t)((uint64_t)(at + k) * (uint64_t)%s));", i, i, by.s);
         }
 }
-static void find_steps(const Sweep *s, int a, bool *need) {
-    if (a < 0) return;
+static void walk_steps(Sweep *s, int a, bool *need) {
+    if (a < 0 || been(s, a)) return;
     const Node *n = &s->nodes[a];
     if (n->kind == STATE && s->states[n->n].class == STEPS) need[n->n] = true;
-    find_steps(s, n->a, need);
-    find_steps(s, n->b, need);
-    find_steps(s, n->c, need);
+    walk_steps(s, n->a, need);
+    walk_steps(s, n->b, need);
+    walk_steps(s, n->c, need);
+}
+static void find_steps(Sweep *s, int a, bool *need) {
+    s->round++;
+    walk_steps(s, a, need);
 }
 
 /* k steps on from the start of a chunk at place i. */
@@ -750,6 +1210,7 @@ static Name cell_of(const Sweep *s, int i) {
 
 /* Everything up to the passes: whether there is anything to do, and how much. */
 static void write_start(Sweep *s, const Until *until) {
+    const char *least = s->ordered ? "SWEEP_FEW" : "SWEEP_LEAST";
     line(s, 1, "Val *const cell0 = R.tape.cell0;");
     line(s, 1, "const uint64_t half = UINT64_C(1) << %d, wide = ~(2 * half - 2);", s->bits + 1);
     line(s, 1, "uint64_t any = 0;");
@@ -761,8 +1222,7 @@ static void write_start(Sweep *s, const Until *until) {
         if (state->place >= 0) {
             Name pos = compute(s, 1, 'a', s->places[state->place].pos);
             line(s, 1, "const int64_t p%d = %s >> 1;", state->place, pos.s);
-            line(s, 1, "if (!tape_in_window(&R.tape, p%d)) return w_none(wait);", state->place);
-            line(s, 1, "const int64_t s%d = (int64_t)cell0[p%d];", i, state->place);
+            line(s, 1, "const int64_t s%d = (int64_t)tape_get(&R.tape, p%d);", i, state->place);
         }
         if (state->class == LAST || (state->class >= SUM && state->class <= HIGHEST))
             line(s, 1, "any |= (uint64_t)s%d & 1;", i);
@@ -773,7 +1233,9 @@ static void write_start(Sweep *s, const Until *until) {
 
     /* The number of passes. */
     Name of = compute(s, 1, 'a', until->of), by = compute(s, 1, 'a', until->by);
-    if (until->test == NO_WRAP)
+    if (s->test >= 0)
+        line(s, 1, "int64_t n = SWEEP_MOST;");
+    else if (until->test == NO_WRAP)
         line(s, 1, "int64_t n = f_mod_by((Val)%s, INT64_C(%lld)) ? w_no_wrap(%s >> 1, 1, INT64_C(%lld)) : 0;", of.s,
              (long long)until->m, of.s, (long long)until->m);
     else
@@ -789,19 +1251,19 @@ static void write_start(Sweep *s, const Until *until) {
             by = compute(s, 1, 'a', s->states[i].part);
             line(s, 1, "n = w_least(n, w_within(s%d, %s, (int64_t)half));", i, by.s);
         }
-    line(s, 1, "if (n < SWEEP_LEAST) return w_none(wait);");
+    line(s, 1, "if (n < %s) return w_none(wait);", least);
 
     /* The cells: all in the window, and none of them another one that the
      * passes also use, unless that is fine. */
     for (int i = 0; i < s->nplaces; i++) {
         const Place *place = &s->places[i];
-        if (place->state >= 0) continue;
+        if (place->state >= 0 || place->step < 0) continue;
         of = compute(s, 1, 'a', place->pos);
         by = compute(s, 1, 'a', place->step);
         line(s, 1, "const int64_t p%d = %s >> 1, d%d = %s >> 1;", i, of.s, i, by.s);
         line(s, 1, "n = w_inside(p%d, d%d, n);", i, i);
     }
-    line(s, 1, "if (n < SWEEP_LEAST) return w_none(wait);");
+    line(s, 1, "if (n < %s) return w_none(wait);", least);
     line(s, 1, "int64_t most = SWEEP_CHUNK;");
     for (int i = 0; i < s->nplaces; i++)
         for (int j = 0; j < s->nplaces; j++) {
@@ -809,16 +1271,19 @@ static void write_start(Sweep *s, const Until *until) {
             bool a_set = a->state >= 0 ? s->states[a->state].class != SAME : a->value >= 0;
             bool b_set = b->state >= 0 ? s->states[b->state].class != SAME : b->value >= 0;
             if (i == j || (!a_set && !b_set)) continue;
+            if ((a->state < 0 && a->step < 0) || (b->state < 0 && b->step < 0)) continue; /* each pass looks */
             if (a->state >= 0 && b->state >= 0) {
                 if (i < j) line(s, 1, "if (p%d == p%d) return w_none(wait);", i, j);
             } else if (a->state >= 0) {
                 line(s, 1, "n = w_before(p%d, p%d, d%d, n);", i, j, j);
-            } else if (b->state < 0 && a_set) {
+            } else if (b->state < 0 && a_set && !s->ordered) {
                 bool same = !b_set && b->last_get < a->first_set;
                 line(s, 1, "most = w_apart(p%d, d%d, p%d, d%d, n, most, %s);", i, i, j, j, same ? "true" : "false");
             }
         }
-    line(s, 1, "if (n < SWEEP_LEAST || most < SWEEP_LEAST) return w_none(wait);");
+    line(s, 1, "if (n < %s) return w_none(wait);", least);
+    if (s->other) line(s, 1, "if (most < SWEEP_LEAST) return %s(s, wait);", s->other);
+    else if (!s->ordered) line(s, 1, "if (most < SWEEP_LEAST) return w_none(wait);");
 }
 
 /* A chunk: first the half that computes, then the one that stores. */
@@ -914,7 +1379,44 @@ static void write_chunk(Sweep *s) {
     }
 }
 
+/* What the end needs is computed before the passes, where only what was at the
+ * start of the first pass goes by its name. */
+static void write_before(Sweep *s, Name *last, Name *by) {
+    for (int i = 0; i < s->nstates; i++)
+        if (s->states[i].class == LAST && s->states[i].part >= 0) {
+            compute(s, 1, 'a', s->states[i].end);
+            compute(s, 1, 'a', s->states[i].part);
+        }
+    for (int i = 0; i < s->nstates; i++) {
+        if (s->states[i].class != STEPS && (s->states[i].class != LAST || s->states[i].part < 0)) continue;
+        last[i] = name_of(s, 'a', s->states[i].class == LAST ? s->states[i].end : state_node(s, i));
+        by[i] = name_of(s, 'a', s->states[i].part);
+    }
+}
+
+/* Leaves the states as they are after `at` passes. */
+static void write_end(Sweep *s, const Name *last, const Name *by) {
+    for (int i = 0; i < s->nstates; i++) {
+        const State *state = &s->states[i];
+        if (state->class == SAME) continue;
+        /* The cell may be outside the window, unlike those of the rows. */
+        char set[48];
+        if (state->place >= 0) snprintf(set, sizeof set, "tape_set(&R.tape, p%d, (Val)", state->place);
+        else snprintf(set, sizeof set, "s[%d] = (", i);
+        const char *half = i == s->held ? " >> 1" : "";
+        if (state->class == STEPS || (state->class == LAST && state->part >= 0))
+            line(s, 1, "%sw_add(%s, (int64_t)((uint64_t)(at%s) * (uint64_t)%s))%s);", set, last[i].s,
+                 state->class == LAST ? " - 1" : "", by[i].s, half);
+        else
+            line(s, 1, "%sc%d%s);", set, i, half);
+    }
+    line(s, 1, "SWEPT(%d, at);", s->ordered);
+    line(s, 1, "return w_done(wait, at, %s);", s->ordered && s->test < 0 ? "SWEEP_FEW" : "SWEEP_LEAST");
+    line(s, 0, "}\n");
+}
+
 static void write_function(Sweep *s, const char *name, const Until *until) {
+    fprintf(s->out, "/* The loop at %u:%u, many passes at once. */\n", (unsigned)s->op->line, (unsigned)s->op->col);
     line(s, 0, "SWEEP %s(int64_t *s, int64_t *wait) {", name);
     write_start(s, until);
 
@@ -928,19 +1430,8 @@ static void write_function(Sweep *s, const char *name, const Until *until) {
         line(s, 1, "int64_t c%d = s%d;", i, i);
         passes = true;
     }
-    /* What the end needs is computed here, where only what was at the start
-     * of the first pass goes by its name. */
-    for (int i = 0; i < s->nstates; i++)
-        if (s->states[i].class == LAST && s->states[i].part >= 0) {
-            compute(s, 1, 'a', s->states[i].end);
-            compute(s, 1, 'a', s->states[i].part);
-        }
     Name last[MAX_STATES], by[MAX_STATES];
-    for (int i = 0; i < s->nstates; i++) {
-        if (s->states[i].class != STEPS && (s->states[i].class != LAST || s->states[i].part < 0)) continue;
-        last[i] = name_of(s, 'a', s->states[i].class == LAST ? s->states[i].end : state_node(s, i));
-        by[i] = name_of(s, 'a', s->states[i].part);
-    }
+    write_before(s, last, by);
 
     if (passes) {
         line(s, 1, "int64_t at = 0;");
@@ -954,23 +1445,7 @@ static void write_function(Sweep *s, const char *name, const Until *until) {
         line(s, 1, "const int64_t at = n;");
     }
 
-    for (int i = 0; i < s->nstates; i++) {
-        const State *state = &s->states[i];
-        if (state->class == SAME) continue;
-        char to[24];
-        if (state->place >= 0) snprintf(to, sizeof to, "cell0[p%d]", state->place);
-        else snprintf(to, sizeof to, "s[%d]", i);
-        const char *half = i == s->held ? " >> 1" : "";
-        const char *cast = state->place >= 0 ? "(Val)" : "";
-        if (state->class == STEPS || (state->class == LAST && state->part >= 0))
-            line(s, 1, "%s = %s(w_add(%s, (int64_t)((uint64_t)(at%s) * (uint64_t)%s))%s);", to, cast, last[i].s,
-                 state->class == LAST ? " - 1" : "", by[i].s, half);
-        else
-            line(s, 1, "%s = %s(c%d%s);", to, cast, i, half);
-    }
-    line(s, 1, "*wait = 0;");
-    line(s, 1, "return 0;");
-    line(s, 0, "}\n");
+    write_end(s, last, by);
 }
 
 /* Do two places always collide after a few passes, as in a running sum? */
@@ -991,22 +1466,320 @@ static bool too_close(const Sweep *s) {
     return false;
 }
 
-bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char *name, bool *changes) {
-    if (held > SWEEP_HELD || p->ops[at].arg - at > MAX_OPS) return false;
-    for (uint32_t i = at + 1; i < p->ops[at].arg; i++)
-        if (p->ops[i].kind == OP_LOOP || p->ops[i].kind == OP_MLOOP) return false;
-    static Sweep all; /* it is large, and only used in here */
+/* ------------------------------------------------------------------ */
+/* Passes in order                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Has all that a needs been loaded? */
+static bool find_ready(Sweep *s, int a) {
+    if (a < 0 || been(s, a)) return true;
+    const Node *n = &s->nodes[a];
+    if (n->kind == READ) return s->events[n->n].done;
+    return find_ready(s, n->a) && find_ready(s, n->b) && find_ready(s, n->c);
+}
+static bool is_ready(Sweep *s, int a) {
+    s->round++;
+    return find_ready(s, a);
+}
+
+/* Can event i, which does not store, go now? */
+static bool can_go(Sweep *s, int i) {
+    const Event *e = &s->events[i];
+    if (e->what == POSITIVE) return is_ready(s, e->value);
+    for (int j = 0; j < i; j++)
+        if (s->events[j].what == STORES && !s->events[j].done &&
+            (s->events[j].place == e->place || !apart(s, s->events[j].place, e->place)))
+            return false;
+    return s->places[e->place].step >= 0 || is_ready(s, s->places[e->place].pos);
+}
+
+/* Finds the loads of what the pass before has stored, or loaded. Keeping that
+ * in a variable is faster than going over the tape. */
+static void find_kept(Sweep *s) {
+    for (int i = 0; i < s->nevents; i++) {
+        Event *e = &s->events[i];
+        if (e->what != LOADS || s->places[e->place].step < 0 || !is_number(s, s->places[e->place].step)) continue;
+        bool first = true;
+        for (int j = 0; j < i; j++) {
+            if (s->events[j].what == LOADS) first &= s->events[j].place != e->place;
+            if (s->events[j].what == STORES) first &= s->events[j].place != e->place && apart(s, s->events[j].place, e->place);
+        }
+        if (!first) continue;
+        int pos = s->places[e->place].pos;
+        int64_t off = offset(s, &pos) + s->nodes[s->places[e->place].step].n;
+        for (int j = 0; j < s->nplaces; j++) {
+            const Place *place = &s->places[j];
+            int other = place->pos;
+            if (place->state >= 0 || place->step != s->places[e->place].step || place->value < 0 || s->known[j] < 0) continue;
+            if (offset(s, &other) == off && other == pos && (s->live[s->known[j]] || is_number(s, s->known[j]))) e->kept = s->known[j];
+        }
+    }
+}
+
+/* The cell of place i, in a pass. */
+static Name cell_at(const Sweep *s, int i) {
+    if (s->places[i].step >= 0) return cell_of(s, i);
+    Name r;
+    snprintf(r.s, sizeof r.s, "*W_CELL(w%d)", i);
+    return r;
+}
+
+/* Is event i the load of a position, or of one plus a number? Then it need not
+ * look at the value, since what is not small is no position in the window. */
+static bool is_position(const Sweep *s, int i) {
+    for (int j = 0; j < s->nevents; j++) {
+        const Event *e = &s->events[j];
+        if (e->place < 0 || s->places[e->place].step >= 0 || (e->what == LOADS && !s->live[s->read[j]])) continue;
+        int pos = s->places[e->place].pos;
+        if (s->nodes[pos].kind == SELECT) continue;
+        int64_t off = offset(s, &pos);
+        if (pos >= 0 && s->nodes[pos].kind == READ && s->nodes[pos].n == i && off < 1 << 30 && off > -(1 << 30)) return s->bits > 32;
+    }
+    return false;
+}
+
+/* Leaves the pass if `cond` is so, with the tape as it was before the pass. */
+static void write_break(Sweep *s, const char *cond, const int *stores, int nstores) {
+    line(s, 3, "if (RARELY(%s)) {", cond);
+    for (int i = nstores; i-- > 0;) line(s, 4, "*a%d = o%d;", stores[i], stores[i]);
+    line(s, 4, "break;");
+    line(s, 3, "}");
+}
+
+/* Makes sure that the place of event i is one that the pass can use. */
+static void write_look(Sweep *s, int i, const int *stores, int nstores) {
+    Place *place = &s->places[s->events[i].place];
+    int at = s->events[i].place;
+    if (place->step >= 0 || place->checked) return;
+    place->checked = true;
+    line(s, 3, "const int64_t w%d = %s;", at, compute(s, 3, 'b', place->pos).s);
+    char cond[MAX_PLACES * 24 + 80];
+    int len = snprintf(cond, sizeof cond, "w_outside(w%d, cells)", at);
+    for (int j = 0; j < s->nplaces; j++)
+        if (s->places[j].state >= 0 && (place->value >= 0 || s->states[s->places[j].state].class != SAME))
+            len += snprintf(cond + len, sizeof cond - (size_t)len, " || w%d == p%d * 2", at, j);
+    write_break(s, cond, stores, nstores);
+}
+
+static void write_pass(Sweep *s) {
+    int stores[MAX_EVENTS], nstores = 0;
+    bool looked = true, tested = s->test < 0;
+    char cond[120];
+#define TEST()                                                                              \
+    do {                                                                                    \
+        bool now = !tested && is_ready(s, s->test);                                         \
+        if (looked && !now) snprintf(cond, sizeof cond, "any & wide");                      \
+        else if (now) snprintf(cond, sizeof cond, "(any & wide) || !%s", compute(s, 3, 'b', s->test).s); \
+        if (looked || now) write_break(s, cond, stores, nstores);                           \
+        looked = false;                                                                     \
+        tested |= now;                                                                      \
+    } while (0)
+
+    line(s, 3, "uint64_t any = 0;");
+    for (int i = 0; i < s->nstates; i++)
+        if (s->states[i].class == CARRIED) {
+            line(s, 3, "const int64_t u%d = c%d;", i, i);
+            line(s, 3, "any |= (uint64_t)u%d + half;", i);
+        }
+    for (int left = s->nevents; left > 0;) {
+        int next = -1;
+        for (int i = 0; i < s->nevents && next < 0; i++)
+            if (!s->events[i].done && s->events[i].what != STORES && can_go(s, i)) next = i;
+        for (int i = 0; i < s->nevents && next < 0; i++)
+            if (!s->events[i].done && s->events[i].what == STORES) next = i;
+        Event *e = &s->events[next];
+        e->done = true;
+        left--;
+        if (e->what == POSITIVE) {
+            if (is_number(s, e->value) && s->nodes[e->value].n > 0) continue;
+            line(s, 3, "any |= %s <= 0;", compute(s, 3, 'b', e->value).s);
+            looked = true;
+        } else if (e->what == LOADS) {
+            if (!s->live[s->read[next]]) continue;
+            write_look(s, next, stores, nstores);
+            if (e->kept >= 0) line(s, 3, "const int64_t x%d = f%d;", next, next);
+            else line(s, 3, "const int64_t x%d = (int64_t)%s;", next, cell_at(s, e->place).s);
+            s->places[e->place].small = true;
+            if (is_position(s, next)) continue;
+            line(s, 3, "any |= (uint64_t)x%d + half;", next);
+            looked = true;
+        } else {
+            Name value = compute(s, 3, 'b', e->value);
+            write_look(s, next, stores, nstores);
+            if (e->when < 0) line(s, 3, "Val *const a%d = &%s;", next, cell_at(s, e->place).s);
+            else line(s, 3, "Val *const a%d = %s != 0 ? &%s : skip;", next, compute(s, 3, 'b', e->when).s, cell_at(s, e->place).s);
+            line(s, 3, "const Val o%d = *a%d;", next, next);
+            if (s->places[e->place].step < 0 && !s->places[e->place].small) {
+                line(s, 3, "any |= o%d & 1;", next); /* a large one has to be freed */
+                looked = true;
+            }
+            TEST();
+            line(s, 3, "*a%d = (Val)%s;", next, value.s);
+            stores[nstores++] = next;
+        }
+    }
+    TEST();
+#undef TEST
+
+    /* All of these come before the first change. */
+    for (int i = 0; i < s->nevents; i++)
+        if (s->events[i].what == LOADS && s->events[i].kept >= 0) compute(s, 3, 'b', s->events[i].kept);
+    for (int i = 0; i < s->nstates; i++) {
+        const State *state = &s->states[i];
+        if (state->class >= SUM && !(state->class == LAST && state->part >= 0))
+            compute(s, 3, 'b', state->class == SUM ? state->part : state->end);
+    }
+    for (int i = 0; i < s->nevents; i++)
+        if (s->events[i].what == LOADS && s->events[i].kept >= 0)
+            line(s, 3, "f%d = %s;", i, name_of(s, 'b', s->events[i].kept).s);
+    for (int i = 0; i < s->nstates; i++) {
+        const State *state = &s->states[i];
+        if (state->class < SUM || (state->class == LAST && state->part >= 0)) continue;
+        if (state->class == SUM) line(s, 3, "c%d = w_add(c%d, %s);", i, i, name_of(s, 'b', state->part).s);
+        else line(s, 3, "c%d = %s;", i, name_of(s, 'b', state->end).s);
+    }
+}
+
+static void write_ordered(Sweep *s, const char *name, const Until *until) {
+    fprintf(s->out, "/* The loop at %u:%u, in order. */\n", (unsigned)s->op->line, (unsigned)s->op->col);
+    line(s, 0, "SWEEP %s(int64_t *s, int64_t *wait) {", name);
+    find_kept(s);
+    write_start(s, until);
+    line(s, 1, "const uint64_t cells = R.tape.nnear;");
+    for (int i = 0; i < s->nevents; i++)
+        if (s->events[i].when >= 0) {
+            line(s, 1, "Val skipped = 0, *const skip = w_hide(&skipped);");
+            break;
+        }
+    for (int i = 0; i < s->nstates; i++) {
+        const State *state = &s->states[i];
+        if (state->class >= SUM && !(state->class == LAST && state->part >= 0)) line(s, 1, "int64_t c%d = s%d;", i, i);
+    }
+    for (int i = 0; i < s->nevents; i++)
+        if (s->events[i].what == LOADS && s->events[i].kept >= 0)
+            line(s, 1, "int64_t f%d = (int64_t)cell0[p%d];", i, s->events[i].place);
+    Name last[MAX_STATES], by[MAX_STATES];
+    write_before(s, last, by);
+
+    line(s, 1, "int64_t at = 0;");
+    line(s, 1, "while (at < n) {");
+    line(s, 2, "const int64_t m = w_least(n - at, SWEEP_CHUNK);");
+    for (int i = 0; i < s->nstates; i++)
+        if (s->states[i].class == SUM)
+            line(s, 2, "if ((uint64_t)c%d + (UINT64_C(1) << %d) >> %d) break;", i, SUM_BITS, SUM_BITS + 1);
+    for (int i = 0; i < s->nplaces; i++) {
+        const Place *place = &s->places[i];
+        if (place->state >= 0 || place->step < 0) continue;
+        line(s, 2, "Val *const q%d = cell0 + p%d + at * d%d;", i, i, i);
+        if (place->value >= 0) line(s, 2, "if (!w_small(q%d, d%d, m)) break;", i, i);
+    }
+    line(s, 2, "int64_t k = 0;");
+    line(s, 2, "for (; k < m; k++) {");
+    new_part(s);
+    bool need[MAX_STATES];
+    for (int i = 0; i < s->nstates; i++) need[i] = s->states[i].class == STEPS && s->live[state_node(s, i)];
+    write_steps(s, 3, need);
+    write_pass(s);
+    line(s, 2, "}");
+    line(s, 2, "at += k;");
+    line(s, 2, "if (k < m) break;");
+    line(s, 1, "}");
+    line(s, 1, "if (!at) return w_none(wait);");
+    write_end(s, last, by);
+}
+
+/* May it depend on numbers that are only known later whether passes can go
+ * together? */
+static bool may_overlap(const Sweep *s) {
+    for (int i = 0; i < s->nplaces; i++)
+        for (int j = 0; j < s->nplaces; j++) {
+            const Place *a = &s->places[i], *b = &s->places[j];
+            if (i == j || a->value < 0 || a->state >= 0 || b->state >= 0) continue;
+            int x = a->pos, y = b->pos;
+            offset(s, &x);
+            offset(s, &y);
+            if (a->step != b->step || x != y) return true;
+        }
+    return false;
+}
+
+static Sweep all; /* it is large, and only used below */
+
+/* Looks at the loop at operation `at`, for a sweep in order or one that computes
+ * first and then stores. */
+static Sweep *examine(FILE *out, const Program *p, uint32_t at, int held, bool ordered, Until *until) {
     Sweep *s = &all;
     memset(s, 0, sizeof *s);
     s->p = p;
+    s->op = &p->ops[at];
     s->held = held;
     s->out = out;
-    int goes_on = look(s, at);
+    s->ordered = ordered;
+    do {
+        s->again = false;
+        int goes_on = look(s, at);
+        if (goes_on < 0 || !sort_out(s, goes_on, until)) return NULL;
+    } while (s->again);
+    if (s->failed || s->nnodes > MAX_NODES - MAX_STATES - 10 || (!ordered && too_close(s)) || !find_bits(s, until)) return NULL;
+    if (ordered && wastes(s)) return NULL;
+    return s;
+}
+
+/* Are there no tests in the ordinary loop, since src/ranges.c has shown that it
+ * needs none? Then a sweep in order has more of them. It is still better if some
+ * passes store and others do not, since it does that without a jump. */
+static bool is_plain(const Program *p, uint32_t at) {
+    const Ranges *r = known_ranges;
+    int nested = 0;
+    for (uint32_t i = at + 1; r && i < p->ops[at].arg; i++)
+        switch ((OpKind)p->ops[i].kind) {
+        case OP_BLOCK: nested++; break;
+        case OP_RETURN: nested--; break;
+        case OP_GET: case OP_SET:
+            if (nested && p->ops[i].kind == OP_SET) return false;
+            if (!ranges_in_window(r, i) || !ranges_fact(r, i, FACT_CELL)) return false;
+            break;
+        case OP_ADD: case OP_SUB: case OP_MUL: case OP_NEG: case OP_UP: case OP_DOWN: case OP_MOVE:
+            if (!ranges_fact(r, i, FACT_RESULT)) return false;
+            break;
+        case OP_DIV: case OP_MOD:
+            if (!ranges_fact(r, i, FACT_ABOVE)) return false;
+            break;
+        case OP_CALL: return false;
+        default: break;
+        }
+    return r;
+}
+
+bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char *name, bool *changes) {
+    if (held > SWEEP_HELD || p->ops[at].arg - at > MAX_OPS) return false;
     Until until = {0};
-    if (goes_on < 0 || !sort_out(s) || !find_until(s, goes_on, &until) || s->failed) return false;
-    if (too_close(s) || !find_bits(s, &until)) return false;
-    for (int i = 0; i <= held; i++) changes[i] = s->states[i].class != SAME;
-    fprintf(out, "/* The loop at %u:%u, many passes at once. */\n", (unsigned)p->ops[at].line, (unsigned)p->ops[at].col);
-    write_function(s, name, &until);
+    /* tests/sweep_fuzz.py sets this, to test the harder kind with all loops. */
+    const char *only = getenv("PPMP_SWEEP");
+    bool together = !(only && !strcmp(only, "in-order")) && examine(out, p, at, held, false, &until);
+    bool overlap = together && may_overlap(&all);
+    /* Passes that need the one before are better done in order. */
+    bool carried = false;
+    for (int i = 0; together && i < all.nstates; i++) carried |= all.states[i].class == CARRIED;
+
+    char other[64] = "";
+    if (!together || overlap || carried) {
+        bool plain = !only && is_plain(p, at);
+        Sweep *s = plain ? NULL : examine(out, p, at, held, true, &until);
+        if (!s && !together) return false;
+        together &= !s || !carried;
+        if (s) {
+            snprintf(other, sizeof other, "%s%s", name, together ? "_in_order" : "");
+            write_ordered(s, other, &until);
+            if (s->failed) ppmp_fatal("a sweep got too large");
+            for (int i = 0; i <= held; i++) changes[i] = s->states[i].class != SAME;
+        }
+    }
+    if (together) {
+        Sweep *s = examine(out, p, at, held, false, &until);
+        if (*other) s->other = other;
+        write_function(s, name, &until);
+        for (int i = 0; i <= held; i++) changes[i] = s->states[i].class != SAME;
+    }
     return true;
 }

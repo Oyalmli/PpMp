@@ -1,0 +1,124 @@
+# Calls of blocks in cells, which compiled programs count on to stay there. If
+# one does not, they start over and must come to the same place.
+### call-names
+{1+}1ts{2*}2ts{1tg@2tg@}3ts 5 3tg@p 10w 0 20[z3tg@z1-:]$p
+--- out
+12
+2097150\c
+### call-cell-changes-later
+{1+}1ts 5 1tg@p 7 0 1+ts 1tgp {2*}0 1+ts 5 1tg@p
+--- out
+6710\c
+### call-cell-changes-after-input
+{1+}1ts n 1tg@p cw 0 1+n z ts 1tgp cw cw
+--- in
+41
+first
+7
+second
+third
+--- out
+42first
+7second
+third
+### call-cell-changes-after-output
+{1+}1ts 0[1tg@:p32w:20<]$ 3 0 1+ts 1tgp
+--- out
+1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 3\c
+### call-cell-changes-after-random --seed 5
+{100u}1ts 1tg@1tg@+1tg@+ 9 0 1+ts 1tg+ 100u+ {1tg@}2ts 0 1+ts 0 0 1+ts 1tgp $
+--- out
+0\c
+--- err
+t.ppmp:1:77: error: too few values on the stack
+--- exit 1
+### call-cell-cleared
+{1+}1ts 5 1tg@p 0t 3x 1tgp 5 1tg@
+--- out
+60\c
+--- err
+t.ppmp:1:33: error: call to 0, which is not a block
+--- exit 1
+### call-before-the-name
+1tgp 5 1tg@ {1+}1ts
+--- out
+0\c
+--- err
+t.ppmp:1:11: error: call to 0, which is not a block
+--- exit 1
+### call-table-with-an-odd-block
+{1+}20ts{2*}21ts{:}22ts 0t1s^0s^1s^2s^1s^0s 5 0[:tgr z20+tg@ z1+:6<]$ppp
+--- out
+223\c
+--- err
+t.ppmp:1:72: error: too few values on the stack
+--- exit 1
+### call-given-block
+{[1-oo100+tgz@o100+ts:]$$}1ts 0[:o100+ts1+:50<]${3*1+}50 1tg@{:*}50 1tg@ 0 0[:100+tgr+z1+:50<]$p
+--- out
+371225\c
+### call-given-block-in-a-cell
+{z7ts0z[1-zo100+tg7tg@z:]$}6ts 0[:o100+ts1+:50<]${+}50 6tg@p 32w{oo>{$}{z$};}50 6tg@p
+--- out
+1225 49\c
+### call-too-deep
+{1+1tg@1+}1ts 0 1tg@
+--- err
+t.ppmp:1:7: error: too many nested calls
+--- exit 1
+### call-ends-in-a-call
+{:{1-2tg@}{$1};}1ts{:{1-1tg@}{$0};}2ts 300001 1tg@p
+--- out
+0\c
+### call-too-few-values
+{+}1ts 5 1tg@
+--- err
+t.ppmp:1:2: error: too few values on the stack
+--- exit 1
+### call-numbers-on-the-stack
+0 1[:7*z1+:200<]$0[+o]z$p 32w 0 1[:3%{:z}?1+:100<]$[+o]p
+--- out
+139300 3267\c
+### call-calculator
+{+}10ts{*}11ts{:*}12ts 100t3s^4s^1000s^5s^1001s^1002s^2s^1001s^2000s 5t0s[5tg:1+5ts100+tg:2000={$0}{:1000<{}{990-tg@};1};]p
+--- out
+2450\c
+### call-numbers-under-a-computed-call
+{:2%{1+}{2+};}10ts{3*}11ts 13 7 0 1[:p32w10+tg4z@p32wp32wp32w13 7 0 0]$pp
+--- out
+1 12 0 7 713\c
+### call-cell-gets-one-of-two --seed 3
+{1+}1ts 0[2u{{7+}1ts}{};1tg@:60<]p
+--- out
+63\c
+### call-in-a-sweep-of-a-cell-that-changed
+{3+}1ts 0[:o100+ts1+:50<]$ {5*}0 1+ts 0[:3%{:100+tg1tg@o200+ts}{};1+:40<]$ 0 0[:200+tgr+z1+:40<]$p
+--- out
+2535\c
+### calls-keep-lines-that-wait
+{c0[1+:3<]$}200ts{cc&0[1+:3<]$}201ts"a"0 60_ts[c60_tg2%200+tg@&60_tg1+:60_ts4<]wwwww
+--- in
+one line
+and two
+number three is longer
+4
+the fifth line of them all
+6
+--- out
+6
+number three is longer
+4
+the fifth line of them all
+one line
+and two
+a\c
+### calls-if-with-a-block-as-its-flag
+{m5 0 {g!_s}z?}@5/
+--- out
+--- err
+t.ppmp:1:14: error: call to 0, which is not a block
+--- exit 1
+### calls-if-with-a-block-below-its-flag
+{3}7ts2 5ts{1}5tg7tg?p@p
+--- out
+31\c

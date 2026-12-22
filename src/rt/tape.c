@@ -59,6 +59,14 @@ static bool window_grow(Tape *t, uint32_t n) {
     return true;
 }
 
+PPMP_FN bool tape_open(Tape *t, uint32_t cells) {
+    if (!t->cell0 && !window_open(t)) return false;
+    uint32_t n = window_size((uint64_t)PPMP_BELOW + cells);
+    if (n > t->nmax || !window_grow(t, n)) return false;
+    t->nleast = n;
+    return true;
+}
+
 /* Looks at a few places in the upper half of the window. Are many in use? */
 static bool window_is_dense(const Tape *t) {
     uint64_t half = (t->nnear - PPMP_BELOW) / 2, part = half / SAMPLES;
@@ -135,6 +143,7 @@ static void window_clear(Tape *t, int64_t first, int64_t last) {
     for (int64_t i = last + 1; i < end; i++)
         if (!val_is_zero(t->cell0[i])) return;
     t->nnear = window_size((uint64_t)first + PPMP_BELOW);
+    if (t->nnear < t->nleast) t->nnear = t->nleast;
     uint32_t keep = t->nnear > PPMP_BELOW + WINDOW_FREE ? t->nnear : PPMP_BELOW + WINDOW_FREE;
     if (t->nheld > keep) {
         size_t size = (size_t)(t->nheld - keep) * sizeof(Val);

@@ -43,3 +43,63 @@
 60[0[:t99999999999999999999999999999999 1+s1+:20000<]$ 0[:t7s1+:20000<]$1-:]$ 5tgp
 --- out
 7\c
+### sweep-in-order-prefix
+0[:7919*1009%ots1+:3000<]$ 1[:1-tgotg+ots1+:3000<]$ 2999tgp
+--- out
+1512170\c
+### sweep-in-order-counts-by-value
+0[:7919*1009%ots1+:3000<]$ 0[:tg100%5000+tg1+s1+:3000<]$ 5007tgp 5099tgp
+--- out
+3330\c
+### sweep-in-order-ends-at-a-value
+0[:7919*1009%ots1+:3000<]$ 0 0[:tgr+z1+:tg1008=!]p32wp
+--- out
+765 385056\c
+### sweep-in-order-large-number-before-the-end
+0[:7919*1009%ots1+:3000<]$ 99999999999999999999 300ts 0 0[:tgr+z1+:tg1008=!]p32wp
+--- out
+765 100000000000000384541\c
+### sweep-in-order-hits-its-own-cell
+0[1ots1+:3000<]$ 0[:97%5000+tg1+s 5050tg3+5050ts1+:3000<]$ 5050tgp32w5049tgp
+--- out
+9031 31\c
+### sweep-in-order-chosen-swaps
+0[:7919*1009%ots1+:1000<]$ 999[0[:t g^g oo> {v s ^ s}{$$};1+oo>]$1-:]$ 0tgp32w1tgp32w999tgp 0 0[:tgo*r+z1+:1000<]$32wp
+--- out
+0 1 1008 336194592\c
+### sweep-in-order-list
+0[:2*1000+o1229*1+4096%2*1000+zts:2*1001+o7%zts1+:4096<]$ 0 1000[zo1+tg+ztg:1000=!]$p
+--- out
+12285\c
+### sweep-in-order-frees-large-numbers --max-memory 8M
+60[0[:t99999999999999999999999999999999 1+s1+:20000<]$ 0[:7919*20000%t7s1+:20000<]$1-:]$ 5tgp
+--- out
+7\c
+### sweep-loop-with-short-loops-inside
+0[:7919*1009%ots1+:300<]$ 0[:0 0[oo$$ 1+:3<]$ $ 1+:200<]$ 0[0 60000ts0[oo+tg60000tg+60000ts1+:5<]$60000tgo1000+ts1+:200<]$ 0 0[:1000+tgr+z1+:200<]$p
+--- out
+507546\c
+### sweep-with-many-doublings
+0[1ots1+:100<]$0[:tg:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+:+o1000+ts1+:100<]$1005tgp
+--- out
+1125899906842624\c
+### sweep-in-order-stores-what-the-next-load-needs
+0[:10%{4000}{:1-};o5000+ts1+:1000<]$ 1[:5000+tgt7s:1-tg1+ots1+:1000<]$ 0 1[:tgr+z1+:1000<]$p
+--- out
+11438\c
+### sweep-in-order-divisors-below-0
+0[:7919*1009%ots:7919*7%3-:!+o5000+ts1+:1000<]$ 0 1[:tgo5000+tg/r+z:tgo5000+tg%r+z1+:1000<]$p
+--- out
+71281\c
+### sweep-in-order-same-flag-twice
+0[:7919*1009%ots1+:1000<]$ 1[:3%{:5000ts}?:3%{5000tg}{1};o1-tg+1009%ots1+:1000<]$ 999tgp
+--- out
+30\c
+### sweep-in-order-counts-what-goes-on
+0[:7919*1009%ots1+:3000<]$ 0 0[:tg1008=!ro+rr$:3000<{:tg1008=!}{0};z1+z]p32wp
+--- out
+766 765\c
+### sweep-products-at-the-edge-of-32-bits
+0[:104729*200000001+268435456%o2%{_}?ots1+:2000<]$ 0[:tg8*o_1999+tg*o5000+ts1+:2000<]$ 0[:tgo_1999+tg8**o7000+ts1+:2000<]$ 0[:tg2147483649*o9000+ts1+:2000<]$ 0 5000[:tg1009%r+z1+:11000<]$p32w6999tgp32w8999tgp
+--- out
+3024912 -225468506727342528 -225468506727342528\c

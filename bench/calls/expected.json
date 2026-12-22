@@ -1,0 +1,15 @@
+{
+ "collatzfn": "def320d779b5e2a5",
+ "evenodd": "f5aee7df0c39c948",
+ "fibpair": "0a839325f9358357",
+ "hanoi": "9f8867e5061b7806",
+ "higher": "cc1cd67951001054",
+ "mandel": "0ea7e800fc6d9546",
+ "matfn": "170c4441b4605a74",
+ "rpn": "02aa5a03f7229f18",
+ "sortfn": "e24b9a18a0e4b0eb",
+ "stackvm": "eafef6425180d001",
+ "states": "3c5589b6e664c99f",
+ "filter": "8e80b87d9c24ed16",
+ "vector": "b4f903162dabdd6e"
+}

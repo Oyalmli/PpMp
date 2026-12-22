@@ -1,0 +1,4 @@
+# A postfix calculator that keeps its numbers on the stack. Codes from 1000 on are operators.
+{+}10ts{*1000003%}11ts{-}12ts{:*1000003%}13ts
+100t3s^4s^1000s^5s^1001s^2s^7s^9s^1001s^1000s^1002s^1003s^6s^1000s^8s^2s^1s^1000s^1001s^1001s^2000s
+0 1000000[5t0s[5tg:1+5ts100+tg:2000={$0}{:1000<{}{990-tg@};1};]r+1000003%z1-:]$p10w

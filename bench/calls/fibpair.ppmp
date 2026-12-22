@@ -1,0 +1,4 @@
+# Fibonacci numbers by doubling: a recursive function with two results.
+{:{:2/1tg@11ts10ts
+  10tg11tg2*10tg-*1000003%10tg:*11tg:*+1000003%r2%{:r+1000003%}{};}{1};}1ts
+0 200000[:1tg@$r+1000003%z1-:]$p10w

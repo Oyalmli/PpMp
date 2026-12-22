@@ -250,6 +250,7 @@ typedef struct Tape {
     uint32_t nnear;
     uint32_t nmax;  /* what nnear may become; 0 for a tape without a window */
     uint32_t nheld; /* the cells that memory is counted for, at least nnear */
+    uint32_t nleast; /* nnear does not get below this again */
     uint32_t tries, wait; /* see tape_reach */
     bool big;       /* some cell of the window may hold a large value */
 
@@ -260,6 +261,9 @@ typedef struct Tape {
 PPMP_FN void tape_init(Tape *t);
 PPMP_FN void tape_free(Tape *t);
 PPMP_FN void tape_use_window(Tape *t); /* right after tape_init */
+/* Makes the window long enough for this many cells from cell 0 up, for good.
+ * Returns false if that takes too much of the memory limit. */
+PPMP_FN bool tape_open(Tape *t, uint32_t cells);
 __attribute__((noinline)) PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v);
 
 PPMP_HOT bool tape_in_window(const Tape *t, int64_t pos) {
