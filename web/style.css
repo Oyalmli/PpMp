@@ -172,15 +172,21 @@
     --th-comment: oklch(0.6 0 0); --th-string: oklch(0.45 0.1 240); --th-number: var(--foreground);
     --th-operator: oklch(0.55 0.13 75); --th-variable: oklch(0.53 0.15 130); --th-property: oklch(0.52 0.1 182); --th-type: oklch(0.56 0.15 45);
     --th-keyword: oklch(0.52 0.24 293); --th-function: oklch(0.55 0.21 354);
+    /* Between the numbers and the operations, so these still look like numbers. */
+    --th-hex: oklch(0.36 0.15 290); --th-octal: oklch(0.4 0.13 22); --th-binary: oklch(0.38 0.09 145);
   }
   .dark .code {
     --th-comment: oklch(0.6 0 0); --th-string: #b8e6fe; --th-number: var(--foreground);
     --th-operator: #ffd230; --th-variable: #bbf451; --th-property: #5eead4; --th-type: #ffa36b;
     --th-keyword: #c4b4ff; --th-function: #fda5d5;
+    --th-hex: oklch(0.88 0.07 308); --th-octal: oklch(0.88 0.065 38); --th-binary: oklch(0.85 0.1 142);
   }
   .th-comment { color: var(--th-comment); }
   .th-string { color: var(--th-string); }
   .th-number { color: var(--th-number); }
+  .th-hex { color: var(--th-hex); }
+  .th-octal { color: var(--th-octal); }
+  .th-binary { color: var(--th-binary); }
   .th-operator { color: var(--th-operator); }
   .th-variable { color: var(--th-variable); }
   .th-property { color: var(--th-property); }

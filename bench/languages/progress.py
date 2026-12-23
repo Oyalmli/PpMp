@@ -154,7 +154,7 @@ def fill(text, **values):
 
 def tokens(text):
     """What a program is made of. Two that only differ in how they are laid out have the same."""
-    return [t for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|[0-9]+|\S', text) if t[0] != "#"]
+    return [t for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|0x[0-9a-fA-F]+|0[ob][0-9]+|[0-9]+|\S', text) if t[0] != "#"]
 
 
 def highlight(text):
@@ -162,8 +162,10 @@ def highlight(text):
     table = re.search(r"GROUP_OF = \{(.*?)\};", read(ROOT, "web/groups.js"))[1]
     group = {c: name for name, chars in re.findall(r'(\w+): "(.*?)"', table) for c in chars}
     parts = []  # neighbours in the same colour are one part
-    for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|[0-9]+|\s+|\S', text):
+    for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|0x[0-9a-fA-F]+|0[ob][0-9]+|[0-9]+|\s+|\S', text):
         kind = "note" if t[0] == "#" else "string" if t[0] == '"' else group.get(t, "")
+        if len(t) > 2 and t[0] == "0":
+            kind = {"x": "hex", "o": "octal", "b": "binary"}.get(t[1], kind)
         if parts and parts[-1][0] == kind:
             parts[-1][1] += t
         else:

@@ -384,7 +384,7 @@ def test_editing_a_cell():
     t.enter("5s")
     t.send("\t\x1b[C\r")
     t.settle()
-    for text, shown in [("-12", "-12"), ("\"A\"", "65"), ("0xff", "255"), ("0", "0")]:
+    for text, shown in [("-12", "-12"), ("\"A\"", "65"), ("0xff", "255"), ("-0b101", "-5"), ("0o17", "15"), ("0", "0")]:
         t.send("\x15" + text)
         t.settle()
         t.enter("")
@@ -397,8 +397,8 @@ def test_editing_a_cell():
     t.settle()
     t.send("\t")
     t.enter(".undo")
-    eq(t.cells()["1"], "255")
-    t.enter(".undo", ".undo")
+    eq(t.cells()["1"], "15")
+    t.enter(".undo", ".undo", ".undo", ".undo")
     eq(t.cells()["1"], "-12")
     t.enter("^gp")
     eq(t.output(), "-12")

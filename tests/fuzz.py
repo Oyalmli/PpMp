@@ -46,8 +46,11 @@ def number(rng):
 
 
 def lit(n):
-    """n as PPMP source. There are no negative literals."""
-    return f"{-n}_" if n < 0 else str(n)
+    """n as PPMP source, now and then in hexadecimal, octal or binary. There are no
+    negative literals. The space keeps an operation such as `a` from being a digit."""
+    m = abs(n)
+    form = ["{}", "{}", "{}", "{}", "0x{:x} ", "0x{:X} ", "0o{:o}", "0b{:b}"][(m * 2654435761 >> 7) % 8]
+    return form.format(m) + ("_" if n < 0 else "")
 
 
 def text_len(t):

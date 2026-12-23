@@ -656,10 +656,10 @@ const tests = {
 
   async the_source_has_colours(p) {
     await p.open("code");
-    const source = '# \u00e9 comment "x"\n"a#\\"<b>" 12+:s{w}$';
+    const source = '# \u00e9 comment "x"\n"a#\\"<b>" 12+0xfF 0b10 0o17:s{w}$';
     await p.load(source);
     const parts = () => p.run("return [...$('colours').querySelectorAll('.th-token')].map((e) => [e.textContent, e.className.replace('th-token th-', '')])");
-    eq(await parts(), [['# \u00e9 comment "x"', "comment"], ['"a#\\"<b>"', "string"], ["12", "number"], ["+", "operator"], [":", "variable"], ["s", "property"], ["{", "keyword"], ["w", "function"], ["}", "keyword"], ["$", "variable"]]);
+    eq(await parts(), [['# \u00e9 comment "x"', "comment"], ['"a#\\"<b>"', "string"], ["12", "number"], ["+", "operator"], ["0xfF", "hex"], ["0b10", "binary"], ["0o17", "octal"], [":", "variable"], ["s", "property"], ["{", "keyword"], ["w", "function"], ["}", "keyword"], ["$", "variable"]]);
     eq(await p.run("return $('colours').textContent"), source + "\n", "the same text as in the field");
     // The next operation is marked, also after a letter of two bytes.
     const here = () => p.run("return [...$('colours').querySelectorAll('.here')].map((e) => e.textContent).join()");

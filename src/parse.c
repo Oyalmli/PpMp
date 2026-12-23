@@ -153,6 +153,52 @@ static int hex_value(char c) {
     return -1;
 }
 
+static int digit_at(const Parser *ps, size_t i) { return i < ps->len ? hex_value(ps->src[i]) : -1; }
+
+/* How many bits each digit has in the number at ps->i: 4 after 0x, 3 after 0o and
+ * 1 after 0b. 0 if it is a decimal one. 0x, 0o and 0b without a digit after them are
+ * a 0 and an operation, as in `0o+`. */
+static int digit_bits(const Parser *ps) {
+    if (ps->src[ps->i] != '0' || ps->i + 2 >= ps->len) return 0;
+    int d = digit_at(ps, ps->i + 2);
+    switch (ps->src[ps->i + 1]) {
+    case 'x': return d >= 0 ? 4 : 0;
+    case 'o': return d >= 0 && d <= 9 ? 3 : 0;
+    case 'b': return d >= 0 && d <= 9 ? 1 : 0;
+    default: return 0;
+    }
+}
+
+/* Reads a number in hexadecimal, octal or binary, where each digit has so many bits. */
+static bool parse_bits(Parser *ps, int bits) {
+    uint32_t line = ps->line, col = ps->col;
+    size_t start = ps->i;
+    advance(ps);
+    advance(ps);
+    size_t first = ps->i;
+    while (digit_at(ps, ps->i) >= 0 && digit_at(ps, ps->i) < 1 << bits) advance(ps);
+    /* `0b12` is a mistake, and not the numbers 1 and 2. */
+    if (bits < 4 && digit_at(ps, ps->i) >= 0 && digit_at(ps, ps->i) <= 9) {
+        char shown[4] = {'\'', ps->src[ps->i], '\'', 0};
+        msg_str(ps->err, shown);
+        msg_str(ps->err, bits == 3 ? " is not an octal digit" : " is not a binary digit");
+        return fail(ps, ps->line, ps->col);
+    }
+    /* Its bytes from the lowest up are what a text with this number has. */
+    size_t size = (ps->i - first) * (size_t)bits / 8 + 2;
+    uint8_t *bytes = ppmp_alloc(size);
+    memset(bytes, 0, size);
+    size_t at = 0;
+    for (size_t i = ps->i; i-- > first; at += (size_t)bits) {
+        unsigned d = (unsigned)hex_value(ps->src[i]) << at % 8;
+        bytes[at / 8] |= (uint8_t)d;
+        bytes[at / 8 + 1] |= (uint8_t)(d >> 8);
+    }
+    add_literal(ps, val_from_bytes(bytes, size), line, col, start);
+    ppmp_free(bytes, size);
+    return true;
+}
+
 /* Reads a text. ps->i is at the opening quote. */
 static bool parse_text(Parser *ps) {
     uint32_t line = ps->line, col = ps->col;
@@ -307,6 +353,8 @@ static bool parse_all(Parser *ps) {
             advance(ps);
         } else if (c == '#') {
             while (ps->i < ps->len && ps->src[ps->i] != '\n') advance(ps);
+        } else if (digit_bits(ps)) {
+            if (!parse_bits(ps, digit_bits(ps))) return false;
         } else if (c >= '0' && c <= '9') {
             while (ps->i < ps->len && ps->src[ps->i] >= '0' && ps->src[ps->i] <= '9')
                 advance(ps);

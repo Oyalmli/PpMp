@@ -14,3 +14,4 @@ b28cf93,A better hash table for far cells
 f9eb719,Builds in half the time
 d858237,"Compiled code takes over during ppmp run, and quicker products of very long numbers"
 fd91f3c,Collatz and tuned sort written anew
+31b52fc,"One look at the cells around MP for each call, and constants from cells"

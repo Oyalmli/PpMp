@@ -69,7 +69,7 @@ def make(rng):
             show(have[k])
         elif kind < 0.9:  # a row of keys: k+n .. k+1, each with its number or 0
             n, zero = rng.choice([3, 40, 700]), rng.random() < 0.4
-            code.append(f"{n}[{'0' if zero else ':'}o{lit(k)}+S1-:]$")
+            code.append(f"{n}[{'0 ' if zero else ':'}o{lit(k)}+S1-:]$")
             for i in range(1, n + 1):
                 have[k + i] = 0 if zero else i
         elif kind < 0.94:  # the same with adding, and the sum of what there was

@@ -1732,25 +1732,11 @@ static void prompt_key(int key) {
     }
 }
 
-/* A number, 0x and hexadecimal digits, or a text in quotes. */
+/* A number as in a program, but with a - in front if it is below 0, or a text in quotes. */
 static bool parse_value(const Str *text, Val *out) {
     const char *p = skip_space(str_c(text));
     bool neg = *p == '-';
     if (neg) p = skip_space(p + 1);
-    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
-        Val v = VAL_ZERO;
-        const char *q = p += 2;
-        for (; *q && strchr("0123456789abcdefABCDEF", *q); q++) {
-            int d = *q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10;
-            v = val_add(val_mul(v, val_of_small(16)), val_of_small(d));
-        }
-        if (q == p || *skip_space(q)) {
-            val_drop(v);
-            return false;
-        }
-        *out = neg ? val_neg(v) : v;
-        return true;
-    }
     Program prog;
     Diag err;
     if (!program_parse(&prog, "", p, strlen(p), &err)) return false;
@@ -1770,7 +1756,7 @@ static void edit_key(int key) {
         break;
     case '\r': case '\n':
         if (!parse_value(&edit, &v)) {
-            complain("a cell takes a number, a \"text\", or 0x and hexadecimal digits");
+            complain("a cell takes a number, such as 12, -12 or 0xff, or a \"text\"");
             break;
         }
         editing = false;
