@@ -1,2 +1,2 @@
-# Counts words, each in the cell it names. Cell 0: different words, cell 1: the highest count.
-[c10kz$:{[32ktg1+:s:1={0tg1+s}?1t:g>{s}{$};:]$1}{$0};]0tgp10w1tgp10w
+# Counts words in the map. Cell 0: different words, cell 1: the highest count.
+[c10kz$:{[32k1zA:1={0tg1+s}?1t:g>{s}{$};:]$1}{$0};]0tgp10w1tgp10w
