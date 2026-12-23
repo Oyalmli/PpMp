@@ -3,24 +3,25 @@
 # neighbours are in nearby tape cells. The last bit has only 1161 cells of its own; the 10
 # after them are the first ones of the board again. Each round copies the edges, adds up three
 # in a row to two bits, at 4000 and at 8000, and then adds up three of these sums to
-# o + 2 t + 4 f. The next cell lives if that is 3, or 4 with the cell itself.
+# o + 2 t + 4 f. The next cell lives if that is 3, or 4 with the cell itself. The masks in
+# binary have a digit for each of the 14 cells.
 
 42 0[                           # a third of the cells live, at random
   z 1103515245*12345+2147483648% z
   o1000/3%!
-  o1171%129+t g2*+ 16383& s
+  o1171%129+t g2*+ 0b11111111111111& s
   1+ :16384<
 ]$$
-1290[ :tg 2* 16383& s 1+ :1300< ]$
+1290[ :tg 2* 0b11111111111111& s 1+ :1300< ]$
 
 400[
   0[                            # the first 10 again after the last ones
-    :129+tg 8192/ o1290+tg 16382& | o1290+ts
+    :129+tg 8192/ o1290+tg 0b11111111111110& | o1290+ts
     1+ :10<
   ]$
   0[                            # what is before the start and after the end
     :1171+tg 2/ o1161+tg 1& 8192* | ots
-    :129+tg 8191& 2* o139+tg 8192/ | o1300+ts
+    :129+tg 0b01111111111111& 2* o139+tg 8192/ | o1300+ts
     1+ :129<
   ]$
 
@@ -44,12 +45,12 @@
   1-:
 ]$
 
-1290[ :tg 16382& s 1+ :1300< ]$ # without the 10 that are there twice
+1290[ :tg 0b11111111111110& s 1+ :1300< ]$ # without the 10 that are there twice
 0 129[                          # count the ones
   :tg
-  :2/ 5461& -
-  :13107& z4/ 13107& +
-  :16/ + 3855&
+  :2/ 0x1555& -
+  :0x3333& z4/ 0x3333& +
+  :16/ + 0x0F0F&
   255%
   r+z
   1+ :1300<

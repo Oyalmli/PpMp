@@ -18,9 +18,9 @@
 ]$$
 
 6tg[                            # count the ones in cell 7, 60 bits at a time
-  :1152921504606846976%
+  :0x1000000000000000%
   [ :2% 7tg+s 2/: ]$
-  1152921504606846976/ :
+  0x1000000000000000/ :
 ]$
 3000 7tg-                       # the length is the number of zeros
 p 10w

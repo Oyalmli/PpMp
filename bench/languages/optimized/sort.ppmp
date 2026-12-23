@@ -1,6 +1,6 @@
 # Counting sort: cells 0 up count each value, cells 3000000 up get the sorted numbers.
 # Each value is stored 4 times whatever its count is, since a loop for each would be hard to
-# foresee. Few need more. No position is near 8388607.
+# foresee. Few need more. No position is near 0x7FFFFF.
 
 42 3000000[                     # count random numbers
   z 1103515245*12345+2147483648%
@@ -10,7 +10,7 @@
 
 3000000 0[                      # where to store, and the value
   :tg                           # its count
-  r :8388607&t o+ rr            # go there, and move on by the count
+  r :0x7FFFFF&t o+ rr           # go there, and move on by the count
   os ^os ^os ^os                # store it 4 times
   :4> {4-[ o^s 1-: ]}? $        # and the rest, if there are more
   1+ :2147484<

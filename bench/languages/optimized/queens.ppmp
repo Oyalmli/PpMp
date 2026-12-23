@@ -2,8 +2,9 @@
 # the columns, the diagonals to either side, and the places that are still to try.
 
 {                               # block 1: adds the solutions from this row on to the count
-  g4095= {1+} {                 # all 12 columns are in use
-    g ^g| ^g| 4095& 4095~       # the free places in this row
+  g0b111111111111= {1+} {       # all 12 columns are in use
+    g ^g| ^g| 0b111111111111&   # the places in this row that are taken
+    0b111111111111~             # and those that are free
     ^ : {
       [
         ::_&                    # the lowest of them

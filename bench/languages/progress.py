@@ -153,8 +153,10 @@ def fill(text, **values):
 
 
 def tokens(text):
-    """What a program is made of. Two that only differ in how they are laid out have the same."""
-    return [t for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|0x[0-9a-fA-F]+|0[ob][0-9]+|[0-9]+|\S', text) if t[0] != "#"]
+    """What a program is made of. Two that only differ in how they are laid out, or in the base
+    of a number, have the same."""
+    found = [t for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|0x[0-9a-fA-F]+|0[ob][0-9]+|[0-9]+|\S', text) if t[0] != "#"]
+    return [int(t, 0) if re.match("0[xob].", t) else int(t) if t.isdecimal() else t for t in found]
 
 
 def highlight(text):

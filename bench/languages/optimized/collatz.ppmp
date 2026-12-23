@@ -1,11 +1,11 @@
 # Cell n keeps the length from n. Each pass does two numbers: 2j is one step from j, and
 # 2j+1 is followed until it falls below its start. An odd n and the halving after it are one
-# step, n/2 + n+1, so -(n%2) & n+1 is what to add to n/2 for any n. No length is near 1023.
+# step, n/2 + n+1, so -(n%2) & n+1 is what to add to n/2 for any n. No length is near 0x3FF.
 
 1t 1s                           # the length from 1 is 1
 
 1 1[                            # the longest so far, and j
-  :tg 1+ 1023&                  # one more than the length from j
+  :tg 1+ 0x3FF&                 # one more than the length from j
   o2*t :s                       # is the one from 2j
   ^                             # MP is 2j+1 from here on
   roo< {z}? $ z                 # the longer of the two
@@ -17,7 +17,7 @@
     rr _o1+& z2/+               # the next n
     :m<!                        # go on until it is below 2j+1
   ]
-  tg+ 1023&                     # the length from there is known
+  tg+ 0x3FF&                    # the length from there is known
   o2*1+t :s
   roo< {z}? $ z
 
