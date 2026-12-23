@@ -1,0 +1,17 @@
+# A binary heap in cells 1 up: 100000 random numbers in, and out again in order.
+# Cell -1 has how many there are, and cell -2 the number that is to be placed.
+1_ 0ts
+{ 2_ts 1_tg1+ :1_ts                            # x: puts it in
+  [ :2/ :tg 2_tgo< {rts 1}{$$0}; ]
+  2_tgzts
+}10_ts
+{ 1tg 1_tg :tg2_ts 1-1_ts 1                    # takes the smallest one out
+  [ :2*
+    :1_tg< { :1+tg otg< + }?
+    :1_tg> {0}{ :tg2_tg< };
+    { :tg rts 1 }{$0};
+  ]
+  2_tgzts
+}11_ts
+42 100000[ z 1103515245*12345+2147483648% :256/ 10_tg@ z1-: ]$$
+0 100000[ z 31* 11_tg@ + 1000000007% z1-: ]$ p10w

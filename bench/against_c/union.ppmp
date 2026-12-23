@@ -1,0 +1,9 @@
+# Joins groups of 500000 numbers at random, and counts the groups that are left.
+{ [ :tg oo~ { tg :rts 1 }{$0}; ] }1_ts          # x -> the number that stands for its group
+0[ :ots 1+ :500000< ]$
+42 400000[ z
+  1103515245*12345+2147483648% :1000/500000% 1_tg@ z
+  1103515245*12345+2147483648% :1000/500000% 1_tg@ r z ts
+  z1-:
+]$$
+0 0[ :tg o= r+z 1+ :500000< ]$ p10w

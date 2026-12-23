@@ -128,3 +128,23 @@
 4611686018427387904 50ts0[50tg1-o100+ts1+:40<]$139tgp32w50tgp
 --- out
 4611686018427387903 4611686018427387904\c
+### division-in-order-with-any-sign
+5 1000ts
+0[ :7*280- o2000+ts 1+ :81< ]$
+0[ :2000+tg 1000tg/ o3000+ts  :2000+tg 1000tg% o4000+ts 1+ :81< ]$
+0[ :2000+tg o1+/ o5000+ts  :2000+tg o1+% o6000+ts 1+ :81< ]$
+0 0[ z31*o3000+tg+ 31*o4000+tg+ 31*o5000+tg+ 31*o6000+tg+ 1000003% z 1+ :81< ]$ p10w
+--- out
+162451
+### a-short-loop-in-a-block-that-is-called-often
+# Each call goes on with what the ones before it found out about sweeps.
+{ :1ts 2/1+ [ 1tgo/ o+2/ oo> {z$1}{$0}; ] }10ts
+0 2[ :1234567* 10tg@ r+z 1+ :400< ]$ p10w
+--- out
+5913272
+### a-block-with-short-loops-and-then-a-long-one
+{ 0z[ 1- :100000+tg r+z : ]$ }10ts
+0[ :o100000+ts 1+ :5000< ]$
+0 50[ 3 10tg@ r+z 1-: ]$  5000 10tg@+  50[ 2 10tg@ r+z 1-: ]$  5000 10tg@+ p10w
+--- out
+24995200

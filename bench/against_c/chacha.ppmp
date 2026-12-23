@@ -1,0 +1,21 @@
+# The rounds of the ChaCha20 cipher on 16 numbers of 32 bits, 20000 blocks.
+{ 4ts 3ts 2ts 1ts                              # x y z m: x += y, z ^= x, z is rotated by the bits of m
+  1tgtg 2tgtg+ 0xFFFFFFFF& :1tgts
+  3tgtg ~ 4tg* :0x100000000/ + 0xFFFFFFFF& 3tgts
+}5ts
+{ 9ts 8ts 7ts 6ts                              # a b c d: a quarter round
+  6tg 7tg 9tg 0x10000 5tg@
+  8tg 9tg 7tg 0x1000 5tg@
+  6tg 7tg 9tg 0x100 5tg@
+  8tg 9tg 7tg 0x80 5tg@
+}10ts
+0[ :2654435761* 0xFFFFFFFF& o100+ts 1+ :16< ]$
+20000[
+  10[
+    100 104 108 112 10tg@  101 105 109 113 10tg@  102 106 110 114 10tg@  103 107 111 115 10tg@
+    100 105 110 115 10tg@  101 106 111 112 10tg@  102 107 108 113 10tg@  103 104 109 114 10tg@
+    1-:
+  ]$
+  1-:
+]$
+0 100[ :tg r~ z1+ :116< ]$ p10w

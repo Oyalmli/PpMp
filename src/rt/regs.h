@@ -183,6 +183,12 @@ typedef struct { Val v[6]; } Val6;
  * operations here take that for granted, and where one returns false because
  * its result is not small either, the program goes on in the slow version. */
 #define RARELY(x) __builtin_expect(x, 0)
+/* What is known to be true. Compiled with -DPPMP_CHECK, a program stops if it is not. */
+#ifdef PPMP_CHECK
+#define SURE(x) do { if (!(x)) fprintf(stderr, "a proof of ppmp build is wrong: %s\n", #x), abort(); } while (0)
+#else
+#define SURE(x) ((void)0)
+#endif
 #define FAST(var, call, slow)            \
     do {                                 \
         Val x_;                          \
@@ -293,8 +299,45 @@ PPMP_HOT bool f_not(Val a, Val *out) {
     *out = val_is_zero(a) ? VAL_ONE : VAL_ZERO;
     return true;
 }
-PPMP_HOT bool f_div(Val va, Val vb, Val *out) { return val_small_div(va, vb, out); }
-PPMP_HOT bool f_mod(Val va, Val vb, Val *out) { return val_small_mod(va, vb, out); }
+/* Mostly both numbers are above 0. Rounding down is then what the processor does,
+ * and what comes next does not have to wait for a test of the rest. Where numbers
+ * below 0 are known to come, u_div takes the same time for all, since a wrong
+ * guess of the processor costs more than that test. */
+PPMP_HOT bool f_div(Val va, Val vb, Val *out) {
+    SURE(val_is_small(va | vb));
+    if (PPMP_USUAL((int64_t)va >= 0 && (int64_t)vb > 0)) {
+        *out = va / vb << 1;
+        return true;
+    }
+    __asm__ volatile(""); /* keeps the C compiler from joining the two */
+    return val_small_div(va, vb, out);
+}
+PPMP_HOT bool f_mod(Val va, Val vb, Val *out) {
+    SURE(val_is_small(va | vb));
+    if (PPMP_USUAL((int64_t)va >= 0 && (int64_t)vb > 0)) {
+        *out = va % vb;
+        return true;
+    }
+    __asm__ volatile("");
+    return val_small_mod(va, vb, out);
+}
+
+/* a / b for an a below 2^63. The C compiler multiplies instead, by 2^k / b. But it
+ * takes care of all numbers of 64 bits, and for many b that takes a few steps more.
+ * Where it knows that a is below 2^40, it does better on its own. */
+__extension__ typedef unsigned __int128 FTwice;
+PPMP_HOT uint64_t f_quotient(uint64_t a, uint64_t b) {
+    if (__builtin_constant_p(b) && !__builtin_constant_p(a >> 40) && b > 2 && (b & (b - 1))) {
+        const int shift = 63 - __builtin_clzll(b);
+        const uint64_t by = (uint64_t)(((FTwice)1 << (64 + shift)) / b) + 1;
+        if (by * b > (uint64_t)1 << shift) return (uint64_t)((FTwice)a * by >> 64) >> shift;
+    }
+    return a / b;
+}
+
+PPMP_HOT uint64_t f_rest(uint64_t a, uint64_t b) {
+    return __builtin_constant_p(a >> 40) ? a % b : a - f_quotient(a, b) * b;
+}
 
 /* The same by a number above 0 that the C compiler can see, so that it has no
  * need to divide. Rounding down is shifting for a power of two. For others it
@@ -302,7 +345,7 @@ PPMP_HOT bool f_mod(Val va, Val vb, Val *out) { return val_small_mod(va, vb, out
 PPMP_HOT Val f_div_by(Val a, int64_t n) {
     if ((n & (n - 1)) == 0) return (Val)((int64_t)a >> __builtin_ctzll((uint64_t)n)) & ~(Val)1;
     int64_t x = val_small(a), turn = x >> 63;
-    return val_of_small((int64_t)((uint64_t)(x ^ turn) / (uint64_t)n) ^ turn);
+    return val_of_small((int64_t)f_quotient((uint64_t)(x ^ turn), (uint64_t)n) ^ turn);
 }
 PPMP_HOT Val f_mod_by(Val a, int64_t n) {
     if ((n & (n - 1)) == 0) return a & (Val)(2 * n - 1);
@@ -380,12 +423,7 @@ PPMP_HOT Val l_mul(Val a, Val b) { return a * (Val)val_small(b); }
 PPMP_HOT Val l_negate(Val a) { return VAL_ZERO - a; }
 
 /* The same without a test, for where src/ranges.c has shown that there is no
- * need for it. Compiled with -DPPMP_CHECK, a program stops if that is wrong. */
-#ifdef PPMP_CHECK
-#define SURE(x) do { if (!(x)) fprintf(stderr, "a proof of ppmp build is wrong: %s\n", #x), abort(); } while (0)
-#else
-#define SURE(x) ((void)0)
-#endif
+ * need for it. */
 /* For a cell that is a C variable. */
 #define OWNED(name, mp) SURE((mp) == at_##name)
 PPMP_HOT Val u_add(Val a, Val b) {
@@ -414,14 +452,106 @@ PPMP_HOT Val u_mod(Val a, Val b) {
 }
 PPMP_HOT Val u_div_natural(Val a, Val b) {
     SURE((int64_t)a >= 0 && (int64_t)b > 0);
-    return a / b << 1;
+    return f_quotient(a, b) << 1;
 }
 PPMP_HOT Val u_mod_natural(Val a, Val b) {
     SURE((int64_t)a >= 0 && (int64_t)b > 0);
-    return a % b;
+    return f_rest(a, b);
 }
 PPMP_HOT Val u_mul_mod(Val a, Val b, int64_t n) { return f_mod_by(u_mul(a, b), n); }
 PPMP_HOT Val u_mul_mod_natural(Val a, Val b, int64_t n) { return u_mod_natural(u_mul(a, b), val_of_small(n)); }
+/* Numbers as they are, not doubled, see src/emit_bare.h. In the word of a number a
+ * bit is lost at the top, which does not matter with _low. */
+PPMP_HOT bool b_fits(int64_t n) { return val_small(val_of_small(n)) == n; }
+PPMP_HOT Val b_val(int64_t n) {
+    SURE(b_fits(n));
+    return (Val)(n * 2);
+}
+PPMP_HOT Val b_val_low(int64_t n) { return (Val)n << 1; }
+PPMP_HOT int64_t bl_add(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+PPMP_HOT int64_t bl_sub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+PPMP_HOT int64_t bl_mul(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
+PPMP_HOT int64_t bl_negate(int64_t a) { return bl_sub(0, a); }
+PPMP_HOT int64_t b_add(int64_t a, int64_t b) {
+    SURE(b_fits(a + b));
+    return a + b;
+}
+PPMP_HOT int64_t b_sub(int64_t a, int64_t b) {
+    SURE(b_fits(a - b));
+    return a - b;
+}
+PPMP_HOT int64_t b_mul(int64_t a, int64_t b) {
+    SURE(!__builtin_mul_overflow(a, b, &(int64_t){0}) && b_fits(a * b));
+    return a * b;
+}
+PPMP_HOT int64_t b_negate(int64_t a) { return b_sub(0, a); }
+/* These find out if the result is small, by doubling it. */
+PPMP_HOT bool b_try_add(int64_t a, int64_t b, Val *out) {
+    *out = (Val)(a + b);
+    return !__builtin_add_overflow(a + b, a + b, &(int64_t){0});
+}
+PPMP_HOT bool b_try_sub(int64_t a, int64_t b, Val *out) {
+    *out = (Val)(a - b);
+    return !__builtin_add_overflow(a - b, a - b, &(int64_t){0});
+}
+PPMP_HOT bool b_try_mul(int64_t a, int64_t b, Val *out) {
+    int64_t r;
+    if (__builtin_constant_p(b) ? __builtin_mul_overflow(a, b * 2, &r) : __builtin_mul_overflow(a * 2, b, &r)) return false;
+    *out = (Val)(r >> 1);
+    return true;
+}
+/* Division as with f_, u_ and u_ with _natural above. */
+PPMP_HOT int64_t b_div_by(int64_t a, int64_t n) {
+    if ((n & (n - 1)) == 0) return a >> __builtin_ctzll((uint64_t)n);
+    int64_t turn = a >> 63;
+    return (int64_t)f_quotient((uint64_t)(a ^ turn), (uint64_t)n) ^ turn;
+}
+PPMP_HOT int64_t b_mod_by(int64_t a, int64_t n) {
+    if ((n & (n - 1)) == 0) return a & (n - 1);
+    return a - b_div_by(a, n) * n;
+}
+PPMP_HOT int64_t b_div_natural(int64_t a, int64_t b) {
+    SURE(a >= 0 && b > 0);
+    return (int64_t)f_quotient((uint64_t)a, (uint64_t)b);
+}
+PPMP_HOT int64_t b_mod_natural(int64_t a, int64_t b) {
+    SURE(a >= 0 && b > 0);
+    return (int64_t)f_rest((uint64_t)a, (uint64_t)b);
+}
+PPMP_HOT int64_t b_div(int64_t a, int64_t b) {
+    SURE(b > 0);
+    return a / b - (a % b < 0);
+}
+PPMP_HOT int64_t b_mod(int64_t a, int64_t b) {
+    SURE(b > 0);
+    int64_t r = a % b;
+    return r + (r < 0 ? b : 0);
+}
+PPMP_HOT bool b_try_div(int64_t a, int64_t b, Val *out) {
+    if (PPMP_USUAL(a >= 0 && b > 0)) {
+        *out = (Val)a / (Val)b;
+        return true;
+    }
+    __asm__ volatile("");
+    if (!val_small_div(b_val(a), b_val(b), out)) return false;
+    *out = (Val)val_small(*out);
+    return true;
+}
+PPMP_HOT bool b_try_mod(int64_t a, int64_t b, Val *out) {
+    if (PPMP_USUAL(a >= 0 && b > 0)) {
+        *out = (Val)a % (Val)b;
+        return true;
+    }
+    __asm__ volatile("");
+    if (!val_small_mod(b_val(a), b_val(b), out)) return false;
+    *out = (Val)val_small(*out);
+    return true;
+}
+PPMP_HOT int64_t b_mul_mod(int64_t a, int64_t b, int64_t n) {
+    int64_t r;
+    if (RARELY(__builtin_mul_overflow(a, b, &r))) return val_small(val_small_mul_mod(b_val(a), b_val(b), val_of_small(n)));
+    return b_mod_by(r, n);
+}
 /* The cell is in the window, */
 PPMP_HOT bool u_get_any(Near *cell0, int64_t mp, Val *out) {
     PPMP_ON_TAPE(mp, mp);
@@ -683,14 +813,25 @@ PPMP_HOT Near *w_hide(Near *p) {
     __asm__("" : "+r"(p));
     return p;
 }
-/* Division by b, which the sweep makes sure is above 0 before it uses the result. */
-PPMP_HOT int64_t w_mod(int64_t a, int64_t b) {
+/* Division by b, which the sweep makes sure is above 0 before it uses the result.
+ * With _signed, a is below 0 at times, see f_div. */
+PPMP_HOT int64_t w_mod_signed(int64_t a, int64_t b) {
     int64_t r = a % (b > 0 ? b : 2);
     return r + (r < 0 ? b : 0);
 }
-PPMP_HOT int64_t w_div(int64_t a, int64_t b) {
+PPMP_HOT int64_t w_div_signed(int64_t a, int64_t b) {
     int64_t q = a / (b > 0 ? b : 2);
     return (q - (q * b > a)) * 2;
+}
+PPMP_HOT int64_t w_mod(int64_t a, int64_t b) {
+    if (PPMP_USUAL(a >= 0 && b > 0)) return (int64_t)((uint64_t)a % (uint64_t)b);
+    __asm__ volatile("");
+    return w_mod_signed(a, b);
+}
+PPMP_HOT int64_t w_div(int64_t a, int64_t b) {
+    if (PPMP_USUAL(a >= 0 && b > 0)) return (int64_t)((uint64_t)a / (uint64_t)b * 2);
+    __asm__ volatile("");
+    return w_div_signed(a, b);
 }
 /* Is n outside the window, given the word 2n? Large values are too. */
 PPMP_HOT bool w_outside(int64_t w, uint64_t cells) {

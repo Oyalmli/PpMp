@@ -64,7 +64,7 @@ static Expr wide_expr(const Gen *g, Item it);
 /* The variable of an item. */
 static Expr var_of(Item it) {
     Expr e;
-    snprintf(e.s, sizeof e.s, "%c%d", it.kind == TEXT ? 't' : it.kind == WIDE ? 'n' : 'v', (int)it.n);
+    snprintf(e.s, sizeof e.s, "%c%d", it.kind == TEXT ? 't' : it.kind == WIDE ? 'n' : it.bare ? 'i' : 'v', (int)it.n);
     return e;
 }
 /* Any item as a Text, in C. */
@@ -85,6 +85,7 @@ static char letter_of(int kind) { return kind == TEXT ? 't' : 'n'; }
 /* The variable of that kind that has the number of an item's variable. */
 static Item typed_var(Gen *g, Item it, int kind) {
     it.kind = kind;
+    it.bare = false;
     if (kind == TEXT) g->text_vars |= (uint64_t)1 << it.n;
     if (kind == WIDE) g->wide_vars |= (uint64_t)1 << it.n;
     return it;

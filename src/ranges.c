@@ -14,6 +14,11 @@
  * stack below the known ones. These have to agree with themselves, so all is
  * run again until nothing changes.
  *
+ * A loop that divides a number until nothing is left of it, as for the digits of
+ * a number, makes few passes, and all else that it computes stays as small. So a
+ * loop is first run pass by pass, for as long as something in it gets smaller or
+ * larger by a factor, and mostly that comes to an end.
+ *
  * Time bounds numbers too. A counter without an end that grows by one on each
  * pass would need decades to get to 2^62. So the end of a range is k + m * M,
  * where M is a number that starts at 2^50 and grows by 1 each time the program
@@ -282,6 +287,7 @@ struct Ranges {
     bool *active;
     uint64_t ghosts; /* variables with what others were when a loop began */
     int64_t work, limit;
+    int64_t spare; /* what may be spent on loops pass by pass */
 
     int64_t *ends; /* numbers the program compares with, sorted */
     int nends;
@@ -972,11 +978,76 @@ static int64_t times_or_max(int64_t a, int64_t b) {
     return __builtin_mul_overflow(a, b, &n) ? INT64_MAX : n;
 }
 
+#define PASSES_MOST 64 /* enough to halve any small number until it is 0 */
+
+/* The variable of slot i counted from the top, or then of MP and the cells. */
+static int nth_var(const State *s, int i) { return i < s->n ? top(s, i) : MP + i - s->n; }
+
+/* Has something gone half of the way to 0 since then, or twice as far from it? */
+static bool by_a_factor(const Ranges *r, const State *was, const State *is) {
+    if (was->n != is->n) return false;
+    for (int i = 0; i < is->n + 1 + r->ncells; i++) {
+        Range a = range_of(was, nth_var(was, i)), b = range_of(is, nth_var(is, i));
+        if (a.hi.m || a.neg.m || b.hi.m || b.neg.m) continue;
+        if (!is_none(a.hi) && !is_none(b.hi) && above(a, -1) && above(b, -1) && a.hi.k && b.hi.k <= a.hi.k / 2) return true;
+        if (above(a, 0) && above(b, 0) && -b.neg.k >= -a.neg.k * 2) return true;
+    }
+    return false;
+}
+
+/* Is there something that is not known to be far from the largest numbers? */
+static bool may_be_large(const Ranges *r, const State *s) {
+    for (int i = 0; i < s->n + 1 + r->ncells; i++) {
+        Range a = range_of(s, nth_var(s, i));
+        if (is_none(a.hi) || is_none(a.neg) || a.hi.m || a.neg.m) return true;
+    }
+    return false;
+}
+
+/* Runs the loop pass by pass from `in` until it cannot go on. Then `head` is all
+ * that a pass can begin with and `out` all that the loop can leave, and it returns
+ * the number of passes. If `few` is not set they have to be seen to end. Returns 0
+ * if they do not end or if it takes too long. */
+static int64_t each_pass(Ranges *r, const State *in, State *head, uint32_t at, State *out, bool few) {
+    if (r->spare <= 0 || r->failed || in->dead) return 0;
+    const int64_t work = r->work, limit = r->limit;
+    State *was = new_state(in), *is = new_state(in), *left = new_state(NULL);
+    int64_t passes = 0;
+    int idle = 0;
+    r->limit = work + r->spare;
+    copy_state(head, in);
+    copy_state(out, left);
+    for (;;) {
+        pass(r, is, at, left);
+        passes++;
+        if (r->failed || (!left->dead && !out->dead && left->n != out->n)) break;
+        join(r, out, left, false, 0);
+        if (is->dead) break;
+        if (passes >= PASSES_MOST || (!few && !by_a_factor(r, was, is) && ++idle > 1)) break;
+        keep_top(r, is, head->n);
+        copy_state(was, is);
+        join(r, head, is, false, 0);
+        copy_state(is, was);
+    }
+    if (r->failed || !is->dead) passes = 0;
+    r->failed = false;
+    r->spare -= r->work - work;
+    r->work = work, r->limit = limit;
+    free(was);
+    free(is);
+    free(left);
+    return passes;
+}
+
 static void loop(Ranges *r, State *s, uint32_t at) {
     bool final = r->final;
     State *in = new_state(s), *head = new_state(s), *next = new_state(NULL), *out = new_state(NULL);
+    State *left = new_state(NULL);
     r->final = false;
-    for (int turn = 0;; turn++) {
+    int64_t passes = each_pass(r, in, head, at, left, false);
+    const bool all = passes;
+    if (!all) copy_state(head, in);
+    for (int turn = 0; !all; turn++) {
         copy_state(s, head);
         pass(r, s, at, out);
         keep_top(r, s, head->n);
@@ -988,7 +1059,7 @@ static void loop(Ranges *r, State *s, uint32_t at) {
         }
     }
     /* That went too far where the test at the end of a pass sets a limit. */
-    for (int turn = 0; turn < 3 && !s->dead; turn++) {
+    for (int turn = 0; !all && turn < 3 && !s->dead; turn++) {
         copy_state(next, in);
         join(r, next, s, false, 0);
         if (next->n != head->n || state_covers(next, head, false)) break;
@@ -998,7 +1069,13 @@ static void loop(Ranges *r, State *s, uint32_t at) {
         if (!state_covers(next, s, true)) break;
         copy_state(head, next);
     }
-    int64_t passes = s->dead ? 1 : count_passes(r, in, head, at, s, out), runs = r->runs, limited = r->limited;
+    if (!all) passes = s->dead ? 1 : count_passes(r, in, head, at, s, out);
+    if (!all && passes > 1 && passes <= PASSES_MOST && may_be_large(r, head)) {
+        const int64_t same = each_pass(r, in, next, at, left, true);
+        if (same) copy_state(head, next), passes = same;
+        else left->dead = true;
+    }
+    const int64_t runs = r->runs, limited = r->limited;
 
     r->final = final;
     r->runs = times_or_max(runs, passes ? passes : 1);
@@ -1011,10 +1088,12 @@ static void loop(Ranges *r, State *s, uint32_t at) {
         join(r, head, in, false, 0);
         join(r, head, s, false, 0);
     }
-    copy_state(s, out);
+    /* What left it pass by pass is known better than what leaves it from any state. */
+    copy_state(s, !left->dead && left->n == out->n ? left : out);
     free(in);
     free(head);
     free(next);
+    free(left);
     free(out);
 }
 
@@ -1638,6 +1717,7 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
         keep_start(r, k);
     }
     r->limit = 300000;
+    r->spare = 150000;
     r->failed = p->nblocks > 400 || p->nops > 20000;
     find_ends(r);
     find_cells(r);

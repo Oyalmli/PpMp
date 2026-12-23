@@ -4,8 +4,8 @@
     python3 tests/ranges_fuzz.py [rounds] [seed]
 
 The programs have loops with counters on the stack and in cells, tables, ifs
-that keep an index inside its table, sums, and blocks that call themselves, all
-with numbers close to 2^62 and positions close to the ends of the window. Most
+that keep an index inside its table, sums, loops that multiply or divide until
+they end, and blocks that call themselves, all with numbers close to 2^62 and positions close to the ends of the window. Most
 run without an error. They are built with -DPPMP_CHECK, with which every place
 that leaves out a test looks whether that was right, and once as usual, and have
 to do the same as in `ppmp run`. The last line also says how many of the tests
@@ -265,6 +265,8 @@ class Edges:
         self.cell += 3
         c, top = lit(self.cell), (n - 1) // step * step
         kind = r.randrange(37)
+        if r.random() < 0.25:
+            return self.by_factors(c)
         u = self.uses
         if kind == 0:
             return "%d[%s1-:]$" % (n, u(1, n))
@@ -372,6 +374,63 @@ class Edges:
             return "%d 0[oo-%s$z%d+z%d+:%d<]$$" % (k, u(k, k), step, step, n * step)
         # a cell that is cleared or set to another value in some passes
         return "%d %sts%d[%stg%s$:2%%{%st%s}?1-:]$" % (k, c, n, c, u(0, k), c, r.choice(["1x", "%d_s" % step, "%d s" % (k + 1), "g1+s", "0s"]))
+
+    def by_factors(self, c):
+        """Loops that end since a number gets smaller or larger by a factor, or after a few passes."""
+        r, u = self.rng, self.uses
+        d, start = r.choice([2, 2, 3, 7, 10, 10, 16]), r.choice([1, 9, 10, 99, 100, 255, 1023, 1024, 99999, 2**31, 10**18, SMALL_MAX])
+        left, digits = start, []
+        while True:
+            digits.append(left % d)
+            left //= d
+            if not left:
+                break
+        many, kind = len(digits), r.randrange(10)
+        if kind == 0:
+            # what is left of the number, before and after the division
+            return "%d[%s%d/%s:]$" % (start, u(1, start), d, u(0, start // d))
+        if kind == 1:
+            # the number backwards
+            values, back = [], 0
+            for x in digits:
+                back = back * d + x
+                values.append(back)
+            if back > SMALL_MAX // 2:
+                return "0 %d[zo%d%%1+z$%sz%d/:]$$" % (start, d, u(1, d), d)
+            return "0 %d[zo%d%%z%d*+%sz%d/:]$%s$" % (start, d, d, u(min(values), max(values)), d, u(back, back))
+        if kind == 2:
+            # how many digits there are, and their sum
+            total = sum(digits)
+            return "0 %d[z%d+%sz%d/:]$%s$0 %d[zo%d%%+%sz%d/:]$%s$" % (start, 3, u(3, 3 * many), d, u(3 * many, 3 * many), start, d, u(0, total), d, u(total, total))
+        if kind == 3:
+            # the number is in a cell
+            return "%d %sts[%stg%s%d/%s%sts%stg]" % (start, c, c, u(1, start), d, u(0, start // d), c, c)
+        if kind == 4:
+            # doubling until it is large enough
+            x, values = 1, [1]
+            while x * d < start:
+                x *= d
+                values.append(x)
+            return "1[%s%d*%s:%d<]%s$" % (u(1, values[-1]), d, u(d, values[-1] * d), start, u(values[-1] * d, values[-1] * d))  \
+                if values[-1] * d <= SMALL_MAX else "1[%s:%d<{%d*}?:%d<]$" % (u(1, 1), 1, d, 1)
+        if kind == 5:
+            # a power with a counter
+            n = r.randint(1, 60 if d == 2 else 38 if d == 3 else 21 if d == 7 else 18 if d == 10 else 15)
+            return "1 %d[z%s%d*%sz1-:]$%s$" % (n, u(1, d ** (n - 1)), d, u(d, d ** n), u(d ** n, d ** n))
+        if kind == 6:
+            # every number up to one, with its digits
+            n = r.choice([9, 10, 11, 40])
+            most = max(sum(int(x) for x in str(v)) for v in range(n + 1))
+            return "0[0o[zo10%%+%sz10/:]$%s$1+:%d>!]$" % (u(0, most), u(0, most), n)
+        if kind == 7:
+            # it may leave in the middle
+            stop = r.randint(0, d - 1)
+            return "%d[%s:%d%%%d={$0}{%d/};:]$" % (start, u(0, start), d, stop, d)
+        if kind == 8:
+            # numbers below 0 never get to 0 this way, so a counter ends it
+            return "%d_ 0[z%d/%sz1+:%d<]$$" % (start, d, u(-((start + d - 1) // d), -1), r.randint(1, 70))
+        # two loops, the inner one with what is left in the outer one
+        return "%d[:[%s%d/:]$%d/:]$" % (start, u(1, start), d, r.choice([2, 5, 10]))
 
     def program(self):
         out = "".join(self.source() + "600tgp10w" for _ in range(self.rng.randint(3, 9)))

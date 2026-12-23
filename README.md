@@ -41,7 +41,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
 | `src/handover.c`, `src/load.c` | Compile a program while `ppmp run` runs it, put the result into the same process, and let it take over |
 | `src/emit.c` | PPMP to C. It follows the stack while writing and keeps values in C variables where it can. |
-| `src/emit_text.h`, `src/emit_wide.h`, `src/emit_mp.h` | The parts of it for texts, for numbers of up to 127 bits, and for the cells around MP |
+| `src/emit_text.h`, `src/emit_wide.h`, `src/emit_bare.h`, `src/emit_mp.h` | The parts of it for texts, for numbers of up to 127 bits, for numbers that are not doubled, and for the cells around MP |
 | `src/precompute.c`, `src/emit_start.h` | `--precompute`: runs the start of a program, and writes what it left into the C |
 | `src/ranges.c` | Which numbers and positions are possible in a program, so that tests can be left out |
 | `src/sweep.c` | Loops along the tape that a compiled program can do many passes of at once |
@@ -133,7 +133,9 @@ results. As soon as something does not fit in 63 bits it jumps to the same
 operation in the second version, which handles everything, and that one goes
 back at the start of a loop when all values are small again. The first version
 also keeps the cell at MP in a variable, and the stack pointer and the top few
-values where their number is not known.
+values where their number is not known. Where the first version never has to jump,
+the second is a C function of its own. The first is then small enough for the C
+compiler to write it right where it is called.
 
 Texts and numbers of up to 127 bits do not fit in 63 bits, but the first version
 can handle them where it sees them coming. A text is then a pointer and a length:
@@ -144,7 +146,9 @@ Before that, `src/ranges.c` works out which numbers every value, cell and
 position can be, for the program as a whole. Where a result always fits in 63
 bits, a cell is always small or MP is always near cell 0, the test for it is
 left out. With `PPMP_CFLAGS=-DPPMP_CHECK` a compiled program looks at run time
-whether each of those proofs was right, and stops if not.
+whether each of those proofs was right, and stops if not. A loop that divides a
+number until nothing is left, as for its digits, can only make a few passes, so
+what it adds up or multiplies on the way is proven to stay small too.
 
 A function that moves MP and uses the cells around it, as recursive ones do for
 their own variables, looks once when it is called whether the lowest and the
@@ -165,6 +169,15 @@ A result of which only the low bits count needs no test either. That is so for a
 product or a sum before `%` with a power of two or `&` with a number from 0 up, as
 in most hashes and random numbers: `31*+4294967296%`. There can be a `/` by
 another power of two in between.
+
+A value is kept as twice its number, since the lowest bit tells small numbers from
+large ones. That is just as fast for sums and comparisons, but a product, a
+quotient or the position of a cell then takes a shift more. So the first version
+can also keep a number as it is, in a variable of its own type, which `--emit-c`
+shows as `i0`, `i1` and so on. Changing between the two takes one instruction. For
+each function the compiler adds up what the operations cost in either form, with
+more weight in loops, and takes the cheapest choice for all values together. Loops
+over digits and bits gain most, at 10 to 15%.
 
 The same proofs decide how large a cell is. If every number that a program ever
 puts on the tape fits in 8, 16 or 32 bits, all its cells near cell 0 take that

@@ -204,7 +204,15 @@ typedef struct {
     int64_t n; /* the variable, the number, or the index of the literal */
     uint32_t at; /* the operation that pushed it, for errors about the stack */
     uint64_t from; /* where it is from, see src/emit_text.h */
+    /* One that is IN_VAR can be bare, which means that its variable is iN and not
+     * vN, see src/emit_bare.h. With `low` its high bits are lost. */
+    bool bare, low;
+    uint32_t node;
 } Item;
+typedef struct { uint32_t a, b; int64_t cost, weight; } Link;
+static Item item(int kind, int64_t n, uint32_t at, uint64_t from) {
+    return (Item){.kind = kind, .n = n, .at = at, .from = from};
+}
 
 typedef struct {
     int n;
@@ -261,7 +269,7 @@ typedef struct {
 
 /* A small block is written right where it is called, although it stands
  * somewhere else in the program. Each such copy has places of its own. */
-#define COPY_OPS 40    /* operations in a block that is copied, */
+#define COPY_OPS 60    /* operations in a block that is copied, */
 #define COPY_LARGE 300 /* or in one that calls a block it is given, */
 #define COPY_ALL 1500  /* and in all copies in one function */
 #define COPY_NEST 8
@@ -306,6 +314,8 @@ typedef struct {
 
     /* The two versions. */
     bool fast;     /* this is the fast one */
+    bool again;    /* a block that ends by calling itself has jumped to its start */
+    bool split;    /* the slow one is a function of its own, see splits */
     Place *places; /* before operation i at 2i, and after it at 2i + 1 */
     size_t nplaces, places_cap; /* those of copies come after them */
     Exit *exits;
@@ -356,6 +366,18 @@ typedef struct {
     bool *quotes; /* the literals that are texts */
     bool learning, learned;
     uint64_t text_vars, wide_vars; /* the variables of the types Text and Wide */
+
+    /* Which numbers are bare, see src/emit_bare.h. */
+    bool weighing;      /* the first time, to find that out */
+    uint32_t nodes, nbare;
+    uint8_t *bare;      /* node i is, at bare[i], for those up to nbare */
+    Link *links;
+    size_t nlinks, links_cap;
+    int64_t weight;     /* of an instruction here, */
+    int64_t *made;      /* and where node i was made */
+    size_t made_cap;
+    uint64_t bare_vars; /* variables of the type int64_t */
+    Item params[MAX_TAKES]; /* what the function takes */
 
     /* What goes before the function being written, and its extra variables. */
     FILE *sweeps, *more_vars;
@@ -419,7 +441,7 @@ static bool may_move(const Program *p, uint32_t from, uint32_t to);
 typedef struct { char s[MAX_VARS * 8]; } Expr;
 static Expr expr(Item it) {
     Expr e;
-    if (it.kind == IN_VAR) snprintf(e.s, sizeof e.s, "v%d", (int)it.n);
+    if (it.kind == IN_VAR) snprintf(e.s, sizeof e.s, !it.bare ? "v%d" : it.low ? "b_val_low(i%d)" : "b_val(i%d)", (int)it.n);
     else if (it.kind == TEXT) snprintf(e.s, sizeof e.s, "t_val(t%d)", (int)it.n);
     else if (it.kind == WIDE) snprintf(e.s, sizeof e.s, "n_val(n%d)", (int)it.n);
     else if (it.kind != LITERAL) snprintf(e.s, sizeof e.s, "val_of_small(INT64_C(%lld))", (long long)it.n);
@@ -473,12 +495,19 @@ static Expr slow(Gen *g, const Held *h, uint32_t at, bool after) {
     return label;
 }
 
-static bool same(Item a, Item b) { return a.kind == b.kind && a.n == b.n; }
+static bool same(Item a, Item b) { return a.kind == b.kind && a.n == b.n && a.bare == b.bare; }
 /* Is it in a C variable? */
 static bool in_c(Item it) { return it.kind == IN_VAR || it.kind == TEXT || it.kind == WIDE; }
 
 static Expr var_of(Item it); /* these are in src/emit_text.h */
 static char letter_of(int kind);
+static Expr bare_expr(Item it); /* and these in src/emit_bare.h */
+#define COST 4
+/* What goes on to the next pass or leaves an if is often waited for, so changing it
+ * there costs more. */
+#define COST_WAIT 2
+static void used_as_val(Gen *g, Item it);
+static void if_apart(Gen *g, Item a, Item b, int cost);
 
 /* C code to go from holding some of the values to holding others, over the
  * stack. Mostly both versions hold the same. */
@@ -488,8 +517,9 @@ static void hold(Gen *g, uint32_t at, const Held *from, const Held *to) {
         equal = (from->v[i].kind == to->v[i].kind || (in_c(from->v[i]) && in_c(to->v[i]))) && from->v[i].n == to->v[i].n;
     if (equal) { /* but it may be in a Text here and in a Val there */
         for (int i = 0; i < to->n; i++) {
-            if (from->v[i].kind == to->v[i].kind) continue;
-            if (from->v[i].kind != IN_VAR) line(g, at, "v%d = %s;", (int)to->v[i].n, expr(from->v[i]).s);
+            if (from->v[i].kind == to->v[i].kind && from->v[i].bare == to->v[i].bare) continue;
+            if (from->v[i].kind != IN_VAR || from->v[i].bare) line(g, at, "v%d = %s;", (int)to->v[i].n, expr(from->v[i]).s);
+            if (to->v[i].bare) line(g, at, "i%d = val_small(v%d);", (int)to->v[i].n, (int)to->v[i].n);
             if (to->v[i].kind != IN_VAR) line(g, at, "%s = %c_of(v%d);", var_of(to->v[i]).s, letter_of(to->v[i].kind), (int)to->v[i].n);
         }
         return;
@@ -498,6 +528,7 @@ static void hold(Gen *g, uint32_t at, const Held *from, const Held *to) {
     for (int i = to->n; i-- > 0;)
         if (to->v[i].kind == TEXT || to->v[i].kind == WIDE)
             line(g, at, "%s = %c_of(r_pop());", var_of(to->v[i]).s, letter_of(to->v[i].kind));
+        else if (to->v[i].bare) line(g, at, "%s = val_small(r_pop());", var_of(to->v[i]).s);
         else line(g, at, to->v[i].kind == IN_VAR ? "%s = r_pop();" : "val_drop(r_pop());", expr(to->v[i]).s);
 }
 
@@ -549,7 +580,7 @@ static Expr all_small(const Item *v, int n) {
     Expr e = {"1"};
     size_t len = 0;
     for (int i = 0; i < n; i++)
-        if (v[i].kind == IN_VAR)
+        if (v[i].kind == IN_VAR && !v[i].bare)
             len += (size_t)snprintf(e.s + len, sizeof e.s - len, "%sv%d", len ? " | " : "val_is_small(", (int)v[i].n);
     if (len) snprintf(e.s + len, sizeof e.s - len, ")");
     return e;
@@ -569,7 +600,7 @@ static void no_literals(Gen *g, const Held *h, uint32_t at, bool after) {
 
 /* A place where the slow version goes back to the fast one if it can. */
 static void go_back(Gen *g, const Held *h, uint32_t at, bool after) {
-    if (!g->out) return;
+    if (!g->out || (!g->fast && g->split)) return;
     size_t n = place_of(g, at, after);
     Place *place = &g->places[n];
     if (g->fast) {
@@ -750,7 +781,7 @@ static Item new_var(Gen *g, const Held *h) {
     for (int i = 0; i < h->n; i++)
         if (in_c(h->v[i]) && h->v[i].n == k) k++, i = -1;
     if (k >= g->vars) g->vars = k + 1;
-    return (Item){IN_VAR, k, 0, 0};
+    return item(IN_VAR, k, 0, 0);
 }
 
 /* The fast version of a function that uses the stack in memory has its height
@@ -776,6 +807,7 @@ static void check_height(Gen *g, const Held *h, uint32_t at, int n) {
 static void flush(Gen *g, Held *h, uint32_t at) {
     const Item *v = h->v;
     const char *name = local(g) ? "L_PUSH" : "r_push";
+    for (int i = 0; i < h->n; i++) used_as_val(g, h->v[i]);
     if (h->n) g->stacked |= local(g);
     for (int n; h->n; h->n -= n, v += n) {
         n = h->n > 4 || h->n == 3 ? 3 : h->n == 1 ? 1 : 2;
@@ -808,7 +840,7 @@ static void take_below(Gen *g, Held *h, uint32_t at, int n) {
     Held was = *h;
     for (int i = 0; i < was.n; i++) h->v[i + n] = was.v[i];
     h->n = was.n + n;
-    for (int i = 0; i < n; i++) h->v[i] = (Item){NUMBER, 0, 0, 0}; /* not a variable yet */
+    for (int i = 0; i < n; i++) h->v[i] = item(NUMBER, 0, 0, 0); /* not a variable yet */
     for (int i = n; i-- > 0;) {
         h->v[i] = new_var(g, h);
         h->v[i].at = at;
@@ -831,6 +863,7 @@ static bool want(Gen *g, Held *h, uint32_t at, int n) {
 
 #include "emit_text.h"
 #include "emit_wide.h"
+#include "emit_bare.h"
 #include "emit_start.h"
 
 /* Puts numbers and literals in variables too, for where two ways meet. Blocks
@@ -843,7 +876,8 @@ static void all_in_vars(Gen *g, Held *h, uint32_t at) {
         if (in_c(h->v[i])) continue;
         Item var = new_var(g, h);
         var.at = h->v[i].at;
-        line(g, at, "%s = %s;", expr(var).s, expr(h->v[i]).s);
+        if (is_number(h->v[i])) var = with_node(g, var, new_node(g));
+        line(g, at, "%s = %s;", var_of(var).s, var.bare ? bare_expr(h->v[i]).s : expr(h->v[i]).s);
         h->v[i] = var;
     }
 }
@@ -851,8 +885,11 @@ static void all_in_vars(Gen *g, Held *h, uint32_t at) {
 /* Moves the values in `from` to the places in `to`, which has as many. */
 static void move_to(Gen *g, uint32_t at, const Held *from, const Held *to) {
     int moves = 0;
-    for (int i = 0; i < to->n; i++)
+    for (int i = 0; i < to->n; i++) {
         if (!same(from->v[i], to->v[i])) moves++;
+        used_for(g, from->v[i], to->v[i]);
+        if_apart(g, from->v[i], to->v[i], COST_WAIT);
+    }
     if (!moves || !g->out) return;
     /* All are read before any is written, since they may trade places. */
     line(g, at, "{");
@@ -861,7 +898,8 @@ static void move_to(Gen *g, uint32_t at, const Held *from, const Held *to) {
         for (int i = 0; i < to->n; i++) {
             if (same(from->v[i], to->v[i])) continue;
             int kind = to->v[i].kind;
-            if (pass == 0) line(g, at, "%s m%d = %s;", type_of(kind), i, as_kind(g, from->v[i], kind).s);
+            if (pass == 0 && to->v[i].bare) line(g, at, "int64_t m%d = %s;", i, bare_expr(from->v[i]).s);
+            else if (pass == 0) line(g, at, "%s m%d = %s;", type_of(kind), i, as_kind(g, from->v[i], kind).s);
             else line(g, at, "%s = m%d;", var_of(to->v[i]).s, i);
         }
     g->depth--;
@@ -889,8 +927,10 @@ static Way write_call(Gen *g, Held *h, uint32_t at, const char *function, Effect
     if (!tail) enter(g, at);
     size_t len = (size_t)snprintf(args, sizeof args, "depth + %d, mp", g->inside + !tail);
     h->n -= e.takes;
-    for (int i = 0; i < e.takes; i++)
+    for (int i = 0; i < e.takes; i++) {
         len += (size_t)snprintf(args + len, sizeof args - len, ", %s", expr(h->v[h->n + i]).s);
+        used_as_val(g, h->v[h->n + i]);
+    }
     if (h->n + e.leaves > MAX_HELD) return LOST;
     for (int i = 0; e.reads && i < h->n; i++) /* they may be in the input buffer */
         if (h->v[i].kind == TEXT) line(g, at, "%s = t_own(%s);", text_expr(h->v[i]).s, text_expr(h->v[i]).s);
@@ -952,7 +992,9 @@ static Way call_known(Gen *g, Held *h, uint32_t at, uint32_t n, bool tail, bool 
     if (last && g->regs && n == g->block && g->out) {
         /* A block that ends by calling itself is a loop. */
         Held params = {.n = e.takes};
-        for (int i = 0; i < e.takes; i++) params.v[i] = (Item){IN_VAR, i, at, 0};
+        for (int i = 0; i < e.takes; i++) params.v[i] = item(IN_VAR, i, at, 0);
+        for (int i = 0; g->fast && i < e.takes; i++)
+            if (g->params[i].kind == IN_VAR) params.v[i] = g->params[i];
         leave_cell(g, h, at);
         bool fits = g->fast;
         for (int i = 0; fits && i < e.takes; i++) {
@@ -967,9 +1009,10 @@ static Way call_known(Gen *g, Held *h, uint32_t at, uint32_t n, bool tail, bool 
             if (kind == TEXT) fits = it->kind != WIDE;
             else fits = kind == WIDE ? it->kind != TEXT && (it->kind != LITERAL || is_wide) : !is_typed(*it) && it->kind != LITERAL;
         }
-        for (int i = 0; !fits && i < e.takes; i++) params.v[i].kind = IN_VAR;
+        for (int i = 0; !fits && i < e.takes; i++) params.v[i] = item(IN_VAR, i, at, 0);
         move_to(g, at, h, &params);
         line(g, at, fits ? "goto fast;" : "goto top;");
+        g->again = true;
         return ENDS;
     }
     if (last && g->regs && n != g->block) add_tail(g, n);
@@ -1191,7 +1234,7 @@ static Way call_any(Gen *g, Held *h, uint32_t at, Item block, bool tail, bool la
  * through the program too. */
 static void also_below(Held *h, int n) {
     for (int i = h->n; i-- > 0;) h->v[i + n] = h->v[i];
-    for (int i = 0; i < n; i++) h->v[i] = (Item){IN_VAR, MAX_VARS, 0, 0};
+    for (int i = 0; i < n; i++) h->v[i] = item(IN_VAR, MAX_VARS, 0, 0);
     h->n += n;
 }
 
@@ -1312,7 +1355,7 @@ static uint32_t one_inside(const Gen *g, const Held *h, uint32_t n, Expr *test) 
         }
         /* The others put a number on top. */
         if (nv == 4) return 0;
-        Item it = {NUMBER, 0, i, 0};
+        Item it = item(NUMBER, 0, i, 0);
         if (op->kind == OP_PUSH && val_is_small(p->lits[op->arg])) {
             it.n = val_small(p->lits[op->arg]);
         } else if ((op->kind == OP_DUP || op->kind == OP_OVER) && nv == 0 && h->n > (op->kind == OP_OVER)) {
@@ -1320,7 +1363,7 @@ static uint32_t one_inside(const Gen *g, const Held *h, uint32_t n, Expr *test) 
         } else {
             return 0;
         }
-        if (it.kind == IN_VAR) snprintf(v[nv].s, sizeof v[nv].s, "(int64_t)v%d", (int)it.n);
+        if (it.kind == IN_VAR) snprintf(v[nv].s, sizeof v[nv].s, it.bare ? "i%d * 2" : "(int64_t)v%d", (int)it.n);
         else if (it.kind == NUMBER && it.n > -(INT64_C(1) << 40) && it.n < INT64_C(1) << 40) snprintf(v[nv].s, sizeof v[nv].s, "%lld", (long long)it.n * 2);
         else return 0;
         v[nv++].flag = false;
@@ -1341,7 +1384,7 @@ static Way known_if(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
             if (h->v[i].kind == BLOCK) h->v[i].kind = NUMBER;
         all_in_vars(g, h, at);
     }
-    Item no = two ? pop(h) : (Item){NUMBER, 0, 0, 0}, yes = pop(h);
+    Item no = two ? pop(h) : item(NUMBER, 0, 0, 0), yes = pop(h);
     Held rest = *h;
     rest.n--;
     if (known) {
@@ -1417,7 +1460,8 @@ static Way known_if(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
             int which = meet.n - h->n;
             var.at = at;
             var.from = mark_of(at, FROM_IF, which);
-            meet.v[meet.n++] = typed_var(g, var, marked(g, at, FROM_IF, which));
+            var = typed_var(g, var, marked(g, at, FROM_IF, which));
+            meet.v[meet.n++] = var.kind == IN_VAR ? with_node(g, var, new_node(g)) : var;
         }
     }
     if (!two && way_a == GOES_ON && a.n != h->n) return LOST;
@@ -1482,6 +1526,7 @@ static void cell_test(Gen *g, const Held *h, uint32_t at) {
 static void sweep(Gen *g, const Held *h, uint32_t at) {
     char name[48];
     unsigned id = (unsigned)at;
+    if (g->weighing) return;
     uint32_t blocks[MAX_HELD] = {0};
     for (int i = 0; i < h->n; i++)
         if (is_typed(h->v[i])) return;
@@ -1504,15 +1549,18 @@ static void sweep(Gen *g, const Held *h, uint32_t at) {
     }
     g->wide |= sweep_needs_window();
     id = (unsigned)place_of(g, at, false);
-    fprintf(g->more_vars, "    int64_t left%u = 0, wait%u = 0;\n", id, id);
+    /* What it knows about sweeps stays, for a block that is called many times
+     * and never runs its loop for long. */
+    if (g->block) fprintf(g->more_vars, "    static int64_t wait%u;\n    int64_t left%u = wait%u;\n", id, id, id);
+    else fprintf(g->more_vars, "    int64_t left%u = 0, wait%u = 0;\n", id, id);
     line(g, at, "if (RARELY(left%u-- <= 0) && depth < PPMP_MAX_DEPTH - 16) {", id);
     g->depth++;
     if (h->cell.dirty) write_cell(g, h);
     char all[SWEEP_HELD * 24 + 1] = "";
     size_t len = 0;
     for (int i = 0; i < h->n; i++)
-        len += (size_t)snprintf(all + len, sizeof all - len, h->v[i].kind == IN_VAR ? "(int64_t)v%d, " : "%d, ",
-                                (int)h->v[i].n * (h->v[i].kind == IN_VAR ? 1 : 2));
+        len += h->v[i].kind == IN_VAR ? (size_t)snprintf(all + len, sizeof all - len, "(int64_t)%s, ", expr(h->v[i]).s)
+                                      : (size_t)snprintf(all + len, sizeof all - len, "%d, ", (int)h->v[i].n * 2);
     for (uint32_t i = 0; i < nnames; i++)
         if (names[i].used) {
             bool own = false;
@@ -1525,7 +1573,7 @@ static void sweep(Gen *g, const Held *h, uint32_t at) {
     line(g, at, "int64_t all[] = {%smp};", all);
     line(g, at, "left%u = %s(all, &wait%u);", id, name, id);
     for (int i = 0; i < h->n; i++)
-        if (changes[i]) line(g, at, "v%d = (Val)all[%d];", (int)h->v[i].n, i);
+        if (changes[i]) line(g, at, h->v[i].bare ? "i%d = all[%d] >> 1;" : "v%d = (Val)all[%d];", (int)h->v[i].n, i);
     if (changes[h->n]) line(g, at, "mp = all[%d];", h->n);
     line(g, at, "}");
     if (h->cell.known) line(g, at, "f_get(mp, &cell);"); /* it is still small */
@@ -1553,6 +1601,9 @@ static Way known_loop(Gen *g, Held *h, uint32_t at) {
     mp_in_loop(g, h, at);
     find_fixed(g, h, at, 0, false, false);
     all_in_vars(g, h, at);
+    const int64_t weight = g->weight;
+    more_weight(g);
+    settle(g, h, at);
     for (int i = 0; i < h->n; i++) h->v[i].from = mark_of(at, AT_START, h->n - 1 - i);
     Held b = *h;
     int below = g->below;
@@ -1575,6 +1626,7 @@ static Way known_loop(Gen *g, Held *h, uint32_t at) {
     }
     if (b.n != h->n) return LOST;
     move_to(g, end, &b, h);
+    g->weight = weight;
     if (stack_loop) line(g, end, "if (!again) break;");
     g->depth--;
     if (stack_loop) line(g, end, "}");
@@ -1683,6 +1735,9 @@ static Way uneven_loop(Gen *g, Held *h, uint32_t at, int takes, int change) {
     all_in_vars(g, h, at);
     mp_in_loop(g, h, at);
     forget_facts(h);
+    const int64_t weight = g->weight;
+    more_weight(g);
+    settle(g, h, at);
     for (int i = 0; i < h->n; i++) h->v[i].from = mark_of(at, AT_START, h->n - 1 - i);
     Held b = *h;
     line(g, at, "for (;;) {");
@@ -1711,6 +1766,7 @@ static Way uneven_loop(Gen *g, Held *h, uint32_t at, int takes, int change) {
         }
         move_to(g, end, &next, h);
     }
+    g->weight = weight;
     g->depth--;
     line(g, end, "}");
     *h = b;
@@ -1736,7 +1792,7 @@ static int loop_holds(Gen *g, const Held *h, uint32_t at) {
         dry.out = NULL;
         dry.trying++;
         Held b = {.n = least};
-        for (int i = 0; i < least; i++) b.v[i] = (Item){IN_VAR, i, at, 0};
+        for (int i = 0; i < least; i++) b.v[i] = item(IN_VAR, i, at, 0);
         Way way = walk(&dry, &b, at + 1, op->arg, false);
         if (op->kind == OP_LOOP && way == GOES_ON) want(&dry, &b, op->arg, 1), b.n--;
         unwrite(&dry, g->nlog);
@@ -1751,7 +1807,7 @@ static int loop_holds(Gen *g, const Held *h, uint32_t at) {
  * slow version, which has all of them there. */
 static void take_after(Gen *g, Held *h, uint32_t at) {
     line(g, at, "if (RARELY(L_LESS(1))) goto %s;", slow(g, h, at, true).s);
-    h->v[0] = (Item){IN_VAR, 0, at, mark_of(at, FROM_OP, 0)};
+    h->v[0] = item(IN_VAR, 0, at, mark_of(at, FROM_OP, 0));
     h->n = 1;
     if (g->vars < 1) g->vars = 1;
     line(g, at, "v0 = *--sp;");
@@ -1822,6 +1878,7 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
     if (loop && bold(g) && probe_pass(g, h, at, &takes, &change)) return uneven_loop(g, h, at, takes, change);
     if (loop) {
         leave_cell(g, h, at);
+        const int64_t weight = g->weight;
         int keep = bold(g) ? loop_holds(g, h, at) : 0;
         if (keep) {
             no_literals(g, h, at, false);
@@ -1829,6 +1886,9 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
                 if (h->v[i].kind == BLOCK) h->v[i].kind = NUMBER;
             flush_low(g, h, at, h->n - keep);
             all_in_vars(g, h, at);
+            more_weight(g);
+            settle(g, h, at);
+            g->weight = weight;
             for (int i = 0; i < h->n; i++) h->v[i].from = mark_of(at, AT_START, h->n - 1 - i);
         } else {
             flush(g, h, at);
@@ -1836,6 +1896,7 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
         const Held start = *h;
         forget_facts(h);
         mp_in_loop(g, h, at);
+        more_weight(g);
         line(g, at, op->kind == OP_LOOP ? "for (;;) {" : "do {");
         g->depth++;
         go_back(g, h, at, false);
@@ -1856,6 +1917,7 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
         } else {
             flush(g, h, op->arg);
         }
+        g->weight = weight;
         if (op->kind == OP_LOOP) line(g, op->arg, "if (!again) break;");
         g->depth--;
         if (op->kind == OP_LOOP) line(g, op->arg, "}");
@@ -1903,7 +1965,8 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
             Item var = new_var(g, &meet);
             var.at = at;
             var.from = mark_of(at, FROM_IF, i);
-            meet.v[meet.n++] = typed_var(g, var, marked(g, at, FROM_IF, i));
+            var = typed_var(g, var, marked(g, at, FROM_IF, i));
+            meet.v[meet.n++] = var.kind == IN_VAR ? with_node(g, var, new_node(g)) : var;
         }
         line(g, at, "if (%s) {", take(g, flag).s);
         for (int i = 0; i < 2; i++) {
@@ -1948,7 +2011,7 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
         /* The blocks are computed or do something unknown to the stack, but
          * which one it is can still be found without the stack. */
         parts = op->kind == OP_IF_ELSE ? 2 : 1;
-        Item second = parts == 2 ? pop(h) : (Item){NUMBER, 0, 0, 0}, first = pop(h);
+        Item second = parts == 2 ? pop(h) : item(NUMBER, 0, 0, 0), first = pop(h);
         if (op->kind == OP_CALL) {
             flush(g, h, at);
             line(g, at, "t = r_block(%u, %s);", (unsigned)at, expr(first).s);
@@ -2069,6 +2132,7 @@ static bool map_op(Gen *g, Held *h, uint32_t i) {
     make_plain(g, h, i, false, kind == OP_MAP_SET ? 1 : n, WIDE);
     if (g->fast && kind == OP_MAP_ADD && h->v[h->n - 2].kind == TEXT) make_plain_one(g, h, i, false, h->n - 2);
     const Held was = *h;
+    for (int k = 1; k <= n; k++) used_as_val(g, h->v[h->n - k]);
     h->n -= n;
     const Item *in = was.v + h->n, key = in[n - 1];
     Item got;
@@ -2126,11 +2190,11 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         switch ((OpKind)op->kind) {
         case OP_PUSH: {
             Val v = p->lits[op->arg];
-            PUSH((val_is_small(v) ? (Item){NUMBER, val_small(v), i, 0} : (Item){LITERAL, op->arg, i, 0}));
+            PUSH((val_is_small(v) ? item(NUMBER, val_small(v), i, 0) : item(LITERAL, op->arg, i, 0)));
             continue;
         }
         case OP_BLOCK:
-            PUSH(((Item){BLOCK, op->arg, i, 0}));
+            PUSH((item(BLOCK, op->arg, i, 0)));
             i = p->blocks[op->arg - 1].close;
             continue;
 
@@ -2158,7 +2222,11 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                 }
                 Item r = new_var(g, h);
                 r.from = a.from;
-                if (is_typed(a)) {
+                r.node = a.node, r.bare = a.bare, r.low = a.low;
+                if (r.bare) {
+                    g->bare_vars |= (uint64_t)1 << r.n;
+                    line(g, i, "%s = %s;", var_of(r).s, var_of(a).s);
+                } else if (is_typed(a)) {
                     r = typed_var(g, r, a.kind);
                     line(g, i, a.kind == TEXT ? "%s = t_keep(%s);" : "%s = %s;", var_of(r).s, var_of(a).s);
                 } else {
@@ -2199,16 +2267,16 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             uint32_t name = h->mp.known ? named(g, h->mp.pos) : 0;
             if (g->collect && h->mp.known) use_name(g, h->mp.pos);
             if (!name && fact(h) && !g->collect) {
-                PUSH(((Item){BLOCK, fact(h), i, 0}));
+                PUSH((item(BLOCK, fact(h), i, 0)));
                 continue;
             }
             if (name && i + 1 < p->nops && p->ops[i + 1].kind == OP_CALL && g->target[i + 1] == name) {
-                PUSH(((Item){BLOCK, name, i, 0})); /* proven, so there is no need to look */
+                PUSH((item(BLOCK, name, i, 0))); /* proven, so there is no need to look */
                 continue;
             }
             if (name) {
                 load_named(g, h, i, name);
-                PUSH(((Item){BLOCK, name, i, 0}));
+                PUSH((item(BLOCK, name, i, 0)));
                 continue;
             }
             int64_t n;
@@ -2216,7 +2284,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                 /* It is there to give a number a name, so it is as good as the number. */
                 if (own.s[0]) line(g, i, "SURE(%s == val_of_small(INT64_C(%lld)));", own.s, (long long)n);
                 else if (!h->cell.known) line(g, i, "SURE(tape_get(&R.tape, mp) == val_of_small(INT64_C(%lld)));", (long long)n);
-                PUSH(((Item){NUMBER, n, i, 0}));
+                PUSH((item(NUMBER, n, i, 0)));
                 continue;
             }
             int kind = marked(g, i, FROM_OP, 0);
@@ -2224,7 +2292,9 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                 line(g, i, "OWNED(%s, mp);", own.s);
                 Item r = typed_var(g, new_var(g, h), kind);
                 r.from = mark_of(i, FROM_OP, 0);
-                if (kind == IN_VAR) line(g, i, "%s = %s;", expr(r).s, own.s);
+                if (kind == IN_VAR) r = with_node(g, r, new_node(g));
+                if_bare(g, r, COST);
+                if (kind == IN_VAR) line(g, i, r.bare ? "%s = val_small(%s);" : "%s = %s;", var_of(r).s, own.s);
                 else line(g, i, "%s = %c_of(%s);", var_of(r).s, letter_of(kind), own.s);
                 PUSH(r);
                 continue;
@@ -2250,16 +2320,18 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                 continue;
             }
             load_cell(g, h, i, false);
-            Item r = new_var(g, h);
+            Item r = with_node(g, new_var(g, h), new_node(g));
             r.from = mark_of(i, FROM_OP, 0);
-            line(g, i, g->fast ? "%s = cell;" : cell_is_replaced(p, i) ? "%s = tape_take(&R.tape, mp);"
-                                              : "%s = val_keep(tape_get(&R.tape, mp));", expr(r).s);
+            if_bare(g, r, COST);
+            line(g, i, r.bare ? "%s = val_small(cell);" : g->fast ? "%s = cell;" : cell_is_replaced(p, i) ? "%s = tape_take(&R.tape, mp);"
+                                              : "%s = val_keep(tape_get(&R.tape, mp));", var_of(r).s);
             PUSH(r);
             continue;
         }
         case OP_SET: {
             WANT(1);
             Item a = pop(h);
+            used_as_val(g, a);
             if (g->collect && h->mp.known) add_name(g, h->mp.pos, a.kind == BLOCK ? (uint32_t)a.n : 0);
             note_store(g, h, a.kind == BLOCK ? (uint32_t)a.n : 0);
             const OwnName own = ranges_name(g->ranges, i);
@@ -2287,15 +2359,16 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             make_plain(g, h, i, false, 1, WIDE);
             Held was = *h;
             Item where = pop(h);
+            used_as_bare(g, where);
             g->moves = true;
             if (where.kind != NUMBER) mp_lost(h);
             else if (go) mp_to(h, where.n);
             else mp_by(h, where.n);
             if (!g->fast) line(g, i, "mp = r_%s(%u, mp, %s);", go ? "goto" : "move", at, expr(where).s);
             else if (where.kind == LITERAL) line(g, i, "goto %s;", slow(g, &was, i, false).s);
-            else if (go) line(g, i, "mp = val_small(%s);", expr(where).s);
-            else if (sure(g, i, NO_OVERFLOW)) line(g, i, "mp += val_small(%s);", expr(where).s);
-            else line(g, i, "FAST_MOVE(val_small(%s), %s);", expr(where).s, slow(g, &was, i, false).s);
+            else if (go) line(g, i, "mp = %s;", bare_expr(where).s);
+            else if (sure(g, i, NO_OVERFLOW)) line(g, i, "mp += %s;", bare_expr(where).s);
+            else line(g, i, "FAST_MOVE(%s, %s);", bare_expr(where).s, slow(g, &was, i, false).s);
             continue;
         }
         case OP_UP:
@@ -2383,16 +2456,16 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         h->n -= info->pops;
         const Item *in = was.v + h->n;
         /* A number that is always the same is as good as one that stands here. */
-        Item better[2];
+        Item better[2] = {0};
         int64_t n;
         if (g->fast && g->ranges && info->pops == 2 && in[1].kind == IN_VAR && ranges_always_with(g->ranges, i, &n)) {
             line(g, i, "SURE(%s == val_of_small(INT64_C(%lld)));", expr(in[1]).s, (long long)n);
             better[0] = in[0];
-            better[1] = (Item){NUMBER, n, in[1].at, 0};
+            better[1] = item(NUMBER, n, in[1].at, 0);
             in = better;
         }
         if (op->kind == OP_NEG && in[0].kind == NUMBER && in[0].n != VAL_SMALL_MIN) {
-            PUSH(((Item){NUMBER, -in[0].n, i, 0}));
+            PUSH((item(NUMBER, -in[0].n, i, 0)));
             continue;
         }
 
@@ -2405,7 +2478,18 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         /* a * b % n is one step, since a * b may well not be small. */
         Val by = op->kind == OP_MUL && i + 2 < to && op[1].kind == OP_PUSH && op[2].kind == OP_MOD
                      ? p->lits[op[1].arg] : VAL_ZERO;
-        if (val_is_small(by) && val_small(by) > 0 && !(g->fast && (in[0].kind == LITERAL || in[1].kind == LITERAL))) {
+        const bool one_step = val_is_small(by) && val_small(by) > 0 && !(g->fast && (in[0].kind == LITERAL || in[1].kind == LITERAL));
+        const bool low = g->fast && op->kind >= OP_ADD && op->kind <= OP_NEG && only_low(p, i, to);
+        if (g->fast && info->pushes == 1 && info->pops <= 2) {
+            for (int k = 0; k < info->pops; k++) better[k] = in[k];
+            in = better;
+            if (bare_op(g, &was, i, better, info->pops, got, low, one_step ? val_small(by) : 0)) {
+                PUSH(got[0]);
+                i += one_step ? 2 : 0;
+                continue;
+            }
+        }
+        if (one_step) {
             char first[32] = "f_mul_mod(";
             if (g->fast && sure(g, i, NO_OVERFLOW))
                 strcpy(first, ranges_fact(g->ranges, i + 2, FACT_NATURAL) && (val_small(by) & (val_small(by) - 1))
@@ -2420,7 +2504,6 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         /* Where the divisor is a power of two, the other number may have lost its high
          * bits, and be below 0 for that. */
         const bool power = in[1].kind == NUMBER && in[1].n > 0 && (in[1].n & (in[1].n - 1)) == 0;
-        const bool low = g->fast && op->kind >= OP_ADD && op->kind <= OP_NEG && only_low(p, i, to);
         bool natural = g->fast && (op->kind == OP_DIV || op->kind == OP_MOD) && in[0].kind != LITERAL && !power &&
                        in[1].kind != LITERAL && ranges_fact(g->ranges, i, FACT_ABOVE);
         if (natural && (in[1].kind != NUMBER || ranges_fact(g->ranges, i, FACT_NATURAL))) {
@@ -2815,17 +2898,23 @@ static void emit_version(Gen *g, bool fast, uint32_t from, uint32_t to) {
     Held h = {.n = e.takes, .mp = {.framed = g->block != 0}};
     g->fast = fast;
     g->copied = 0;
+    g->nodes = 0;
+    g->weight = 1;
     for (int i = 0; i < e.takes; i++) {
-        h.v[i] = (Item){IN_VAR, i, from - 1, mark_of(from - 1, AT_START, i)};
+        h.v[i] = item(IN_VAR, i, from - 1, mark_of(from - 1, AT_START, i));
         h.v[i] = typed_var(g, h.v[i], marked(g, from - 1, AT_START, i));
+        if (h.v[i].kind == IN_VAR) h.v[i] = with_node(g, h.v[i], new_node(g));
+        if_bare(g, h.v[i], COST);
+        if (fast) g->params[i] = h.v[i];
     }
     if (!g->block && g->start) {
         /* What restore() leaves out: the C compiler does more with numbers it sees. */
         const Rt *rt = &g->start->in.rt;
-        for (size_t i = start_on_stack(g->start); i < rt->sp; i++) h.v[h.n++] = (Item){NUMBER, val_small(rt->stack[i]), from, 0};
+        for (size_t i = start_on_stack(g->start); i < rt->sp; i++) h.v[h.n++] = item(NUMBER, val_small(rt->stack[i]), from, 0);
         mp_to(&h, rt->mp);
     }
     g->inside = g->nest = 0;
+    g->weight = 1;
     g->sure = g->regs;
     g->from = from;
     g->to = to;
@@ -2850,14 +2939,81 @@ static void emit_version(Gen *g, bool fast, uint32_t from, uint32_t to) {
     line(g, end, "return all; }");
 }
 
+/* True if the values that the function takes need no test. */
+static bool takes_all(Gen *g, uint32_t from, int takes) {
+    for (int i = 0; i < takes; i++)
+        if (marked(g, from - 1, AT_START, i) != IN_VAR) return false;
+    g->fast = true;
+    return !takes || (g->block && sure(g, g->p->blocks[g->block - 1].open, ALL_SMALL));
+}
+
+/* When the fast version has been written: can the slow one be a function of its
+ * own? The C compiler then sees how small the fast one is, and writes it right
+ * where it is called. That needs a fast version that is never left halfway. The
+ * slow one does not get back to it either. This loses nothing if only the depth
+ * decides, or if there are no loops. */
+static bool splits(Gen *g, uint32_t from, int takes) {
+    if (!g->regs || g->nexits || g->framed) return false;
+    if (takes_all(g, from, takes)) return true;
+    for (size_t i = 0; i < g->nplaces; i++)
+        if (g->places[i].back) return false;
+    return !g->again;
+}
+
+/* The start of a function, up to its first operation. */
+static void emit_variables(Gen *g, FILE *out, int takes, const char *more_vars, size_t more_len) {
+    fputs(" {\n    uint32_t t = 0;\n    bool again = false;\n", out);
+    fwrite(more_vars, 1, more_len, out);
+    if (!g->block) fputs("    const uint32_t depth = 0;\n", out);
+    else if (!g->regs) fputs("    const uint32_t depth = R.depth;\n", out);
+    if (!g->regs) fputs("    int64_t mp = R.mp;\n", out);
+    fputs("    Val cell;\n", out);
+    for (int i = takes; i < g->vars; i++) fprintf(out, "    Val v%d;\n", i);
+    for (int i = 0; i < 64; i++)
+        if (g->text_vars >> i & 1) fprintf(out, "    Text t%d;\n", i);
+    for (int i = 0; i < 64; i++)
+        if (g->wide_vars >> i & 1) fprintf(out, "    Wide n%d;\n", i);
+    for (int i = 0; i < 64; i++)
+        if (g->bare_vars >> i & 1) fprintf(out, "    int64_t i%d;\n", i);
+    /* The fast version has no tests for too many nested calls. */
+    /* A window that was made larger at the start stays where it is. */
+    g->opens |= g->wide;
+    if (g->wide || g->framed) fprintf(out, "    Near *%scell0 = R.tape.cell0;\n", g->framed ? "" : "const ");
+    if (g->framed) fprintf(out, "    enum { FRAME_LOW = %lld, FRAME_HIGH = %lld };\n", (long long)g->frame_low, (long long)g->frame_high);
+    if (g->wide) fprintf(out, "    const bool shallow = depth + %d < u_deepest;\n", g->deepest);
+    else fprintf(out, "    const bool shallow = depth <= PPMP_MAX_DEPTH - %d;\n", g->deepest);
+    if (!g->regs) fprintf(out, "    enum { STACKED = %d };\n    Val *sp, *bot, *lim;\n", g->stacked);
+}
+
+/* Writes the fast version for nobody, to find out which numbers are best bare. */
+static void weigh(Gen *g, uint32_t from, uint32_t to) {
+    FILE *out = g->out;
+    uint32_t (*tails)[2] = g->tails;
+    char *text = NULL;
+    size_t len = 0;
+    g->out = open_memstream(&text, &len);
+    if (!g->out) ppmp_fatal("out of memory");
+    g->tails = NULL;
+    g->nlinks = 0;
+    g->weighing = true;
+    emit_version(g, true, from, to);
+    g->weighing = g->again = false;
+    forget_exits(g, from, to);
+    if (fclose(g->out)) ppmp_fatal("out of memory");
+    free(text);
+    g->out = out;
+    g->tails = tails;
+    choose_bare(g);
+}
+
 /* Writes the body of a function. The variables come first, so the rest is kept
  * until their number is known. */
 static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32_t to) {
     int takes = g->regs ? g->effect[g->block].takes : 0;
     Item params[MAX_TAKES];
-    for (int i = 0; i < takes; i++) params[i] = (Item){IN_VAR, i, from, 0};
+    for (int i = 0; i < takes; i++) params[i] = item(IN_VAR, i, from, 0);
     char *text = NULL, *sweeps = NULL, *more_vars = NULL;
-    size_t len = 0, sweeps_len = 0, more_len = 0;
+    size_t len = 0, fast_len = 0, sweeps_len = 0, more_len = 0;
     bool done = false;
     if (from == to && !g->block) { /* there is no program */
         fprintf(out, "%s {}\n", head);
@@ -2874,17 +3030,21 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
         g->depth = 1;
         g->vars = takes;
         g->deepest = 0;
-        g->text_vars = g->wide_vars = 0;
-        g->wide = g->framed = false;
+        g->text_vars = g->wide_vars = g->bare_vars = 0;
+        g->wide = g->framed = g->again = g->split = false;
         if (to - from <= MAX_TWICE) {
             learn_texts(g, from, to);
+            weigh(g, from, to);
             g->stacked = g->wide = g->framed = false;
             emit_version(g, true, from, to);
+            g->split = splits(g, from, takes);
         }
-        fputs("\n    /* The same for all values. */\nslow:;\n", g->out);
+        if (fflush(g->out)) ppmp_fatal("out of memory");
+        fast_len = len;
+        if (!g->split) fputs("\n    /* The same for all values. */\nslow:;\n", g->out);
         g->depth = 1;
         emit_version(g, false, from, to);
-        fputs("\n    /* From the first to the second. */\n", g->out);
+        if (!g->split) fputs("\n    /* From the first to the second. */\n", g->out);
         g->depth = 1;
         done = write_exits(g);
         forget_exits(g, from, to);
@@ -2894,25 +3054,19 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
     }
 
     fwrite(sweeps, 1, sweeps_len, out);
-    fprintf(out, "%s {\n    uint32_t t = 0;\n    bool again = false;\n", head);
-    fwrite(more_vars, 1, more_len, out);
-    if (!g->block) fputs("    const uint32_t depth = 0;\n", out);
-    else if (!g->regs) fputs("    const uint32_t depth = R.depth;\n", out);
-    if (!g->regs) fputs("    int64_t mp = R.mp;\n", out);
-    fputs("    Val cell;\n", out);
-    for (int i = takes; i < g->vars; i++) fprintf(out, "    Val v%d;\n", i);
-    for (int i = 0; i < 64; i++)
-        if (g->text_vars >> i & 1) fprintf(out, "    Text t%d;\n", i);
-    for (int i = 0; i < 64; i++)
-        if (g->wide_vars >> i & 1) fprintf(out, "    Wide n%d;\n", i);
-    /* The fast version has no tests for too many nested calls. */
-    /* A window that was made larger at the start stays where it is. */
-    g->opens |= g->wide;
-    if (g->wide || g->framed) fprintf(out, "    Near *%scell0 = R.tape.cell0;\n", g->framed ? "" : "const ");
-    if (g->framed) fprintf(out, "    enum { FRAME_LOW = %lld, FRAME_HIGH = %lld };\n", (long long)g->frame_low, (long long)g->frame_high);
-    if (g->wide) fprintf(out, "    const bool shallow = depth + %d < u_deepest;\n", g->deepest);
-    else fprintf(out, "    const bool shallow = depth <= PPMP_MAX_DEPTH - %d;\n", g->deepest);
-    if (!g->regs) fprintf(out, "    enum { STACKED = %d };\n    Val *sp, *bot, *lim;\n", g->stacked);
+    if (g->split) {
+        const char *args = strchr(head, '(');
+        const char *name = args;
+        while (name[-1] != ' ') name--;
+        fprintf(out, "__attribute__((noinline)) %.*sslow%u%s", (int)(name - head), head, (unsigned)g->block, args);
+        emit_variables(g, out, takes, more_vars, more_len);
+        fputs("top:;\n", out);
+        fwrite(text + fast_len, 1, len - fast_len, out);
+        fprintf(out, "}\n\ninline ");
+        len = fast_len;
+    }
+    fputs(head, out);
+    emit_variables(g, out, takes, more_vars, more_len);
     int small = 0;
     g->fast = true;
     fputs("top:;\n    if (RARELY(!(shallow", out);
@@ -2922,11 +3076,21 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
         else params[small++] = params[i];
     }
     if (g->block && sure(g, g->p->blocks[g->block - 1].open, ALL_SMALL)) small = 0;
-    fprintf(out, " && (%s)))) goto slow;\n", all_small(params, small).s);
+    fprintf(out, " && (%s)))) ", all_small(params, small).s);
+    if (g->split) {
+        Effect e = g->effect[g->block];
+        fprintf(out, e.leaves ? "return slow%u(depth, mp" : "{ slow%u(depth, mp", (unsigned)g->block);
+        for (int i = 0; i < takes; i++) fprintf(out, ", v%d", i);
+        fputs(e.leaves ? ");\n" : "); return; }\n", out);
+    } else {
+        fputs("goto slow;\n", out);
+    }
     Item params_as[MAX_TAKES];
     for (int i = 0; i < takes; i++) {
         int kind = marked(g, from - 1, AT_START, i);
-        params_as[i] = (Item){kind, i, from, 0};
+        params_as[i] = item(kind, i, from, 0);
+        if (kind == IN_VAR && to - from <= MAX_TWICE) params_as[i] = g->params[i];
+        if (params_as[i].bare) fprintf(out, "    i%d = val_small(v%d);\n", i, i);
         if (kind != IN_VAR) fprintf(out, "    %c%d = %c_of(v%d);\n", letter_of(kind), i, letter_of(kind), i);
     }
     fputs("fast:;\n", out);
@@ -2934,7 +3098,7 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
         fputs("    if (RARELY(!f_frame(mp, FRAME_LOW, FRAME_HIGH, &cell0))) {\n", out);
         for (int i = 0; i < takes; i++) {
             Item it = params_as[i];
-            if (it.kind != IN_VAR) fprintf(out, "        v%d = %s;\n", i, expr(it).s);
+            if (it.kind != IN_VAR || it.bare) fprintf(out, "        v%d = %s;\n", i, expr(it).s);
         }
         fputs("        goto slow;\n    }\n", out);
     }
@@ -3177,8 +3341,10 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
         /* The same without counting on anything, under other names. */
         fputs("#define blocks xblocks\n#define run_block xrun_block\n#define program xprogram\n", out);
         for (uint32_t b = 1; b <= p->nblocks; b++)
-            fprintf(out, "#define b%u xb%u\n#define r%u xr%u\n#define g%u xg%u\n", (unsigned)b, (unsigned)b, (unsigned)b,
-                    (unsigned)b, (unsigned)b, (unsigned)b);
+            for (int i = 0; i < 4; i++) {
+                const char *name = (const char *[]){"b", "r", "g", "slow"}[i];
+                fprintf(out, "#define %s%u x%s%u\n", name, (unsigned)b, name, (unsigned)b);
+            }
         g.assume = false;
         memset(g.computes, 0, p->nblocks + 1);
         g.nnames = 0;

@@ -43,7 +43,8 @@ typedef enum {
     AND, OR, XOR, /* of their bits */
     DIV, MOD, /* a by the number n, which is above 0 */
     READ,       /* what event n loads, in a sweep that goes in order */
-    QUOT, REST, /* a by b, which a sweep in order makes sure is above 0 */
+    QUOT, REST, /* a by b, which a sweep in order makes sure is above 0. n is 1
+                 * if a is known to be below 0 at times */
     LESS, EQUAL, /* 1 or 0 */
     SELECT  /* b if a is not 0, or else c */
 } Kind;
@@ -262,12 +263,12 @@ static int equal(Sweep *s, int a, int b) {
 }
 static int by_path(Sweep *s, int a, int other);
 
-static int by_number(Sweep *s, Kind kind, int a, int b) {
+static int by_number(Sweep *s, Kind kind, int a, int b, bool below) {
     int64_t m = s->nodes[b].n;
     if (!is_number(s, b) && s->ordered) {
         if (s->nevents == MAX_EVENTS) return fail(s);
         s->events[s->nevents++] = (Event){.what = POSITIVE, .place = -1, .value = by_path(s, b, number(s, 1)), .when = -1, .kept = -1};
-        return add_node(s, (Node){kind == DIV ? QUOT : REST, a, b, -1, 0});
+        return add_node(s, (Node){kind == DIV ? QUOT : REST, a, b, -1, below});
     }
     if (!is_number(s, b) || m < 1) return fail(s);
     if (is_number(s, a)) {
@@ -378,6 +379,11 @@ static bool apart(const Sweep *s, int i, int j) {
 }
 
 static const Ranges *known_ranges;
+
+/* Is it known of the division at `at` that what it divides is below 0 at times? */
+static bool below_at_times(uint32_t at) {
+    return known_ranges && ranges_fact(known_ranges, at, FACT_ABOVE) && !ranges_fact(known_ranges, at, FACT_NATURAL);
+}
 
 /* The place that a pass finds at a position. A cell that is a C variable has to
  * be known by its number here, or it would be looked for on the tape. */
@@ -571,8 +577,8 @@ static void run(Sweep *s, Pass *pass, uint32_t from, uint32_t to) {
         case OP_ADD: b = POP(), a = POP(); PUSH(add(s, a, b)); break;
         case OP_SUB: b = POP(), a = POP(); PUSH(sub(s, a, b)); break;
         case OP_MUL: b = POP(), a = POP(); PUSH(mul(s, a, b)); break;
-        case OP_DIV: b = POP(), a = POP(); PUSH(by_number(s, DIV, a, b)); break;
-        case OP_MOD: b = POP(), a = POP(); PUSH(by_number(s, MOD, a, b)); break;
+        case OP_DIV: b = POP(), a = POP(); PUSH(by_number(s, DIV, a, b, below_at_times(i))); break;
+        case OP_MOD: b = POP(), a = POP(); PUSH(by_number(s, MOD, a, b, below_at_times(i))); break;
         case OP_AND:
         case OP_OR:
         case OP_XOR:
@@ -697,7 +703,7 @@ static int simplify(Sweep *s, Facts *f, int a) {
         case LESS: r = less(s, x, y); break;
         case EQUAL: r = equal(s, x, y); break;
         case SELECT: r = choose(s, x, y, z); break;
-        case DIV: case MOD: r = by_number(s, n.kind, x, number(s, n.n)); break;
+        case DIV: case MOD: r = by_number(s, n.kind, x, number(s, n.n), false); break;
         default: r = add_node(s, (Node){n.kind, x, y, z, n.n}); break;
         }
     }
@@ -1360,8 +1366,8 @@ static Name compute(Sweep *s, int depth, char part, int a) {
     case AND: line(s, depth, "const int64_t %s = %s & %s;", r.s, x.s, y.s); break;
     case OR: line(s, depth, "const int64_t %s = %s | %s;", r.s, x.s, y.s); break;
     case XOR: line(s, depth, "const int64_t %s = %s ^ %s;", r.s, x.s, y.s); break;
-    case QUOT: line(s, depth, "const int64_t %s = w_div(%s, %s);", r.s, x.s, y.s); break;
-    case REST: line(s, depth, "const int64_t %s = w_mod(%s, %s);", r.s, x.s, y.s); break;
+    case QUOT: line(s, depth, "const int64_t %s = w_div%s(%s, %s);", r.s, n.n ? "_signed" : "", x.s, y.s); break;
+    case REST: line(s, depth, "const int64_t %s = w_mod%s(%s, %s);", r.s, n.n ? "_signed" : "", x.s, y.s); break;
     case DIV: line(s, depth, "const int64_t %s = w_div_by(%s, INT64_C(%lld));", r.s, x.s, (long long)n.n); break;
     case MOD: line(s, depth, "const int64_t %s = w_mod_by(%s, INT64_C(%lld));", r.s, x.s, (long long)n.n); break;
     case LESS: line(s, depth, "const int64_t %s = %s < %s ? 2 : 0;", r.s, x.s, y.s); break;
