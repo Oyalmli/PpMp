@@ -30,6 +30,7 @@ PPMP_FN void ppmp_destroy(Rt *rt) {
     ppmp_free(rt->out, PPMP_OUT_CAP);
     ppmp_free(rt->in, rt->in_cap);
     tape_free(&rt->tape);
+    map_free(&rt->map);
     memset(rt, 0, sizeof *rt);
 }
 
@@ -211,6 +212,36 @@ PPMP_FN int ppmp_length(Rt *rt) {
     if (val_is_neg(t)) return ppmp_fail(rt, err_text);
     TOP(0) = val_from_u64(val_text_len(t));
     val_drop(t);
+    return PPMP_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* The map                                                             */
+/* ------------------------------------------------------------------ */
+
+PPMP_FN int ppmp_map_get(Rt *rt) {
+    NEED(1);
+    Val key = TOP(0);
+    TOP(0) = val_keep(map_get_any(&rt->map, key));
+    val_drop(key);
+    return PPMP_OK;
+}
+
+PPMP_FN int ppmp_map_set(Rt *rt) {
+    NEED(2);
+    Val key = TOP(0);
+    map_set_any(&rt->map, key, TOP(1));
+    val_drop(key);
+    rt->sp -= 2;
+    return PPMP_OK;
+}
+
+PPMP_FN int ppmp_map_add(Rt *rt) {
+    NEED(2);
+    Val key = TOP(0);
+    TOP(1) = map_add_any(&rt->map, key, TOP(1));
+    val_drop(key);
+    rt->sp--;
     return PPMP_OK;
 }
 

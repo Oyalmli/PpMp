@@ -117,6 +117,7 @@ typedef struct State {
 
     uint32_t fills;  /* stores into cells the pass had not looked at */
     uint32_t maybe;  /* stores into cells that may or may not be in use */
+    uint32_t maps;   /* stores in the map under keys that may be new */
     uint32_t writes; /* stores of any kind */
 } State;
 
@@ -137,6 +138,7 @@ enum {
     R_HEIGHT,     /* unknown: the height after a pass, see why */
     R_MP,         /* unknown: MP after a pass, see why */
     R_MAYBE,      /* unknown: moves MP by b, storing in cells it read first */
+    R_MAP,        /* unknown: stores in the map under keys that may be new */
     R_TANGLED,    /* unknown: it did not settle */
     R_BUDGET,     /* unknown: out of steps */
     R_CALL,       /* block, bounded: changes the height by a and MP by b */
@@ -168,7 +170,7 @@ enum { SUM_NEVER, SUM_KNOWN, SUM_ANY };
 typedef struct Summary {
     uint8_t kind;
     int64_t dh, depth, dm;
-    bool dm_known, writes, fills, maybe;
+    bool dm_known, writes, fills, maybe, maps;
 } Summary;
 
 typedef struct Frame {
@@ -517,10 +519,11 @@ static AV mp_value(An *an, const State *S) {
 /* Everything may have changed. */
 static void havoc(An *an, State *S, uint8_t kind, uint32_t op) {
     if (S->dead) return;
-    uint32_t fills = S->fills + 1, maybe = S->maybe, writes = S->writes + 1;
+    uint32_t fills = S->fills + 1, maybe = S->maybe, maps = S->maps, writes = S->writes + 1;
     st_unknown(an, S, kind, op);
     S->fills = fills;
     S->maybe = maybe;
+    S->maps = maps;
     S->writes = writes;
 }
 
@@ -592,6 +595,7 @@ static void join(An *an, State *A, State *B, uint8_t kind, uint32_t op) {
     A->rest_zero = az && bz;
     if (B->fills > A->fills) A->fills = B->fills;
     if (B->maybe > A->maybe) A->maybe = B->maybe;
+    if (B->maps > A->maps) A->maps = B->maps;
     if (B->writes > A->writes) A->writes = B->writes;
     st_free(B);
 }
@@ -1039,7 +1043,7 @@ static bool widen(An *an, Visit *vs, State *J, State *B) {
 typedef struct Ends {
     uint32_t hbase0, mbase0, hbase1, mbase1;
     int64_t hoff0, moff0, hoff1, moff1;
-    uint32_t fills, maybe;
+    uint32_t fills, maybe, maps;
 } Ends;
 
 static void ends_start(Ends *e, const State *J) {
@@ -1049,6 +1053,7 @@ static void ends_start(Ends *e, const State *J) {
     e->moff0 = J->moff;
     e->fills = J->fills;
     e->maybe = J->maybe;
+    e->maps = J->maps;
 }
 
 static void ends_end(Ends *e, const State *B) {
@@ -1058,6 +1063,7 @@ static void ends_end(Ends *e, const State *B) {
     e->moff1 = B->moff;
     e->fills = B->fills - e->fills;
     e->maybe = B->maybe - e->maybe;
+    e->maps = B->maps - e->maps;
 }
 
 /* Says what one pass does, from where it started and ended and from how
@@ -1112,6 +1118,9 @@ static void classify(An *an, const Visit *vs, const Ends *e, Finding *f) {
         f->answer = MEM_UNKNOWN;
         f->code = R_MAYBE;
         f->b = dm;
+    } else if (e->maps) {
+        f->answer = MEM_UNKNOWN;
+        f->code = R_MAP;
     } else {
         f->answer = MEM_BOUNDED;
         f->code = d < 0 ? R_TAKES : dm ? R_MOVES : R_SAME;
@@ -1156,7 +1165,7 @@ static bool sum_eq(const Summary *a, const Summary *b) {
     if (a->kind != SUM_KNOWN) return true;
     return a->dh == b->dh && a->depth == b->depth && a->dm_known == b->dm_known &&
            a->dm == b->dm && a->writes == b->writes && a->fills == b->fills &&
-           a->maybe == b->maybe;
+           a->maybe == b->maybe && a->maps == b->maps;
 }
 
 /* A block calling itself with work left to do: goes on from what one call
@@ -1184,6 +1193,7 @@ static void apply_summary(An *an, State *S, const Summary *s, uint32_t pc) {
     }
     if (s->fills) S->fills++;
     if (s->maybe) S->maybe++;
+    if (s->maps) S->maps++;
 }
 
 static void call(An *an, State *S, AV target, uint32_t pc) {
@@ -1260,10 +1270,11 @@ static void translate(An *an, State *S, const State *S0, const State *J,
     }
     int64_t dh = E->hoff - start->hoff0, depth = start->hoff0 - E->hmin;
     if (depth > WIN_MAX / 2 || depth + dh > WIN_MAX / 2) {
-        uint32_t fills = S0->fills + 1, writes = S0->writes + 1;
+        uint32_t fills = S0->fills + 1, writes = S0->writes + 1, maps = S0->maps + (E->maps - J->maps);
         st_unknown(an, S, W_RECURSION, op);
         S->fills = fills;
         S->writes = writes;
+        S->maps = maps;
         return;
     }
     st_copy(S, S0);
@@ -1299,6 +1310,7 @@ static void translate(An *an, State *S, const State *S0, const State *J,
     if (S->dead) return;
     S->fills = S0->fills + (E->fills - J->fills);
     S->maybe = S0->maybe + (E->maybe - J->maybe);
+    S->maps = S0->maps + (E->maps - J->maps);
     S->writes = S0->writes + (E->writes - J->writes);
 }
 
@@ -1365,6 +1377,7 @@ static void block_visit(An *an, State *S, uint32_t k, bool tail) {
             got.writes = E.writes != writes0;
             got.fills = E.fills != ends.fills;
             got.maybe = E.maybe != ends.maybe;
+            got.maps = E.maps != ends.maps;
             /* After rounds that move the height or MP, where a call ends
              * depends on how many rounds it took. */
             if (fr.tail_h) got.kind = SUM_ANY;
@@ -1393,10 +1406,11 @@ static void block_visit(An *an, State *S, uint32_t k, bool tail) {
     if (!settled) {
         f.answer = MEM_UNKNOWN;
         f.code = an->gave_up ? R_BUDGET : R_TANGLED;
-        uint32_t fills = S0.fills + 1, writes = S0.writes + 1;
+        uint32_t fills = S0.fills + 1, writes = S0.writes + 1, maps = S0.maps + 1;
         st_unknown(an, S, an->gave_up ? W_BUDGET : W_TANGLED, bl->open);
         S->fills = fills;
         S->writes = writes;
+        S->maps = maps;
     } else if (!widened) {
         /* The usual case: the block does not call itself. */
         if (E.dead) {
@@ -1817,6 +1831,20 @@ static void run(An *an, State *S, uint32_t from, uint32_t to) {
             break;
         }
 
+        /* What the map has is not followed, only whether it may get longer. */
+        case OP_MAP_GET:
+            pop(an, S);
+            push(S, sym(an, false));
+            break;
+        case OP_MAP_SET:
+        case OP_MAP_ADD:
+            if (ensure(an, S, 2)) {
+                AV key = pop(an, S), v = pop(an, S);
+                if (!is_zero(v) && !is_const(key)) S->maps++;
+                if (op->kind == OP_MAP_ADD) push(S, sym(an, false));
+            }
+            break;
+
         case OP_BLOCK:
             push(S, K((int64_t)op->arg));
             pc = p->blocks[op->arg - 1].close;
@@ -1997,6 +2025,9 @@ static void reason_text(const An *an, const Finding *f, bool block, char *buf, s
         break;
     case R_MAYBE:
         snprintf(buf, n, "each pass moves MP %s %lld and stores into cells that may or may not be in use already", dir, b);
+        break;
+    case R_MAP:
+        snprintf(buf, n, "each %s may store in the map under a new key", unit);
         break;
     case R_TANGLED:
         snprintf(buf, n, "the code is too tangled to follow");

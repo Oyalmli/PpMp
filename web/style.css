@@ -170,12 +170,12 @@
 @layer components {
   .code {
     --th-comment: oklch(0.6 0 0); --th-string: oklch(0.45 0.1 240); --th-number: var(--foreground);
-    --th-operator: oklch(0.55 0.13 75); --th-variable: oklch(0.53 0.15 130); --th-property: oklch(0.52 0.1 182);
+    --th-operator: oklch(0.55 0.13 75); --th-variable: oklch(0.53 0.15 130); --th-property: oklch(0.52 0.1 182); --th-type: oklch(0.56 0.15 45);
     --th-keyword: oklch(0.52 0.24 293); --th-function: oklch(0.55 0.21 354);
   }
   .dark .code {
     --th-comment: oklch(0.6 0 0); --th-string: #b8e6fe; --th-number: var(--foreground);
-    --th-operator: #ffd230; --th-variable: #bbf451; --th-property: #5eead4;
+    --th-operator: #ffd230; --th-variable: #bbf451; --th-property: #5eead4; --th-type: #ffa36b;
     --th-keyword: #c4b4ff; --th-function: #fda5d5;
   }
   .th-comment { color: var(--th-comment); }
@@ -184,6 +184,7 @@
   .th-operator { color: var(--th-operator); }
   .th-variable { color: var(--th-variable); }
   .th-property { color: var(--th-property); }
+  .th-type { color: var(--th-type); }
   .th-keyword { color: var(--th-keyword); }
   .th-function { color: var(--th-function); }
   /* The operation that runs next, and the ones with a breakpoint. */

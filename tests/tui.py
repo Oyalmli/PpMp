@@ -336,6 +336,49 @@ def test_showing_text_and_hexadecimal():
     eq(t.cells()["0"], "[682312]")
 
 
+def test_the_map():
+    t = View()
+    t.enter("5 6s")
+    assert "-- map" not in t.text()  # a program without a map has no use for it
+    t.enter('7 "pear"S 3 12S', '4 "a long name"S 9 1000000S')
+    t.send("\td")
+    t.until("as text")
+    t.send("\t")
+    t.settle()
+    def shown():
+        return [re.sub(r"  +", " ", row).strip() for row in t.part("map") if row.strip()]
+    def of(key):
+        return [row.split()[-1] for row in shown() if row.startswith(key)]
+    eq(of('"pear"'), ["7"])
+    eq(len(shown()), 4)
+    t.enter('2 "pear"A')
+    eq((of('"pear"'), t.stack()[0]), (["9"], '"\\t"'))
+    t.enter(".back 1")
+    eq(of('"pear"'), ["7"])
+    t.enter(".undo")
+    eq(of('"pear"'), ["7"])
+    t.enter('0 "pear"S')
+    eq((of('"pear"'), len(shown())), ([], 3))
+    t.enter(".undo")
+    eq(of('"pear"'), ["7"])
+    t.enter(".map 13")
+    eq(len(shown()), 3)
+    has(t.text(), "map, 4 keys")
+    t.enter('.map "pear"')
+    has(t.message(), '"pear" has')
+    t.enter(".map")
+    has(t.message(), ".map takes a key")
+    # The key in use is always in the window.
+    t.send("\tdd")
+    t.until("memory  ")
+    t.send("\t")
+    t.enter(".follow", "300[::*:S1-:]$", "1 40000S")
+    has(t.text(), "map, 304 keys")
+    has(t.rows()[t.text().split("\n").index(next(r for r in t.rows() if "-- map" in r)) + 1], "40000")
+    t.enter(".reset")
+    assert "-- map" not in t.text()
+
+
 def test_editing_a_cell():
     t = View()
     t.enter("5s")
@@ -765,6 +808,8 @@ def random_keys(seed):
             time.sleep(0.2)
             t.settle()
     has(t.text(), "-- prompt")
+    time.sleep(0.5)  # a version saved above may still be on its way in, which would start over
+    t.settle()
     t.enter("\x15.reset", "1234 5678*p")
     has(t.output(), "7006652")
     t.close()

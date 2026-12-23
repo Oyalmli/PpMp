@@ -57,8 +57,12 @@ def body(rng, depth, height):
             if out[-1] in "gm":
                 height += 1
         elif pick < 0.70 and height >= 1:
-            out.append(rng.choice("jtx"))
-            height -= 1
+            out.append(rng.choice(["j", "t", "x", "7S", ":G", "G$", "1zA$"]))
+            height -= out[-1] != ":G"
+            height += out[-1] == ":G"
+        elif pick < 0.72 and height >= 2:
+            out.append(rng.choice("SA"))
+            height -= 1 if out[-1] == "A" else 2
         elif pick < 0.74:
             out.append("n")
             height += 1
@@ -282,9 +286,12 @@ def replay(head, records):
         height += len(rec.get("push", [])) - rec.get("pop", 0)
         if "mp" in rec:
             mp = int(rec["mp"], 16)
+        if "map" in rec and rec["map"][1] != "0x0":
+            for v in open_visits.values():
+                v["keys"].append((len(v["passes"]), rec["map"][0]))
         nxt = rec["next"]
         if t in ("[", "("):
-            v = {"passes": [], "ended": False, "at": (height, mp)}
+            v = {"passes": [], "keys": [], "ended": False, "at": (height, mp)}
             loops.setdefault(i, []).append(v)
             open_visits[i] = v
         elif t in ("]", ")"):
@@ -334,6 +341,12 @@ def one(rng, path):
             continue
         if op["text"] in ("[", "("):
             bad = check_loop(said[where], loops.get(i, []))
+            stores = sum(o["text"] in "SA" for o in ops)
+            for v in loops.get(i, []):
+                # After the first passes, a store in the map has the same key each time.
+                late = {k for n, k in v["keys"] if n >= 20}
+                if "each pass" in said[where] and "map" not in said[where] and len(late) > 4 * stores + 4:
+                    bad.append("it stored under %d keys" % len(late))
         elif op["text"] == "{":
             bad = check_block(said[where], calls.get(i, []))
         else:

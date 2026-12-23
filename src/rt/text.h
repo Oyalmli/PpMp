@@ -460,3 +460,54 @@ PPMP_HOT bool t_prepend(uint32_t at, Text rest, Val c, Text *out) {
     *out = t_join_long(&byte, 1, VAL_ZERO, rest.p, rest.n, rest.own, at);
     return true;
 }
+
+/* ---- texts as keys of the map ---- */
+
+/* A text of up to 7 bytes is a small number, and those are quick to find. The
+ * operations below take the text, but not if they return false. */
+PPMP_HOT bool t_key(Text t, Val *out) {
+    if (!t.p) {
+        *out = t.n;
+        return true;
+    }
+    if (t.n > 7) return false;
+    *out = val_of_small((int64_t)t_load(t.p, t.n));
+    return true;
+}
+/* What the map has for t. This one does not take it, and gives no count. */
+__attribute__((noinline)) PPMP_FN Val t_map_look_long(Text t) {
+    const Val k = t_val(t_keep(t)), v = map_get_any(&R.map, k);
+    val_drop(k);
+    return v;
+}
+PPMP_HOT Val t_map_look(Text t) {
+    Val k;
+    return PPMP_USUAL(t_key(t, &k)) ? map_get(&R.map, k) : t_map_look_long(t);
+}
+__attribute__((noinline)) PPMP_FN void t_map_set_long(Text t, Val v) {
+    const Val k = t_val(t);
+    map_set_any(&R.map, k, v);
+    val_drop(k);
+}
+PPMP_HOT void t_map_set(Text t, Val v) {
+    Val k;
+    if (!PPMP_USUAL(t_key(t, &k))) {
+        t_map_set_long(t, v);
+        return;
+    }
+    if (val_is_small(v)) map_set(&R.map, k, v);
+    else map_set_any(&R.map, k, v);
+    t_drop(t);
+}
+__attribute__((noinline)) PPMP_FN bool t_map_add_long(Val n, Text t, Val *out) {
+    const Val k = t_val(t_keep(t));
+    const bool ok = f_map_add_any(n, k, out);
+    val_drop(k);
+    return ok;
+}
+PPMP_HOT bool t_map_add(Val n, Text t, Val *out) {
+    Val k;
+    if (!(PPMP_USUAL(t_key(t, &k)) ? f_map_add(n, k, out) : t_map_add_long(n, t, out))) return false;
+    t_drop(t);
+    return true;
+}

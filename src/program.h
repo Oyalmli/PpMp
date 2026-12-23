@@ -18,6 +18,8 @@ typedef enum {
     OP_GET, OP_SET, OP_CLEAR, OP_WHERE, OP_GOTO, OP_UP, OP_DOWN, OP_MOVE,
     OP_MOVE_CELL,
 
+    OP_MAP_GET, OP_MAP_SET, OP_MAP_ADD,
+
     OP_BLOCK,     /* {  arg is the block number */
     OP_RETURN,    /* }  arg is the block number */
     OP_CALL,      /* @ */

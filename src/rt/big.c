@@ -972,6 +972,17 @@ PPMP_FN bool val_eq(Val a, Val b) {
     return i == x->len;
 }
 
+PPMP_FN uint64_t val_hash(Val v) {
+    Big *b = val_big(v);
+    const Limb *d = big_limbs(b);
+    uint64_t h = b->neg + 1;
+    for (uint32_t i = 0; i < b->len; i++) {
+        h = (h ^ limb(d + i)) * 0x9e3779b97f4a7c15ull;
+        h ^= h >> 32;
+    }
+    return h;
+}
+
 PPMP_FN uint64_t val_bit_len(Val v) {
     if (val_is_small(v)) {
         int64_t s = val_small(v);

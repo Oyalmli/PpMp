@@ -2,7 +2,7 @@
 // What the page shows is in `ui`, and the page reads it through `useUi`.
 import { useSyncExternalStore } from "react";
 import { Scene } from "./scene.js";
-import { fromHex, visible } from "./values.js";
+import { fromHex, label, visible } from "./values.js";
 
 const data = JSON.parse(document.getElementById("data").textContent);
 export const examples = data.examples;
@@ -297,14 +297,14 @@ export async function breakAt(cursor) {
 // ---------------------------------------------------------- reading a value
 
 /** Reads a value in full, to show in a dialog: {index} or {cell}. */
-export async function readValue({ index, cell }) {
+export async function readValue({ index, cell, key }) {
   await halt();
-  const inCell = cell !== undefined, { state } = ui;
-  const i = inCell ? BigInt(cell) - BigInt(state.mp) : BigInt(state.sp - 1 - index);
-  const v = await ask("full", { cell: inCell, i });
+  const { state } = ui, where = key !== undefined ? "map" : cell !== undefined ? "cell" : "stack";
+  const i = where === "map" ? BigInt(key) : where === "cell" ? BigInt(cell) - BigInt(state.mp) : BigInt(state.sp - 1 - index);
+  const v = await ask("full", { where, i });
   const n = v.digits && v.digits.length - (v.neg ? 1 : 0), bytes = fromHex(v.text);
   set({ value: {
-    title: inCell ? `Cell ${cell}` : i === 0n ? "Top of the stack" : `Stack, ${i} below the top`,
+    title: where === "map" ? `Map, key ${label(state.map[key][0], ui.labels, 28)}` : where === "cell" ? `Cell ${cell}` : i === 0n ? "Top of the stack" : `Stack, ${i} below the top`,
     size: n ? `As a number, ${n.toLocaleString("en")} digit${n === 1 ? "" : "s"}` : "As a number",
     number: v.digits ?? `${v.neg ? "-" : ""}about 2^${v.bits - 1}, which is too long to write out`,
     text: v.neg ? "A negative number is not text." : !v.bytes ? "Empty text." :
@@ -346,10 +346,10 @@ async function idle() {
 }
 
 /** Starts the interpreter and draws in these elements of the page. */
-export async function start({ canvas, places, outputAt, theme }) {
+export async function start({ canvas, places, placeOf, theme }) {
   try {
     kinds = await startWorker();
-    scene = new Scene(canvas, places, kinds, outputAt);
+    scene = new Scene(canvas, places, kinds, placeOf);
   } catch (e) {
     console.error(e);
     return set({ failed: `The visualizer cannot start in this browser: ${e.message}. It needs WebAssembly and WebGL 2.` });

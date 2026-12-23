@@ -148,6 +148,7 @@ PPMP_FN uint64_t val_bit_len(Val v); /* bits in the magnitude */
  * caller frees with ppmp_free(p, *cap). */
 PPMP_FN char *val_to_dec(Val v, size_t *len, size_t *cap);
 PPMP_FN Val val_from_dec(const char *digits, size_t n, bool neg);
+PPMP_FN uint64_t val_hash(Val v); /* of a large number */
 /* Hexadecimal with a 0x prefix and a leading - for negative numbers, as the
  * trace wants it. Same ownership as val_to_dec. */
 PPMP_FN char *val_to_hex(Val v, size_t *len, size_t *cap);
@@ -315,6 +316,102 @@ PPMP_FN void tape_copy(Tape *dst, const Tape *src);
 PPMP_FN bool tape_next(const Tape *t, size_t *at, Row *row); /* as far_next */
 
 /* ------------------------------------------------------------------ */
+/* The map                                                             */
+/* ------------------------------------------------------------------ */
+
+/* See map.c. */
+typedef struct MapSlot {
+    Val key, v;
+} MapSlot;
+typedef struct Map {
+    MapSlot *slots;
+    uint64_t *tags; /* a byte for each slot, 8 slots in each number */
+    size_t nslots;  /* a power of two, or 0 */
+    size_t used;    /* slots that have a key, those with 0 included */
+    size_t steps;   /* groups passed by when adding keys, since the last rebuild */
+    uint64_t mix;   /* for the hash, and shift is 64 - log2(nslots / 8) */
+    int shift;
+    /* The value used last and its key, which is small, or NULL. What is stored
+     * often goes where the program has just looked. */
+    Val last_key;
+    Val *last;
+} Map; /* all 0 is an empty one */
+
+/* These borrow the key, and hold on to it if they need it. */
+__attribute__((noinline)) PPMP_FN Val map_get_any(const Map *m, Val key); /* borrowed */
+__attribute__((noinline)) PPMP_FN void map_set_any(Map *m, Val key, Val v); /* takes v */
+/* Adds n, which it takes, to the value of the key. The sum has a count of its own. */
+__attribute__((noinline)) PPMP_FN Val map_add_any(Map *m, Val key, Val n);
+PPMP_FN void map_free(Map *m);
+PPMP_FN void map_copy(Map *dst, const Map *src); /* dst is uninitialised */
+/* Goes through the keys in no special order: start with *at = 0 and call it
+ * until it returns false. */
+PPMP_FN bool map_next(const Map *m, size_t *at, MapSlot **s);
+
+/* A number for a key that does not hold on to it. Keys that are equal have the
+ * same one, and others most likely not. */
+static inline uint64_t map_id(Val key) { return val_is_small(key) ? key : val_hash(key) | 1; }
+
+/* A tag is 0 for a slot without a key, and else 0x80 and 7 bits of the hash. */
+#define MAP_GROUP 8
+#define MAP_ONES 0x0101010101010101ull
+#define MAP_TOPS (MAP_ONES << 7)
+typedef struct MapPlace {
+    uint64_t tag; /* 8 times the same */
+    size_t group;
+} MapPlace;
+/* For the tag it mixes two parts of the hash, see far_tag. */
+PPMP_HOT MapPlace map_place_of(const Map *m, uint64_t hash) {
+    return (MapPlace){(((hash ^ hash << 13) >> 35 & 0x7f) | 0x80) * MAP_ONES, (size_t)(hash >> m->shift)};
+}
+PPMP_HOT MapPlace map_place(const Map *m, Val key) { /* of a small number */
+    return map_place_of(m, (uint64_t)val_small(key) * m->mix);
+}
+/* The tags of a group that may be equal to `tag`, as the highest bit of each. A
+ * wrong one is possible, a missing one not. */
+PPMP_HOT uint64_t map_match(uint64_t tags, uint64_t tag) {
+    uint64_t x = tags ^ tag;
+    return (x - MAP_ONES) & ~x & MAP_TOPS;
+}
+PPMP_HOT size_t map_first(uint64_t bits) { return (size_t)__builtin_ctzll(bits) / 8; }
+
+/* Where the value of a small key is, or NULL if the map does not have the key. */
+PPMP_HOT Val *map_look(Map *m, Val key) {
+    if (__builtin_expect(!m->nslots, 0)) return NULL;
+    const MapPlace at = map_place(m, key);
+    /* The key is mostly there, so do not wait for the tags to say so. */
+    __builtin_prefetch(&m->slots[at.group * MAP_GROUP]);
+    size_t group = at.group;
+    for (size_t passed = 1;; group = (group + passed++) & (m->nslots / MAP_GROUP - 1)) {
+        for (uint64_t match = map_match(m->tags[group], at.tag); match; match &= match - 1) {
+            MapSlot *s = &m->slots[group * MAP_GROUP + map_first(match)];
+            if (__builtin_expect(s->key == key, 1)) return &s->v;
+        }
+        if (__builtin_expect((~m->tags[group] & MAP_TOPS) != 0, 1)) return NULL;
+    }
+}
+PPMP_HOT Val map_get(Map *m, Val key) { /* of a small key, borrowed */
+    Val *v = map_look(m, key);
+    if (!v) return VAL_ZERO;
+    m->last_key = key;
+    m->last = v;
+    return *v;
+}
+/* Stores a small number under a small key. */
+PPMP_HOT void map_set(Map *m, Val key, Val v) {
+    if (m->last_key == key && m->last && PPMP_USUAL(val_is_small(*m->last))) *m->last = v;
+    else map_set_any(m, key, v);
+}
+/* Adds two small numbers, if the key is there and the sum is small. */
+PPMP_HOT bool map_add(Map *m, Val key, Val n, Val *sum) {
+    Val *v = map_look(m, key);
+    if (__builtin_expect(!v, 0) || !PPMP_USUAL(val_is_small(*v) && val_is_small(n))) return false;
+    if (__builtin_add_overflow((int64_t)*v, (int64_t)n, (int64_t *)sum)) return false;
+    *v = *sum;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* Runtime state                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -341,6 +438,7 @@ typedef struct Rt {
 
     Tape tape;
     int64_t mp;
+    Map map;
 
     uint64_t rng;   /* SplitMix64 state */
     uint32_t depth; /* nested calls */
@@ -530,6 +628,10 @@ PPMP_HOT int ppmp_down(Rt *rt) { /* v */
 }
 PPMP_FN int ppmp_move(Rt *rt);      /* j */
 PPMP_FN int ppmp_move_cell(Rt *rt); /* J */
+
+PPMP_FN int ppmp_map_get(Rt *rt); /* G */
+PPMP_FN int ppmp_map_set(Rt *rt); /* S */
+PPMP_FN int ppmp_map_add(Rt *rt); /* A */
 
 PPMP_FN int ppmp_join(Rt *rt);    /* & */
 PPMP_FN int ppmp_length(Rt *rt);  /* l */

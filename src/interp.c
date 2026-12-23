@@ -127,6 +127,7 @@ void interp_trace(Interp *in, TraceFn fn, void *ctx) {
 typedef struct Before {
     int64_t mp;
     uint32_t depth;
+    Val key; /* what S or A is about to take, or else 0 */
 } Before;
 
 static void trace_step(Interp *in, const Op *op, uint32_t next, int st,
@@ -160,6 +161,13 @@ static void trace_step(Interp *in, const Op *op, uint32_t next, int st,
             put_pos(b, rt->mp);
             put(b, ", ");
             put_val(b, tape_get(&rt->tape, rt->mp));
+            put(b, "]");
+        }
+        if (op->kind == OP_MAP_SET || op->kind == OP_MAP_ADD) {
+            put(b, ", \"map\": [");
+            put_val(b, was->key);
+            put(b, ", ");
+            put_val(b, map_get_any(&rt->map, was->key));
             put(b, "]");
         }
         if (rt->cleared) {
@@ -247,10 +255,11 @@ int interp_run(Interp *in, uint64_t max_steps) {
         uint32_t next = pc + 1, target = 0;
         int st = PPMP_OK;
 
-        Before was = {rt->mp, rt->depth};
+        Before was = {rt->mp, rt->depth, VAL_ZERO};
         if (tracing) {
             in->tee.len = 0;
             rt->cleared = false;
+            if ((op->kind == OP_MAP_SET || op->kind == OP_MAP_ADD) && rt->sp) was.key = val_keep(rt->stack[rt->sp - 1]);
         }
         rt->at = pc;
 
@@ -288,6 +297,13 @@ int interp_run(Interp *in, uint64_t max_steps) {
         case OP_DOWN: st = ppmp_down(rt); break;
         case OP_MOVE: st = ppmp_move(rt); break;
         case OP_MOVE_CELL: st = ppmp_move_cell(rt); break;
+
+        case OP_MAP_GET: case OP_MAP_SET: case OP_MAP_ADD: {
+            const uint64_t key = rt->sp ? map_id(rt->stack[rt->sp - 1]) : 0;
+            st = op->kind == OP_MAP_GET ? ppmp_map_get(rt) : op->kind == OP_MAP_SET ? ppmp_map_set(rt) : ppmp_map_add(rt);
+            if (st == PPMP_OK) in->key = key;
+            break;
+        }
 
         case OP_BLOCK:
             st = ppmp_push(rt, val_of_small(op->arg));
@@ -350,7 +366,10 @@ int interp_run(Interp *in, uint64_t max_steps) {
         if (st == PPMP_ERROR) next = pc;
         in->steps++;
         in->last = pc;
-        if (tracing) trace_step(in, op, next, st, &was);
+        if (tracing) {
+            trace_step(in, op, next, st, &was);
+            val_drop(was.key);
+        }
         if (st == PPMP_ERROR) return INTERP_ERROR;
         in->pc = next;
     }

@@ -28,6 +28,7 @@ static const char *const op_fn[OP_KINDS] = {
     [OP_WHERE] = "ppmp_where", [OP_GOTO] = "ppmp_goto", [OP_UP] = "ppmp_up",
     [OP_DOWN] = "ppmp_down", [OP_MOVE] = "ppmp_move",
     [OP_MOVE_CELL] = "ppmp_move_cell",
+    [OP_MAP_GET] = "ppmp_map_get", [OP_MAP_SET] = "ppmp_map_set", [OP_MAP_ADD] = "ppmp_map_add",
     [OP_JOIN] = "ppmp_join", [OP_LENGTH] = "ppmp_length",
     [OP_TO_INT] = "ppmp_to_int", [OP_SPLIT] = "ppmp_split",
     [OP_CUT] = "ppmp_cut", [OP_FIRST] = "ppmp_first",
@@ -51,6 +52,8 @@ static bool uses_mp(uint8_t kind) {
 
 static bool does_io(uint8_t kind) { return kind >= OP_WRITE && kind <= OP_NUMBER_CELL; }
 
+static bool uses_map(uint8_t kind) { return kind >= OP_MAP_GET && kind <= OP_MAP_ADD; }
+
 static bool is_math(uint8_t kind) {
     return (kind >= OP_ADD && kind <= OP_MOD) || kind == OP_EQ || kind == OP_LT || kind == OP_GT;
 }
@@ -60,7 +63,7 @@ static bool is_math(uint8_t kind) {
 static bool has_fast(uint8_t kind) {
     return is_math(kind) || kind == OP_NEG || kind == OP_NOT || kind == OP_XOR || kind == OP_JOIN ||
            kind == OP_LENGTH || kind == OP_FIRST || kind == OP_PREPEND || kind == OP_WRITE || kind == OP_PRINT ||
-           kind == OP_WHERE;
+           kind == OP_WHERE || uses_map(kind);
 }
 
 static void indent(FILE *out, int depth) {
@@ -1928,6 +1931,61 @@ static void fast_op(Gen *g, uint32_t at, const Held *was, const char *function, 
              a.s, comma, b.s, slow(g, was, at, false).s);
 }
 
+/* G S A, with their values held. In the fast version the key can be a TEXT or a
+ * long literal, and what S stores and G finds can be long too. Returns false if
+ * there is no room for the result. */
+static bool map_op(Gen *g, Held *h, uint32_t i) {
+    const uint8_t kind = g->p->ops[i].kind;
+    const int n = op_info[kind].pops;
+    const unsigned at = (unsigned)i;
+    /* What is added must be small, and a key that is a WIDE is no usual one. */
+    make_plain(g, h, i, false, kind == OP_MAP_SET ? 1 : n, WIDE);
+    if (g->fast && kind == OP_MAP_ADD && h->v[h->n - 2].kind == TEXT) make_plain_one(g, h, i, false, h->n - 2);
+    const Held was = *h;
+    h->n -= n;
+    const Item *in = was.v + h->n, key = in[n - 1];
+    Item got;
+    if (kind != OP_MAP_SET) results(g, h, i, 1, &got);
+
+    if (!g->fast) {
+        if (kind == OP_MAP_GET) line(g, i, "%s = r_map_get(%u, %s);", expr(got).s, at, expr(key).s);
+        if (kind == OP_MAP_SET) line(g, i, "r_map_set(%u, %s, %s);", at, expr(in[0]).s, expr(key).s);
+        if (kind == OP_MAP_ADD) line(g, i, "%s = r_map_add(%u, %s, %s);", expr(got).s, at, expr(in[0]).s, expr(key).s);
+        return kind == OP_MAP_SET || push(g, h, i, got);
+    }
+
+    const int gives = kind == OP_MAP_GET ? marked(g, i, FROM_OP, 0) : IN_VAR;
+    const bool long_key = key.kind == TEXT || key.kind == LITERAL;
+    const Expr text = long_key ? text_expr(key) : (Expr){""};
+    if (long_key) line(g, i, "R.at = %u;", at);
+    if (kind == OP_MAP_ADD) {
+        if (in[0].kind == LITERAL) line(g, i, "goto %s;", slow(g, &was, i, false).s);
+        else if (long_key) line(g, i, "FAST(%s, t_map_add(%s, %s, &x_), %s);", expr(got).s, expr(in[0]).s, text.s, slow(g, &was, i, false).s);
+        else fast_op(g, i, &was, "f_map_add", in, n, &got, 1);
+    } else if (kind == OP_MAP_SET) {
+        const bool any = is_typed(in[0]) || in[0].kind == LITERAL;
+        if (long_key) line(g, i, "t_map_set(%s, %s);", text.s, expr(in[0]).s);
+        else line(g, i, "map_set%s(&R.map, %s, %s);", any ? "_any" : "", expr(key).s, expr(in[0]).s);
+    } else if (!long_key && gives == IN_VAR) {
+        fast_op(g, i, &was, "f_map_get", in, n, &got, 1);
+    } else {
+        line(g, i, "{");
+        g->depth++;
+        if (long_key) line(g, i, "const Text t_ = %s;", text.s); /* the result may get its variable */
+        line(g, i, long_key ? "const Val x_ = t_map_look(t_);" : "const Val x_ = map_get(&R.map, %s);", expr(key).s);
+        line(g, i, "if (RARELY(!%s(x_))) goto %s;", gives == IN_VAR ? "val_is_small" : gives == TEXT ? "t_fits" : "n_fits",
+             slow(g, &was, i, false).s);
+        if (gives != IN_VAR) got = typed_var(g, got, gives);
+        line(g, i, gives == TEXT ? "%s = t_of(val_keep(x_));" : gives == WIDE ? "%s = n_look(x_);" : "%s = x_;", var_of(got).s);
+        if (long_key) line(g, i, "t_drop(t_);");
+        g->depth--;
+        line(g, i, "}");
+    }
+    if (kind == OP_MAP_SET) return true;
+    got.from = kind == OP_MAP_GET ? mark_of(i, FROM_OP, 0) : 0;
+    return push(g, h, i, got);
+}
+
 /* Writes or probes the operations from..to-1. `last` says that the function
  * being written ends after them. */
 static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
@@ -2103,6 +2161,11 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             i += steps - 1;
             continue;
         }
+
+        case OP_MAP_GET: case OP_MAP_SET: case OP_MAP_ADD:
+            WANT(op_info[op->kind].pops);
+            if (!map_op(g, h, i)) return LOST;
+            continue;
 
         case OP_RETURN: case OP_LOOP_END: case OP_MLOOP_END: case OP_KINDS:
             continue; /* these end a range, so they are never inside one */
@@ -3013,7 +3076,8 @@ void compile_to_c(const Program *p, FILE *out) {
              .places = calloc((size_t)p->nops * 2 + 2, sizeof(Place)),
              .nplaces = (size_t)p->nops * 2 + 2, .places_cap = (size_t)p->nops * 2 + 2,
              .written = calloc((size_t)p->nblocks + 1, sizeof(bool)),
-             .log = calloc((size_t)p->nblocks + 1, sizeof(uint32_t)),
+             /* In a copy of a block, those inside it are written once more. */
+             .log = calloc(((size_t)p->nblocks + 1) * (COPY_NEST + 1), sizeof(uint32_t)),
              .cands = calloc((size_t)p->nblocks + 1, sizeof(uint32_t)),
              .computes = calloc((size_t)p->nblocks + 1, sizeof(bool)), .sites = calloc((size_t)p->nops + 1, sizeof(Site)),
              .target = calloc((size_t)p->nops + 1, sizeof(uint32_t)),

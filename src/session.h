@@ -122,6 +122,14 @@ bool session_changed(Session *s, int64_t pos, bool whole_line);
 /* The nearest cell above (dir 1) or below (dir -1) pos that is not 0. */
 bool session_find_cell(const Session *s, int64_t pos, int dir, int64_t *out);
 
+/* The same for the map. */
+bool session_map_changed(Session *s, Val key, bool whole_line);
+
+/* Up to `most` keys that have a value in the map, in order, from the key *from
+ * on. If `from` is NULL they are the first keys, or those from the key that was
+ * used last on if it is not among the first. *all is how many keys there are. */
+size_t session_map(const Session *s, const Val *from, const MapSlot **out, size_t most, size_t *all);
+
 const Unit *session_unit(const Session *s, uint32_t op);
 
 /* Set while a step may be given up with ppmp_interrupt. */

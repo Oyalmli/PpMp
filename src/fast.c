@@ -122,6 +122,13 @@ enum { AT_0, AT_D, AT_S, AT_A, AT_C };
 #define ALL_SET(X)                                                          \
     X(0, S) X(0, C) X(0, A) X(D, S) X(D, C) X(D, A) X(S, S) X(S, C) X(S, A) \
     X(A, S) X(A, C) X(A, A) X(C, S) X(C, C) X(C, A)
+/* On the map: where the key is, or the value and the key. */
+#define ALL_MAP_GET(X) X(S, 0) X(S, 1) X(C, 0) X(C, 1) X(A, 0) X(A, 1)
+#define ALL_MAP_SET(X) X(S, S) X(S, C) X(S, A) X(C, S) X(C, C) X(C, A) X(A, S) X(A, C) X(A, A)
+#define ALL_MAP_ADD(X)                                                      \
+    X(S, S, 0) X(S, S, 1) X(S, C, 0) X(S, C, 1) X(S, A, 0) X(S, A, 1)       \
+    X(C, S, 0) X(C, S, 1) X(C, C, 0) X(C, C, 1) X(C, A, 0) X(C, A, 1)       \
+    X(A, S, 0) X(A, S, 1) X(A, C, 0) X(A, C, 1) X(A, A, 0) X(A, A, 1)
 #define OTHERS(X)                                                           \
     X(LDC0) X(LDC1) X(WHERE0) X(WHERE1)                                     \
     X(MP_D) X(MP_S) X(MP_A) X(MP_C) X(MOVE_MP)                              \
@@ -133,7 +140,7 @@ enum { AT_0, AT_D, AT_S, AT_A, AT_C };
 /* Kept apart, so that what they need does not get in the way of the others. */
 #define SLOW_WAYS(X)                                                        \
     X(math_slow) X(test_slow) X(pos_slow) X(get_slow) X(set_slow)           \
-    X(cell_slow) X(call_slow) X(check_slow) X(block_slow) X(drop_slow)
+    X(cell_slow) X(map_slow) X(call_slow) X(check_slow) X(block_slow) X(drop_slow)
 
 /* Instructions that often come after each other also exist as one, which does
  * both without the jump between them. The second stays where it is in the
@@ -204,6 +211,15 @@ enum { /* instructions */
 #undef X
 #define X(p, v) R_SET##p##v,
     ALL_SET(X)
+#undef X
+#define X(k, d) R_MAPGET##k##d,
+    ALL_MAP_GET(X)
+#undef X
+#define X(v, k) R_MAPSET##v##k,
+    ALL_MAP_SET(X)
+#undef X
+#define X(v, k, d) R_MAPADD##v##k##d,
+    ALL_MAP_ADD(X)
 #undef X
 #define X(name) R_##name,
     OTHERS(X)
@@ -341,6 +357,23 @@ static __attribute__((noinline)) void slow_set(Fast *f, const Ins *ip, Val *sp, 
 
 static __attribute__((noinline)) Val slow_get(Fast *f, int64_t mp) {
     return val_keep(tape_get(&f->rt->tape, mp));
+}
+
+/* G S A on any values. The mode says where they are. */
+enum { MAP_GET, MAP_SET, MAP_ADD };
+static __attribute__((noinline)) Val slow_map(Fast *f, const Ins *ip, Val *sp, Val acc) {
+    Map *m = &f->rt->map;
+    const int from_v = ip->mode / 3, from_k = ip->mode % 3;
+    const Val v = from_v == FROM_S ? *place(sp, ip->a) : from_v == FROM_A ? acc : ip->raw;
+    const Val key = from_k == FROM_S ? *place(sp, ip->b) : from_k == FROM_A ? acc : ip->c;
+    Val r = VAL_ZERO;
+    f->in->pc = ip->pc;
+    if (ip->kind != MAP_GET && !(ip->flags & DROP_A)) val_keep(v);
+    if (ip->kind == MAP_GET) r = val_keep(map_get_any(m, key));
+    else if (ip->kind == MAP_SET) map_set_any(m, key, v);
+    else r = map_add_any(m, key, v);
+    if (ip->flags & DROP_B) val_drop(key);
+    return r;
 }
 
 /* Lets interp.c run the next n operations, which have no jumps in them. */
@@ -591,6 +624,36 @@ PPMP_HOT bool MOD_C(Val a, Val c, Val *r) {
         ip++;                                                               \
     }
 
+/* The map, for small keys that have small values. */
+#define DO_MAPGET(k, store)                                                 \
+    {                                                                       \
+        const Val key = B_##k;                                              \
+        if (!SMALL(key)) GO(map_slow);                                      \
+        const Val v = map_get(&f->rt->map, key);                            \
+        if (!SMALL(v)) GO(map_slow);                                        \
+        acc = v;                                                            \
+        if (store) AT(ip->d) = v;                                           \
+        ip++;                                                               \
+    }
+/* What was found last is stored right here. All else is a call anyway. */
+#define DO_MAPSET(v, k)                                                     \
+    {                                                                       \
+        const Val value = V_##v, key = B_##k;                               \
+        Map *m = &f->rt->map;                                               \
+        if (!LIKELY(m->last && m->last_key == key && val_is_small(value | *m->last))) GO(map_slow); \
+        *m->last = value;                                                   \
+        ip++;                                                               \
+    }
+#define DO_MAPADD(v, k, store)                                              \
+    {                                                                       \
+        const Val value = V_##v, key = B_##k;                               \
+        Val sum;                                                            \
+        if (!LIKELY(val_is_small(key) && map_add(&f->rt->map, key, value, &sum))) GO(map_slow); \
+        acc = sum;                                                          \
+        if (store) AT(ip->d) = sum;                                         \
+        ip++;                                                               \
+    }
+
 #if FAST_GOTO
 static int run_code(ARGS) {
     if (!f) { /* fill in the table */
@@ -605,6 +668,15 @@ static int run_code(ARGS) {
 #undef X
 #define X(p, v) runs[R_SET##p##v] = &&R_SET##p##v##_;
         ALL_SET(X)
+#undef X
+#define X(k, d) runs[R_MAPGET##k##d] = &&R_MAPGET##k##d##_;
+        ALL_MAP_GET(X)
+#undef X
+#define X(v, k) runs[R_MAPSET##v##k] = &&R_MAPSET##v##k##_;
+        ALL_MAP_SET(X)
+#undef X
+#define X(v, k, d) runs[R_MAPADD##v##k##d] = &&R_MAPADD##v##k##d##_;
+        ALL_MAP_ADD(X)
 #undef X
 #define X(name) runs[R_##name] = &&R_##name##_;
         OTHERS(X)
@@ -628,6 +700,16 @@ ALL_GET(X)
 #undef X
 #define X(p, v) RUN(SET##p##v) { DO_SET(p, v) NEXT; }
 ALL_SET(X)
+#undef X
+
+#define X(k, d) RUN(MAPGET##k##d) { DO_MAPGET(k, d) NEXT; }
+ALL_MAP_GET(X)
+#undef X
+#define X(v, k) RUN(MAPSET##v##k) { DO_MAPSET(v, k) NEXT; }
+ALL_MAP_SET(X)
+#undef X
+#define X(v, k, d) RUN(MAPADD##v##k##d) { DO_MAPADD(v, k, d) NEXT; }
+ALL_MAP_ADD(X)
 #undef X
 
 RUN(math_slow) {
@@ -669,6 +751,14 @@ RUN(get_slow) {
 }
 RUN(set_slow) {
     slow_set(f, ip, sp, acc, mp);
+    ip++;
+    NEXT;
+}
+
+RUN(map_slow) {
+    const Val r = slow_map(f, ip, sp, acc);
+    if (ip->kind != MAP_SET) acc = r;
+    if (ip->flags & STORE) AT(ip->d) = r;
     ip++;
     NEXT;
 }
@@ -917,6 +1007,15 @@ static Run runs[R_COUNT] = {
 #undef X
 #define X(p, v) [R_SET##p##v] = run_SET##p##v,
     ALL_SET(X)
+#undef X
+#define X(k, d) [R_MAPGET##k##d] = run_MAPGET##k##d,
+    ALL_MAP_GET(X)
+#undef X
+#define X(v, k) [R_MAPSET##v##k] = run_MAPSET##v##k,
+    ALL_MAP_SET(X)
+#undef X
+#define X(v, k, d) [R_MAPADD##v##k##d] = run_MAPADD##v##k##d,
+    ALL_MAP_ADD(X)
 #undef X
 #define X(name) [R_##name] = run_##name,
     OTHERS(X)
@@ -1384,6 +1483,29 @@ static void emit_math(Trans *t, uint8_t kind, int a, int b, uint32_t pc) {
     ins.id = math_id(&ins);
     *emit(t, 0, pc) = ins;
     push_result(t, small, fits);
+}
+
+/* G S A. The value that S and A take is in a, and the key in b. */
+static void emit_map(Trans *t, uint8_t kind, uint32_t pc) {
+    flush_mp(t);
+    const int b = pop(t), a = kind == MAP_GET ? NOBODY : pop(t);
+    if (a == b && a == t->acc && t->values[a].where == IN_ACC) store_acc(t);
+    if (kind != MAP_SET) leave_acc(t, a, b);
+
+    Ins ins = {.kind = kind, .pc = pc};
+    int32_t fits = t->low - 1;
+    if (a != NOBODY && t->values[a].where == ON_STACK) fits = t->values[a].slot;
+    else if (t->values[b].where == ON_STACK) fits = t->values[b].slot;
+    const int from_a = a == NOBODY ? 0 : take(t, a, false, &ins.a, &ins.flags, DROP_A);
+    const int from_b = take(t, b, a == b, &ins.b, &ins.flags, DROP_B);
+    if (a != NOBODY && from_a == FROM_C) ins.raw = t->values[a].c;
+    if (from_b == FROM_C) ins.c = t->values[b].c;
+    ins.mode = (uint8_t)(from_a * 3 + from_b);
+    if (from_b == FROM_C && !val_is_small(ins.c)) ins.flags |= SLOW;
+    ins.id = ins.flags & SLOW ? R_map_slow : kind == MAP_GET ? R_MAPGETS0 + from_b * 2u
+           : kind == MAP_SET ? R_MAPSETSS + (size_t)ins.mode : R_MAPADDSS0 + ins.mode * 2u;
+    *emit(t, 0, pc) = ins;
+    if (kind != MAP_SET) push_result(t, false, fits);
 }
 
 /* ! turns the test around that comes before it, or tests for 0. */
@@ -1862,6 +1984,7 @@ static void translate_op(Trans *t, const Op *op, uint32_t pc) {
         ins->id += 3 * cell_position(t, ins, OP_SET) + (size_t)from;
         break;
     }
+    case OP_MAP_GET: case OP_MAP_SET: case OP_MAP_ADD: emit_map(t, (uint8_t)(op->kind - OP_MAP_GET), pc); break;
     case OP_WHERE:
         flush_mp(t);
         leave_acc(t, NOBODY, NOBODY);

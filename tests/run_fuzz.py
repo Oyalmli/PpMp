@@ -53,7 +53,7 @@ def soup(rng, depth=2):
             out.append(rng.choice(["0 ", "1 ", "2 ", "3 ", "7 ", "8 ", "1_", "2_", "256 ", "4611686018427387903 ",
                                    "4611686018427387904_", "9223372036854775807 ", "99999999999999999999 ", '"text"']))
         else:
-            out.append(rng.choice("+-*/%_~=<>!:$zorgsxmt^vj:zorgs+-*/%<=>!:zorgst^vgstgs1+@?;Jlbakhuwp"))
+            out.append(rng.choice("+-*/%_~=<>!:$zorgsxmt^vj:zorgs+-*/%<=>!:zorgst^vgstgs1+@?;JlbakhuwpGGSAA"))
     return "".join(out)
 
 

@@ -266,6 +266,7 @@ static State *new_state(const State *from) {
     State *s = malloc(sizeof *s);
     if (!s) ppmp_fatal("out of memory");
     if (from) copy_state(s, from);
+    else memset(s, 0, offsetof(State, flag)), s->dead = true;
     return s;
 }
 
@@ -1168,6 +1169,11 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             pop(s);
             push_range(r, s, (Range){most(x.hi) < 0 ? number(255) : plus(times(x.hi, 256), number(255)), number(0), true, 0, 0});
             break;
+
+        /* What the map has is not followed. */
+        case OP_MAP_GET: pop(s); push_range(r, s, anything); break;
+        case OP_MAP_SET: pop(s); pop(s); break;
+        case OP_MAP_ADD: pop(s); pop(s); push_range(r, s, anything); break;
 
         case OP_LINE: push_range(r, s, (Range){none, number(0), true, 0, 0}); break;
         case OP_NUMBER: push_range(r, s, anything); break;

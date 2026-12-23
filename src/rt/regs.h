@@ -197,6 +197,40 @@ typedef struct { Val v[6]; } Val6;
         mp = y_;                                                   \
     } while (0)
 
+/* The map. In the fast version the numbers are small, but the key in k can be
+ * any value. It stays with the caller. */
+PPMP_HOT bool f_map_get(Val key, Val *out) {
+    *out = map_get(&R.map, key);
+    return PPMP_USUAL(val_is_small(*out));
+}
+__attribute__((noinline)) PPMP_FN bool f_map_add_any(Val n, Val k, Val *out) {
+    Val sum, v = map_get_any(&R.map, k);
+    if (!val_small_add(v, n, &sum)) return false;
+    *out = map_add_any(&R.map, k, n);
+    return true;
+}
+PPMP_HOT bool f_map_add(Val n, Val key, Val *out) {
+    return PPMP_USUAL(map_add(&R.map, key, n, out)) || f_map_add_any(n, key, out);
+}
+/* The slow version, where the operations take their values. */
+PPMP_FN Val r_map_get(uint32_t at, Val key) {
+    R.at = at;
+    Val v = val_keep(map_get_any(&R.map, key));
+    val_drop(key);
+    return v;
+}
+PPMP_FN void r_map_set(uint32_t at, Val v, Val key) {
+    R.at = at;
+    map_set_any(&R.map, key, v);
+    val_drop(key);
+}
+PPMP_FN Val r_map_add(uint32_t at, Val n, Val key) {
+    R.at = at;
+    Val sum = map_add_any(&R.map, key, n);
+    val_drop(key);
+    return sum;
+}
+
 /* The fast version of a function has the end of the stack in the variable `sp`,
  * and where it begins and how far it can go in `bot` and `lim`. R has the right
  * height only between L_OUT and L_IN. The stores are volatile to keep the

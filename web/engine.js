@@ -106,9 +106,10 @@ export class Engine {
     return this.#out().slice();
   }
 
-  /** The i-th value from the top, or the cell i after MP. */
-  full(cell, i) {
-    this.wasm.full(cell, BigInt(i));
+  /** The i-th value from the top, the cell i after MP, or the value of the
+   *  i-th key of the map that view() gave. */
+  full(where, i) {
+    this.wasm.full(["stack", "cell", "map"].indexOf(where), BigInt(i));
     return this.#json();
   }
 }

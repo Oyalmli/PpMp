@@ -30,6 +30,9 @@ TEXTS = [("l", 1, 0), ("b", 1, 1), ("ba", 1, 0), ("65&", 1, 0), ("66a", 1, 0), (
          ("10w", 0, 0), (":p", 1, 0), ("2h", 1, 1), ("32k", 1, 1), ("i", 1, 1), ("5u", 0, 1), ("c", 0, 1), ("n", 0, 1),
          ("2/", 1, 0), ("2%", 1, 0), ("7%", 1, 0), ("7/", 1, 0), ("3_/", 1, 0), ("3_%", 1, 0), ("0/", 1, 0),
          ("1099511627776 *", 1, 0), ("1099511627776 /", 1, 0), ("1f", 1, -1)]
+MAPS = [("G", 1, 0), ("S", 2, -2), ("A", 2, -1), ("7G", 0, 1), ("7S", 1, -1), ("7A", 1, 0), ("5zS", 1, -1), ("1zA", 1, 0), ("0zS", 1, -1),
+        (":G+", 1, 0), (":S", 1, -1), ("gG", 0, 1), ("gA", 1, 0), ("oG", 2, 1), ('"a long key, over 8"G', 0, 1), ('"a long key, over 8"A', 1, 0),
+        ("99999999999999999999 S", 1, -1), ("99999999999999999999 G", 0, 1), ("4611686018427387903 7A", 0, 1), ('"a long text, over 8"7S', 0, 0)]
 
 
 def tidy(rng, height, depth):
@@ -38,14 +41,14 @@ def tidy(rng, height, depth):
     out = []
     for _ in range(rng.randint(2, 9)):
         pick = rng.random()
-        if pick < 0.12:
-            # Cells, texts and output: (operations, values needed, change)
-            text, needs, change = rng.choice(CELLS if rng.random() < 0.7 else TEXTS)
+        if pick < 0.14:
+            # Cells, texts, output and the map: (operations, values needed, change)
+            text, needs, change = rng.choice(rng.choices((CELLS, TEXTS, MAPS), (5, 3, 3))[0])
             if needs <= height:
                 out.append(text)
                 height += change
                 continue
-        if height < 1 or pick < 0.2:
+        if height < 1 or pick < 0.22:
             out.append(rng.choice(["1 ", "2 ", "3 ", "0 ", "7_", "g", "m", '"ab cd"', '"a long text, over 8"',
                                    "4611686018427387903 ", "99999999999999999999 "]))
             height += 1

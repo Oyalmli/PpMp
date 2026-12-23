@@ -22,7 +22,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 | Part | State |
 | --- | --- |
-| Every operation, BigInt values, text, the tape | Done |
+| Every operation, BigInt values, text, the tape, the map | Done |
 | `ppmp run`, with `--seed` and `--max-memory` | Done |
 | Execution trace (`ppmp run --trace FILE`) | Done |
 | `ppmp build`, compiling to C with the same runtime | Done |
@@ -34,7 +34,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 | Path | Holds |
 | --- | --- |
-| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), input and output, one function per operation. The interpreter links it, and `ppmp build` pastes its source into every compiled program, so both behave the same. |
+| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation. The interpreter links it, and `ppmp build` pastes its source into every compiled program, so both behave the same. |
 | `src/parse.c` | Source text to a list of operations |
 | `src/interp.c` | The interpreter that goes step by step, and the trace. It can run a limited number of steps and pauses when it needs input. The terminal view and the visualizer use it. |
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
@@ -61,6 +61,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/fuzz.py` | Checks arithmetic and text operations against Python's integers |
 | `tests/run_fuzz.py` | Checks that the fast interpreter does what the step-by-step one does, on random programs |
 | `tests/tape_fuzz.py` | Checks storing, reading and clearing cells against a Python dictionary |
+| `tests/map_fuzz.py` | Does the same for the map, with numbers and texts of every length as keys |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
 | `tests/calls_fuzz.py` | Does the same for functions in cells, tables of blocks and stacks of unknown height |
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
@@ -73,7 +74,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/wasm_test.mjs` | Runs the test cases in the WebAssembly build |
 | `tests/visualizer.mjs` | Tests the page in Chrome or Edge without a window |
 | `bench/` | Programs that measure speed, and the scripts that time them |
-| `examples/` | The example programs from the specification |
+| `examples/` | The example programs from the specification, and `words.ppmp`, which uses the map |
 
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
 names another compiler and `PPMP_CFLAGS` replaces `-O2`.
@@ -150,6 +151,13 @@ that keeps its lists near cell 0 and uses faraway cells as a map gets both.
 Each slot of that table has a tag of one byte, taken from the hash. A search
 compares eight tags at once and looks at a cell only if its tag fits, so finding
 out that a cell is empty mostly takes the tags alone.
+
+The map, for `G`, `S` and `A`, is a hash table of the same kind with each key
+next to its value. It is the better place for values under keys that are far
+apart, and for counting with texts as keys. Eight programs that used faraway
+cells for this became 15 percent faster on average with it, from 9 percent slower
+to 40 percent faster. For positions that are close together the tape is faster,
+since it needs no search at all.
 
 `bench/` has programs that measure speed:
 
@@ -252,7 +260,7 @@ steps and never the other way round, so a pause takes effect at once.
   fine, since nothing is called.
 - **Trace.** Positions on the tape are hexadecimal strings like values, since
   MP does not fit a JSON number either. `set` is `[cell, value]` and `clear`
-  is `[first, last]`. The header is the first line and holds `file`, `seed`
+  is `[first, last]`. `map` is `[key, value]`. The header is the first line and holds `file`, `seed`
   (a decimal string), `source`, `ops` (`line`, `col`, `text`) and `blocks`
   (`start`, `end`, as operation indexes).
 - **Columns count characters**, not bytes, and only the first compile error
@@ -294,6 +302,8 @@ steps and never the other way round, so a pause takes effect at once.
   - `.run 10` runs at 10 steps a second, and `.run 0.5` takes a step every
     other second. While a program runs, `.run` with another speed changes it,
     and `.run` alone goes on as fast as it can.
+  - The map is shown next to the memory once it has a key. `.map KEY` goes to a
+    key, which can be a number or a text in quotes.
   - After a typed line, the cells the whole line changed are marked. After
     `.step` or `.run`, those the last step changed.
   - The view shows numbers longer than 4096 bits as `~2^n`, and keeps the last
@@ -312,3 +322,4 @@ steps and never the other way round, so a pause takes effect at once.
   - A line sent while the program waits is added to the input, so a restart
     reads it again. The switch "Nothing more after this" says that no more will come.
   - Like the terminal view, it reads the state and not the JSON of `--trace`.
+  - The map has a panel only if the program uses it, with up to 60 keys.

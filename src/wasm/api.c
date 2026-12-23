@@ -12,6 +12,7 @@
 #define FULL_BITS 400000                 /* and these are not written out at all */
 #define HEAD_BYTES 48                    /* the text shown of a long value */
 #define CELLS 40                         /* cells sent on each side of MP */
+#define KEYS 60                          /* keys of the map sent */
 #define CALLS 24                         /* waiting calls sent */
 
 static Session S;
@@ -204,8 +205,26 @@ EXPORT(error) void error(void) {
     put_str(S.error.msg, strlen(S.error.msg));
 }
 
+/* How many keys the map has, and the first of them, as [key, value, state]. The
+ * state is 1 for the key that was used last, and 2 if its value was stored. */
+static void put_map(void) {
+    const MapSlot *at[KEYS];
+    size_t all, n = session_map(&S, NULL, at, KEYS, &all);
+    put(",\"keys\":");
+    put_num(all);
+    put(",\"map\":[");
+    for (size_t i = 0; i < n; i++) {
+        put(i ? ",[" : "[");
+        put_val(at[i]->key);
+        put(",");
+        put_val(at[i]->v);
+        put(map_id(at[i]->key) != S.in.key ? ",0]" : session_map_changed(&S, at[i]->key, false) ? ",2]" : ",1]");
+    }
+    put("]");
+}
+
 /* The state, with the top `most` values of the stack, top last, and the
- * cells near MP that are not 0. */
+ * cells near MP that are not 0. "map" is there only if the program has used it. */
 EXPORT(view) void view(size_t most) {
     const Interp *in = &S.in;
     Rt *rt = &S.in.rt;
@@ -239,7 +258,9 @@ EXPORT(view) void view(size_t most) {
         put_val(v);
         put("]");
     }
-    put("],\"cleared\":");
+    put("]");
+    if (rt->map.nslots) put_map();
+    put(",\"cleared\":");
     if (rt->cleared) {
         put("[\"");
         put_int(rt->clear_first);
@@ -265,14 +286,20 @@ EXPORT(output) void output(void) {
     add((const char *)S.tail, S.tail_len);
 }
 
-/* One value in full: the i-th from the top of the stack, or the cell i after
- * MP. "digits" is missing if there are too many. */
-EXPORT(full) void full(bool cell, int64_t i) {
+/* One value in full: the i-th from the top of the stack, the cell i after MP, or
+ * the value of the i-th key that view() gives. "digits" is missing if there are
+ * too many. */
+enum { ON_STACK, IN_CELL, IN_MAP };
+EXPORT(full) void full(int where, int64_t i) {
     Rt *rt = &S.in.rt;
     out_len = 0;
     int64_t pos;
     Val v = VAL_ZERO;
-    if (cell) {
+    const MapSlot *at[KEYS];
+    size_t all;
+    if (where == IN_MAP) {
+        if (i >= 0 && (uint64_t)i < session_map(&S, NULL, at, KEYS, &all)) v = at[i]->v;
+    } else if (where == IN_CELL) {
         if (!__builtin_add_overflow(rt->mp, i, &pos)) v = tape_get(&rt->tape, pos);
     } else if (i >= 0 && (uint64_t)i < rt->sp) {
         v = rt->stack[rt->sp - 1 - (size_t)i];

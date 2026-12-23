@@ -63,8 +63,20 @@ PPMP_HOT void n_store(int64_t mp, Wide a) {
     }
 }
 
-PPMP_HOT bool n_add(Wide a, Wide b, Wide *out) { return !__builtin_add_overflow(a, b, out); }
-PPMP_HOT bool n_sub(Wide a, Wide b, Wide *out) { return !__builtin_sub_overflow(a, b, out); }
+/* `out` is often where a or b came from, and the slow version goes on from there
+ * if the result is too long. So nothing is stored then. */
+PPMP_HOT bool n_add(Wide a, Wide b, Wide *out) {
+    Wide sum;
+    if (__builtin_add_overflow(a, b, &sum)) return false;
+    *out = sum;
+    return true;
+}
+PPMP_HOT bool n_sub(Wide a, Wide b, Wide *out) {
+    Wide rest;
+    if (__builtin_sub_overflow(a, b, &rest)) return false;
+    *out = rest;
+    return true;
+}
 __attribute__((noinline)) PPMP_FN bool n_mul_far(Wide a, Wide b, Wide *out) {
     U128 x = a < 0 ? (U128)0 - (U128)a : (U128)a, y = b < 0 ? (U128)0 - (U128)b : (U128)b;
     uint64_t xh = (uint64_t)(x >> 64), yh = (uint64_t)(y >> 64);

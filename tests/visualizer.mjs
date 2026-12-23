@@ -207,7 +207,7 @@ const tests = {
   // boxes must then show the state.
   async movements_end_in_the_right_state(p) {
     const sources = [];
-    for (const f of readdirSync(join(root, "tests")).filter((n) => /^(ops|spec|errors)\.test$/.test(n))) {
+    for (const f of readdirSync(join(root, "tests")).filter((n) => /^(ops|spec|errors|map)\.test$/.test(n))) {
       for (const c of readFileSync(join(root, "tests", f), "utf8").split(/^### /m).slice(1)) {
         if (/^--- norun|--max-memory/m.test(c)) continue;
         const [head, ...rest] = c.split(/^--- /m);
@@ -333,6 +333,29 @@ const tests = {
     await p.mouse(...await p.spot("s.tape.spot(0)", "tape"));
     await p.until("$('value')");
     eq([await p.text("value-title"), await p.text("value-text")], ["Cell 0", "Hi\\n\nthere\n(8 bytes)"]);
+  },
+
+  async the_map_has_a_panel_if_there_is_one(p) {
+    const there = () => p.run("return !$('panel-map').hidden");
+    eq(await there(), false);
+    await p.load('5 "pear"S 1 7S 2 "pear"A 9G');
+    await p.until("!$('panel-map').hidden");
+    ok(/No keys yet/.test(await p.text("panel-map")), await p.text("panel-map"));
+    await p.speed(Infinity);
+    await p.click("play");
+    const rows = () => p.run("return [...$('map-list').querySelectorAll('button')].map((b) => [...b.children].map((x) => x.textContent))");
+    eq(await rows(), [["7", "1"], ['"pear"', "7"]]);
+    ok(/2 keys/.test(await p.text("panel-map")), await p.text("panel-map"));
+    await p.run("$('map-list').querySelectorAll('button')[1].click()");
+    await p.until("$('value')");
+    eq([await p.text("value-title"), await p.text("value-number")], ['Map, key "pear"', "7"]);
+    await p.run("await press($('value'), 'Escape'); await sleep(300)");
+    // Hiding it lasts, and a program without a map says nothing about it.
+    await p.load("1 2+p");
+    await p.until("$('panel-map').hidden");
+    eq(await p.run("return JSON.parse(localStorage.getItem('ppmp.layout'))?.hidden ?? []"), []);
+    await p.load("1 2S");
+    await p.until("!$('panel-map').hidden");
   },
 
   async labels_switch(p) {

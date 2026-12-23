@@ -109,13 +109,13 @@ class Box extends THREE.Group {
 }
 
 export class Scene extends View {
-  /** `places` are the elements the two views are drawn in. outputAt() gives
-   *  the middle of the output panel in page coordinates. */
-  constructor(canvas, places, kinds, outputAt) {
+  /** `places` are the elements the two views are drawn in. placeOf(id) gives
+   *  the middle of another panel in page coordinates. */
+  constructor(canvas, places, kinds, placeOf) {
     super(places.program, 24);
     this.canvas = canvas;
     this.kinds = kinds;
-    this.outputAt = outputAt;
+    this.placeOf = placeOf;
     this.mode = "auto";
     this.follow = false;
     this.moved = false;       // someone turned the view
@@ -710,7 +710,7 @@ export class Scene extends View {
       tape.columns.get(rel)?.stand(heightOf(wasCell) * (1 + 0.14 * Math.sin(t * Math.PI)));
       tape.mark(tape.at);
     });
-    const output = () => this.#outputSpot();
+    const output = () => this.#panelSpot("output"), map = () => this.#panelSpot("map");
     /** The middle of the platform a pointer names. */
     const platform = (value) => {
       const [open, close] = this.program.blocks[Number(value) - 1];
@@ -779,6 +779,13 @@ export class Scene extends View {
           tape.mark(tape.at);
         });
       });
+      break;
+    }
+    case "G": case "S": case "A": {
+      // The key and the value go to the map, and what it has comes back.
+      flyTo(box(0), map, 0.03, ch === "S" ? 0.8 : 0.5, 0.5);
+      if (ch !== "G") flyTo(box(1), map, 0.03, ch === "S" ? 0.8 : 0.5, 0.5);
+      if (added.length) flyIn(added[0], left, map, 0.5, DONE);
       break;
     }
     case "@": callBlock(box(0)); break;
@@ -871,9 +878,9 @@ export class Scene extends View {
     return this.fromCanvas({ x: this.rect.x + this.rect.w / 2, y: this.rect.y + this.rect.h + 30, unit: this.unitAt(this.camera.position.distanceTo(this.towerAt)) });
   }
 
-  /** The output panel, as a place in the view of the program. */
-  #outputSpot() {
-    const r = this.canvas.getBoundingClientRect(), p = this.outputAt();
+  /** Another panel, as a place in the view of the program. */
+  #panelSpot(id) {
+    const r = this.canvas.getBoundingClientRect(), p = this.placeOf(id);
     return this.fromCanvas({
       x: clamp(p.x - r.left, -40, r.width + 40), y: clamp(p.y - r.top, -40, r.height + 40),
       unit: this.unitAt(this.camera.position.distanceTo(this.towerAt)),

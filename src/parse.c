@@ -35,6 +35,10 @@ const OpInfo op_info[OP_KINDS] = {
     [OP_MOVE]      = {'j', 1, 0, "n -> -",           "Move MP by n cells, where a negative n moves it down"},
     [OP_MOVE_CELL] = {'J', 0, 0, "-",                "Move MP by the number in the cell, leaving the cell unchanged"},
 
+    [OP_MAP_GET]   = {'G', 1, 1, "k -> a",           "Push what the map has for the key k, or 0 if it has nothing"},
+    [OP_MAP_SET]   = {'S', 2, 0, "a k -> -",         "Store a in the map for the key k. 0 takes k out of the map"},
+    [OP_MAP_ADD]   = {'A', 2, 1, "n k -> a",         "Add n to what the map has for the key k, and push the sum"},
+
     [OP_BLOCK]     = {'{', 0, 1, "- -> p",           "Push a pointer to this block, then skip past its }"},
     [OP_RETURN]    = {'}', 0, 0, "-",                "Return from the block"},
     [OP_CALL]      = {'@', 1, 0, "p -> -",           "Call the block p"},

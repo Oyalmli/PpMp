@@ -1,0 +1,143 @@
+The map: G S A.
+
+### map-get-set-add
+5 7S 7Gp 32w 8Gp 32w 3 7Ap 32w 7Gp 32w 2 9Ap 32w 9Gp
+--- out
+5 0 8 8 2 2\c
+### map-zero-takes-a-key-out
+5 7S 0 7S 7Gp 32w 5 7S 5_ 7Ap 32w 7Gp 32w 0 8Ap 32w 4 7Ap
+--- out
+0 0 0 0 4\c
+### map-texts-as-keys
+3 "apple"S 4 "a much longer name than fits"S 5 ""S
+"apple"Gp 32w "a much longer name than fits"Gp 32w 0Gp 32w
+"a much ""longer name than fits"&Gp 32w "appl""e"&Gp 32w "a much longer name that fits"Gp
+--- out
+3 4 5 4 3 0\c
+### map-equal-numbers-are-one-key
+# A key counts by its value, however it was made.
+1 100000000000000000000S 2 10000000000:*Ap 32w
+4 4611686018427387904S 4611686018427387903 1+Gp 32w
+6 4611686018427387904_S 4611686018427387904_Gp 32w 4611686018427387904Gp
+--- out
+3 4 6 4\c
+### map-negative-keys
+1 1_S 2 1S 1_Gp 32w 1Gp 32w 5 100000000000000000000_S 100000000000000000000Gp 32w 100000000000000000000_Gp
+--- out
+1 2 0 5\c
+### map-values-of-any-size
+"a value that is much longer than a word"1S 1Gw 10w
+123456789012345678901234567890 2S 1 2Ap 10w 2Gp 10w
+4611686018427387903 3S 1 3Ap 10w 1_ 3Ap 10w
+4611686018427387904_ 3S 1_ 3Ap 10w 3Gp
+--- out
+a value that is much longer than a word
+123456789012345678901234567891
+123456789012345678901234567891
+4611686018427387904
+4611686018427387903
+-4611686018427387905
+-4611686018427387905\c
+### map-large-keys-come-and-go
+# Each round takes the key out again, also while the table is made anew.
+0[1+:100000000000000000000*:1zS0zS:5000<]p 32w
+100000000000000000000Gp 32w 0[1+::100000000000000000000*S:500<]$
+100000000000000000000 499*Gp 32w 100000000000000000000 500*Gp 32w 100000000000000000000 501*Gp
+--- out
+5000 0 499 500 0\c
+### map-is-not-the-tape
+1 5S 2 5ts g p 32w 5Gp 32w 0t10x 5Gp 32w 5tgp
+--- out
+2 1 1 0\c
+### map-value-held-elsewhere-is-not-changed
+"a text that is kept in two places":1S 1 1A$ w 10w 1Gw
+--- out
+a text that is kept in two places
+b text that is kept in two places\c
+### map-key-held-elsewhere
+"a key that is also on the stack"::1zS 5oA$ G p 32w w
+--- out
+6 a key that is also on the stack\c
+### map-same-value-as-key-and-value
+"a text that is its own name"::S G w 32w 7:S 7Gp 32w 3:Ap 32w 3:Ap
+--- out
+a text that is its own name 7 3 6\c
+### map-counts-words
+[c10kz$:{1oA1={s^}{$};1}{$0};]0t(gw" "wgGp10w^)
+--- in
+apple
+pear
+apple
+a word that is longer than most
+pear
+a word that is longer than most
+apple
+--- out
+apple 3
+pear 2
+a word that is longer than most 2
+### map-many-keys
+0[1+:oS :7919*17%oA$ :20000<]$ 0 0[1+z oG+ z:20000<]$p 32w 1Gp 32w 20000Gp
+--- out
+200170015 15 20010\c
+### map-keys-far-apart
+0[1+::1000003*S :1000003*Go=!{"wrong"w}? :3000<]p 32w 3000009Gp 32w 3000010Gp
+--- out
+3000 3 0\c
+### map-remembers-results
+# Fibonacci numbers, each worked out once.
+{:2<!{:G:{z$}{$:1-1@o2-1@+:rS};}?}$80 1@p
+--- out
+23416728348467685\c
+### map-in-blocks-and-loops
+{:G!{1zS}{1zA$};}$ 5[7 1@:1@1-:]$ 7Gp 32w 5Gp 32w 0Gp
+--- out
+5 1 0\c
+### map-value-from-a-block
+{3S}{3G}5 1@ 2@p 32w 6 1@ 2@p
+--- out
+5 6\c
+### map-key-from-the-cell
+5s 1gS gGp 32w 2gAp 32w ^"in the cell"s gG!{4gS}? gGp
+--- out
+1 3 4\c
+### map-too-few-values-for-get
+G
+--- err
+t.ppmp:1:1: error: too few values on the stack
+--- exit 1
+### map-too-few-values-for-set
+1S
+--- err
+t.ppmp:1:2: error: too few values on the stack
+--- exit 1
+### map-too-few-values-for-add
+1A
+--- err
+t.ppmp:1:2: error: too few values on the stack
+--- exit 1
+### map-memory-limit --max-memory 1M
+0[1+::S:]
+--- anyerr
+--- exit 1
+### map-memory-limit-large-keys --max-memory 1M
+1[2*:1zS1]
+--- anyerr
+--- exit 1
+### map-trace --seed 1
+5 "k"S 2 107A$ 0 107S 9G$
+--- trace
+{"ppmp": 2, "file": "t.ppmp", "seed": "1", "source": "5 \"k\"S 2 107A$ 0 107S 9G$\n", "ops": [{"line": 1, "col": 1, "text": "5"}, {"line": 1, "col": 3, "text": "\"k\""}, {"line": 1, "col": 6, "text": "S"}, {"line": 1, "col": 8, "text": "2"}, {"line": 1, "col": 10, "text": "107"}, {"line": 1, "col": 13, "text": "A"}, {"line": 1, "col": 14, "text": "$"}, {"line": 1, "col": 16, "text": "0"}, {"line": 1, "col": 18, "text": "107"}, {"line": 1, "col": 21, "text": "S"}, {"line": 1, "col": 23, "text": "9"}, {"line": 1, "col": 24, "text": "G"}, {"line": 1, "col": 25, "text": "$"}], "blocks": []}
+{"step": 1, "op": 0, "next": 1, "push": ["0x5"]}
+{"step": 2, "op": 1, "next": 2, "push": ["0x6b"]}
+{"step": 3, "op": 2, "next": 3, "pop": 2, "map": ["0x6b", "0x5"]}
+{"step": 4, "op": 3, "next": 4, "push": ["0x2"]}
+{"step": 5, "op": 4, "next": 5, "push": ["0x6b"]}
+{"step": 6, "op": 5, "next": 6, "pop": 2, "push": ["0x7"], "map": ["0x6b", "0x7"]}
+{"step": 7, "op": 6, "next": 7, "pop": 1}
+{"step": 8, "op": 7, "next": 8, "push": ["0x0"]}
+{"step": 9, "op": 8, "next": 9, "push": ["0x6b"]}
+{"step": 10, "op": 9, "next": 10, "pop": 2, "map": ["0x6b", "0x0"]}
+{"step": 11, "op": 10, "next": 11, "push": ["0x9"]}
+{"step": 12, "op": 11, "next": 12, "pop": 1, "push": ["0x0"]}
+{"step": 13, "op": 12, "next": 13, "pop": 1}

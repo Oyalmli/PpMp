@@ -118,9 +118,30 @@ if (!pattern) {
   check("the last cell", [v.mp, v.cells], ["9223372036854775807", [[0, "5"]]]);
   engine.load('0"\u00e6"~s1 13000[:+]');
   engine.go(3);
-  check("a cell in full", engine.full(true, 0).text, "");
+  check("a cell in full", engine.full("cell", 0).text, "");
   engine.go(1);
-  check("and after it is set", engine.full(true, 0), { bits: 16, neg: false, digits: "42691", bytes: 2, text: "c3a6" });
+  check("and after it is set", engine.full("cell", 0), { bits: 16, neg: false, digits: "42691", bytes: 2, text: "c3a6" });
+
+  engine.load('1 2S 5 "key"S 7 2A 3G 200[::S1-:]');
+  engine.go(3);
+  check("the map", [engine.view().keys, engine.view().map], [1, [["2", "1", 2]]]);
+  engine.go(3);
+  check("a second key", engine.view().map, [["2", "1", 0], ["7955819", "5", 2]]);
+  engine.go(3);
+  check("adding", engine.view().map, [["2", "8", 2], ["7955819", "5", 0]]);
+  check("a value of the map in full", engine.full("map", 1), { bits: 3, neg: false, digits: "5", bytes: 1, text: "05" });
+  engine.go(2);
+  check("a key that is not there", engine.view().map.map((k) => k[2]), [0, 0]);
+  engine.go(5);
+  check("only a part of a large map", [engine.view().keys, engine.view().map[1]], [3, ["200", "200", 2]]);
+  engine.go(100000);
+  const { keys, map } = engine.view();
+  check("in order", [keys, map.length, map.slice(0, 3)], [201, 60, [["1", "1", 1], ["2", "2", 0], ["3", "3", 0]]]);
+  engine.back(6);
+  check("and back again", [engine.view().keys, engine.view().map[0]], [200, ["2", "2", 1]]);
+  engine.load("1 2+p");
+  engine.go(10);
+  check("and a program without one", engine.view().map, undefined);
 }
 
 console.log(`${passed} WebAssembly checks passed, ${failed} failed`);

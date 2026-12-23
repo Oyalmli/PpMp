@@ -81,6 +81,8 @@ static bool in_memory, follow = true;
 static int64_t mem_first, mem_at;
 static int mem_width = 5, mem_cols = 1, mem_rows = 1;
 static Show show;
+static bool map_follow = true; /* or else the map is shown from map_from on */
+static Val map_from;
 static bool editing;
 static Str edit;
 
@@ -820,29 +822,29 @@ static void scroll_to(int64_t pos) {
     mem_first = pos > INT64_MIN ? pos - 1 : pos;
 }
 
-static void draw_memory(int row, int rows, int left) {
+static void draw_memory(int row, int rows, int left, int right_end) {
     Rt *rt = &S.in.rt;
     static const char *const names[] = {"", ", as text", ", in hexadecimal"};
     char title[64];
     snprintf(title, sizeof title, "memory%s", names[show]);
-    int after = draw_title(row, left, scr_w, title);
+    int after = draw_title(row, left, right_end, title);
     if (in_memory || mem_at != rt->mp) {
         Str s = {0};
         str_printf(&s, " cell %lld: ", (long long)mem_at);
-        show_value(&s, tape_get(&rt->tape, mem_at), show, scr_w - after - (int)s.len - 2);
-        after = scr_puts(row, after, scr_w, A_CYAN, str_c(&s));
-        scr_puts(row, after, scr_w, 0, " ");
+        show_value(&s, tape_get(&rt->tape, mem_at), show, right_end - after - (int)s.len - 2);
+        after = scr_puts(row, after, right_end, A_CYAN, str_c(&s));
+        scr_puts(row, after, right_end, 0, " ");
         str_free(&s);
     } else {
         Str s = {0};
         str_printf(&s, " MP %lld ", (long long)rt->mp);
-        scr_puts(row, after, scr_w, A_DIM, str_c(&s));
+        scr_puts(row, after, right_end, A_DIM, str_c(&s));
         str_free(&s);
     }
 
     /* The columns grow with what is in them, and do not shrink again, so the
      * window stays still while a program runs. */
-    int space = scr_w - left - 1;
+    int space = right_end - left - 1;
     mem_rows = rows / 2 > 0 ? rows / 2 : 1;
     int most = space < 14 ? space : 14;
     for (;;) {
@@ -902,16 +904,58 @@ static void draw_memory(int row, int rows, int left) {
         /* The new value is typed over the cell, and over those after it. */
         int w = scr_width(str_c(&edit), edit.len) + 2;
         if (w < mem_width) w = mem_width;
-        if (edit_col + w > scr_w) edit_col = scr_w - w;
+        if (edit_col + w > right_end) edit_col = right_end - w;
         if (edit_col < left + 1) edit_col = left + 1;
         scr_fill(edit_row, edit_col, edit_col + w, A_REV, ' ');
         size_t skip = 0;
-        while (skip < edit.len && scr_width(str_c(&edit) + skip, edit.len - skip) > scr_w - edit_col - 2) {
+        while (skip < edit.len && scr_width(str_c(&edit) + skip, edit.len - skip) > right_end - edit_col - 2) {
             int cw;
             skip += scr_char(edit.p + skip, edit.len - skip, &cw);
         }
-        int c = scr_put(edit_row, edit_col + 1, scr_w, A_REV, str_c(&edit) + skip, edit.len - skip);
-        scr_puts(edit_row, c, scr_w, A_REV | A_UNDER, " ");
+        int c = scr_put(edit_row, edit_col + 1, right_end, A_REV, str_c(&edit) + skip, edit.len - skip);
+        scr_puts(edit_row, c, right_end, A_REV | A_UNDER, " ");
+    }
+}
+
+/* A number that is no text one would write is easier to read as a number, also
+ * where the keys are texts. */
+static void show_in_map(Str *s, Val v, int width) {
+    show_value(s, v, show, width);
+    const bool one = val_is_small(v) && val_small(v) >= 0 && val_small(v) < 32;
+    if (show != SHOW_TEXT || (!one && !strstr(str_c(s), "\\x"))) return;
+    str_clear(s);
+    show_value(s, v, SHOW_NUMBER, width);
+}
+
+/* The map, next to the memory. It is here only if the program has used it. */
+static void draw_map(int row, int rows, int left) {
+    const MapSlot *at[64];
+    const size_t most = rows < 0 ? 0 : rows > 64 ? 64 : (size_t)rows;
+    size_t all, n = session_map(&S, map_follow ? NULL : &map_from, at, most, &all);
+    char title[48];
+    if (all > n) snprintf(title, sizeof title, "map, %zu keys", all);
+    else snprintf(title, sizeof title, "map");
+    draw_title(row, left, scr_w, title);
+    const int space = scr_w - left - 3;
+    int width = 0; /* of the keys, at most half of it */
+    for (size_t i = 0; i < n; i++) {
+        Str s = {0};
+        show_in_map(&s, at[i]->key, space / 2);
+        const int w = scr_width(str_c(&s), s.len);
+        if (w > width) width = w;
+        str_free(&s);
+    }
+    for (size_t i = 0; i < n; i++) {
+        const int r = row + 1 + (int)i;
+        Str s = {0};
+        show_in_map(&s, at[i]->key, space / 2);
+        const bool used = map_id(at[i]->key) == S.in.key;
+        scr_puts(r, left + 1, scr_w, used ? A_BOLD : A_DIM, str_c(&s));
+        str_clear(&s);
+        show_in_map(&s, at[i]->v, space - width - 1);
+        scr_puts(r, left + 3 + width, scr_w, session_map_changed(&S, at[i]->key, whole_line) ? A_YELLOW | A_BOLD
+                 : used ? A_BOLD : 0, str_c(&s));
+        str_free(&s);
     }
 }
 
@@ -1001,7 +1045,10 @@ static void draw(void) {
     if (left > 44) left = 44;
     if (left > scr_w / 2) left = scr_w / 2;
     draw_stack(row, mid, left);
-    draw_memory(row, mid, left);
+    int middle = scr_w;
+    if (S.in.rt.map.nslots && scr_w - left >= 40) middle = left + (scr_w - left) * 3 / 5;
+    draw_memory(row, mid, left, middle);
+    if (middle < scr_w) draw_map(row, mid, middle);
     row += mid + 1;
     draw_output(row, out);
     row += out + 1;
@@ -1207,10 +1254,35 @@ static void cmd_goto(const char *arg) {
     SAY(say, "showing cell %lld; .follow goes back to MP", (long long)pos);
 }
 
+static bool parse_value(const Str *text, Val *out);
+static void cmd_map(const char *arg) {
+    Str text = {0};
+    Val key;
+    str_puts(&text, arg);
+    const bool ok = parse_value(&text, &key);
+    str_free(&text);
+    if (!ok) {
+        complain(".map takes a key, as in .map 100 or .map \"apple\"");
+        return;
+    }
+    val_drop(map_from);
+    map_from = key;
+    map_follow = false;
+    Str s = {0};
+    show_value(&s, key, show, 24);
+    str_puts(&s, " has ");
+    show_value(&s, map_get_any(&S.in.rt.map, key), show, scr_w - 70);
+    SAY(say, "%s; .follow goes back to the key in use", str_c(&s));
+    str_free(&s);
+}
+
 static void cmd_follow(const char *arg) {
     (void)arg;
     follow = true;
-    say("the memory window follows MP");
+    val_drop(map_from);
+    map_from = VAL_ZERO;
+    map_follow = true;
+    say(S.in.rt.map.nslots ? "memory and map follow the program" : "the memory window follows MP");
     moved();
 }
 
@@ -1348,7 +1420,8 @@ static const Command commands[] = {
     {".back", " [N]", "One step back, or N", cmd_back, false},
     {".break", " [LINE:COL]", "Pause there, or stop pausing there. Alone: list them", cmd_break, true},
     {".goto", " N", "Show cell N", cmd_goto, true},
-    {".follow", "", "Keep the memory window on MP", cmd_follow, true},
+    {".map", " KEY", "Show what the map has for KEY, and the keys above it", cmd_map, true},
+    {".follow", "", "Keep the memory window on MP, and the map on the key in use", cmd_follow, true},
     {".input", " TEXT", "Add a line of text to the program's input", cmd_input, true},
     {".seed", " [N]", "Show the seed, or set it and start over", cmd_seed, false},
     {".undo", "", "Take back the last line, edit, input or reset", cmd_undo, false},

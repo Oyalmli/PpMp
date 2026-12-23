@@ -40,7 +40,7 @@ const answers = {
     return state(MORE);
   },
   input: ({ text, ended }) => engine.input(text, ended),
-  full: ({ cell, i }) => engine.full(cell, i),
+  full: ({ where, i }) => engine.full(where, i),
 };
 
 self.onmessage = ({ data: { id, ask, ...rest } }) => {

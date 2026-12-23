@@ -16,13 +16,13 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { FIRST, check, hide, open } from "./layout.js";
 import { Panels } from "./panels.jsx";
 import * as player from "./player.js";
-import { groupOf } from "./groups.js";
+import { GROUPS, groupOf } from "./groups.js";
 import { toHtml, tokensOf } from "./highlight.js";
 import { label } from "./values.js";
 
 const { useUi } = player;
 const $ = (id) => document.getElementById(id);
-const TITLES = { program: "Program", tape: "Tape", output: "Output", code: "Code", input: "Input", memory: "Stack and memory" };
+const TITLES = { program: "Program", tape: "Tape", output: "Output", code: "Code", input: "Input", memory: "Stack and memory", map: "Map" };
 
 /** Something that is remembered from one visit to the next. */
 function useKept(name, first, valid = (x) => x) {
@@ -50,7 +50,7 @@ function IconButton({ name, keys, children, ...props }) {
 
 // ----------------------------------------------------------------- the top
 
-function TopBar({ layout, setLayout, dark, setDark }) {
+function TopBar({ layout, setLayout, titles, dark, setDark }) {
   const ui = useUi();
   return (
     <header className="flex h-10 shrink-0 items-center gap-1">
@@ -65,7 +65,7 @@ function TopBar({ layout, setLayout, dark, setDark }) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button id="panels" variant="ghost" size="icon" aria-label="Panels" title="Panels"><LayoutGrid /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {Object.entries(TITLES).map(([id, title]) => (
+          {titles.map(([id, title]) => (
             <DropdownMenuCheckboxItem key={id} checked={!layout.hidden.includes(id)} onSelect={(e) => e.preventDefault()}
               onCheckedChange={(on) => setLayout(on ? open(layout, id) : hide(layout, id))}>{title}</DropdownMenuCheckboxItem>
           ))}
@@ -200,6 +200,28 @@ function Memory() {
         </ol>
       </div>
     </div>
+  );
+}
+
+/** What the map has. The key that the program used last is always in view. */
+function MapList() {
+  const { state, labels } = useUi(), used = useRef(null);
+  const keys = state?.map ?? [], at = keys.findIndex(([, , how]) => how), name = at < 0 ? "" : JSON.stringify(keys[at][0]);
+  useLayoutEffect(() => { used.current?.scrollIntoView({ block: "nearest" }); }, [name, at]);
+  if (!keys.length) return <p className="px-5 pt-1 text-sm text-muted-foreground">No keys yet</p>;
+  return (
+    <ol id="map-list" className="h-full overflow-auto px-3 pb-4">
+      {keys.map(([key, value, how], i) => (
+        <li key={typeof key === "string" ? key : i} ref={how ? used : undefined}>
+          <button onClick={() => player.readValue({ key: i })} title="Read the value in full"
+            className="flex w-full items-baseline gap-3 rounded-lg px-2 py-1 text-left font-mono text-[13px] outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/30">
+            <span className={cn("min-w-0 flex-1 truncate text-muted-foreground", how && "font-semibold text-orange-600 dark:text-orange-300")}>{label(key, labels, 24)}</span>
+            <b className={cn("min-w-0 truncate font-normal", how === 2 && "font-semibold")}>{label(value, labels, 20)}</b>
+          </button>
+        </li>
+      ))}
+      {state.keys > keys.length && <li className="px-2 py-1 text-sm text-muted-foreground">{`${keys.length} of ${state.keys.toLocaleString("en")} keys`}</li>}
+    </ol>
   );
 }
 
@@ -366,15 +388,15 @@ function useKeys() {
   }, []);
 }
 
-/** The middle of the output, or the bottom of the window if it is hidden. */
-function outputAt() {
-  const r = $("panel-output").getBoundingClientRect();
+/** The middle of a panel, or the bottom of the window if it is hidden. */
+function placeOf(id) {
+  const r = $("panel-" + id).getBoundingClientRect();
   return r.width ? { x: r.left + r.width / 2, y: r.top + Math.min(90, r.height / 2) } : { x: innerWidth / 2, y: innerHeight };
 }
 
 export function App() {
   const ui = useUi();
-  const [layout, setLayout] = useKept("ppmp.layout", FIRST, (x) => x ? check(x) : undefined);
+  const [kept, keep] = useKept("ppmp.layout", FIRST, (x) => x ? check(x) : undefined);
   const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
   const [tip, setTip] = useState(null), canvas = useRef(null);
   const theme = useRef(dark);
@@ -383,7 +405,7 @@ export function App() {
 
   useEffect(() => {
     player.start({
-      canvas: canvas.current, outputAt, theme: () => theme.current ? "dark" : "light",
+      canvas: canvas.current, placeOf, theme: () => theme.current ? "dark" : "light",
       places: { program: $("view-program"), tape: $("view-tape") },
     });
     // The system's theme counts until one is chosen here.
@@ -398,6 +420,12 @@ export function App() {
     setDark(on);
     try { localStorage.setItem("ppmp.theme", on ? "dark" : "light"); } catch { /* then only until the page is closed */ }
   };
+
+  // The map has a panel only if the program has a map.
+  const hasMap = useMemo(() => ui.program?.ops?.some((op) => groupOf(player.kinds[op.kind]) === GROUPS.map), [ui.program]);
+  const quiet = !hasMap && !kept.hidden.includes("map"), layout = quiet ? hide(kept, "map") : kept;
+  const setLayout = (x) => keep(quiet ? { ...x, hidden: x.hidden.filter((id) => id !== "map") } : x);
+  const titles = Object.entries(TITLES).filter(([id]) => hasMap || id !== "map");
 
   const shown = (id) => !layout.hidden.includes(id) && !layout.closed.includes(id) && (!layout.full || layout.full === id);
   const pan = (by) => { if (player.scene) player.scene.tape.pan(by), player.scene.dirty = true; };
@@ -417,13 +445,14 @@ export function App() {
     },
     input: { body: <ProgramInput /> },
     memory: { body: shown("memory") && <Memory /> },
+    map: { note: ui.state?.keys > 0 && `${ui.state.keys.toLocaleString("en")} key${ui.state.keys === 1 ? "" : "s"}`, body: shown("map") && <MapList /> },
   };
   for (const [id, title] of Object.entries(TITLES)) panels[id].title = title;
 
   return (
     <TooltipProvider delayDuration={400}>
       <main className="flex h-dvh flex-col gap-4 overflow-hidden p-4">
-        <TopBar {...{ layout, setLayout, dark }} setDark={chooseTheme} />
+        <TopBar {...{ layout, setLayout, titles, dark }} setDark={chooseTheme} />
         <Panels {...{ layout, setLayout, panels }} onDrag={(id) => { if (player.scene) player.scene.front = id; }}>
           <canvas id="scene" ref={canvas} aria-hidden className="pointer-events-none absolute inset-0 z-[5] size-full" />
         </Panels>

@@ -10,9 +10,9 @@ const LEAST = { w: 220, h: 130 };
 export const FIRST = {
   columns: [
     { w: 2.7, panels: ["program", "tape"] },
-    { w: 1, panels: ["output", "code", "input", "memory"] },
+    { w: 1, panels: ["output", "map", "code", "input", "memory"] },
   ],
-  h: { program: 2.3, tape: 1, output: 1.2, code: 1.4, input: 1, memory: 1.2 },
+  h: { program: 2.3, tape: 1, output: 1.2, map: 1.2, code: 1.4, input: 1, memory: 1.2 },
   closed: ["code", "input", "memory"],
   hidden: [],
   full: null,
@@ -22,6 +22,11 @@ export const PANELS = Object.keys(FIRST.h);
 /** A layout from storage, or undefined if it is not one. */
 export function check(x) {
   try {
+    // One from before there was a map gets that panel at the end.
+    if (!x.h.map) {
+      const last = x.columns.at(-1);
+      x = { ...x, h: { ...x.h, map: FIRST.h.map }, columns: [...x.columns.slice(0, -1), { ...last, panels: [...last.panels, "map"] }] };
+    }
     const all = x.columns.flatMap((c) => c.panels);
     const known = (list) => Array.isArray(list) && list.every((id) => PANELS.includes(id));
     const good = all.length === PANELS.length && PANELS.every((id) => all.includes(id) && x.h[id] > 0) &&
@@ -66,7 +71,7 @@ export function arrange(layout, width, height) {
 }
 
 /** All panels below each other, for a narrow window. */
-const NARROW = { program: 330, tape: 210, output: 230, code: 260, input: 230, memory: 260 };
+const NARROW = { program: 330, tape: 210, output: 230, map: 230, code: 260, input: 230, memory: 260 };
 export function stack(layout, width) {
   const rects = {};
   let y = 0;

@@ -63,6 +63,18 @@ static char *dump(void) {
         fprintf(f, "cell %lld %.*s\n", (long long)pos, (int)len, h);
         ppmp_free(h, cap);
     }
+    const MapSlot *keys[1000];
+    const Val lowest = val_neg(val_from_bytes((const uint8_t *)"\xff\xff\xff\xff\xff\xff\xff\xff\xff", 9));
+    size_t all, nkeys = session_map(&s, &lowest, keys, 1000, &all);
+    fprintf(f, "map %zu, key %llx\n", all, (unsigned long long)s.in.key);
+    for (size_t i = 0; i < nkeys; i++)
+        for (int k = 0; k < 2; k++) {
+            size_t len, cap;
+            char *h = val_to_hex(k ? keys[i]->v : keys[i]->key, &len, &cap);
+            fprintf(f, k ? " %.*s\n" : "key %.*s", (int)len, h);
+            ppmp_free(h, cap);
+        }
+    val_drop(lowest);
     fprintf(f, "out %.*s\n", (int)s.tail_len, s.tail);
     fclose(f);
     return p;
@@ -93,7 +105,7 @@ static void code(FILE *f, int depth) {
         "1", "2", "3", "7", "0", "12345678901234567890", "\"ab\"", ":", ":", ":", "$",
         "z", "o", "r", "+", "-", "*", "*", "_", "~", "=", "<", "!", "9u", "g", "s", "1s",
         "2s", "\"text that is long\"s", "3x", "5_x", "m", "^", "v", "^", "2j", "3_j",
-        "600j", "l", "p", "w", "\"x\"w", "c", "n", "C", "&", "/", "%", "1@", "2@"};
+        "600j", "G", "S", "A", "1S", "2 3A", "7G", "\"a key that is long\"A", ":S", "0 3S", "l", "p", "w", "\"x\"w", "c", "n", "C", "&", "/", "%", "1@", "2@"};
     int n = (int)rnd(8) + 1;
     for (int i = 0; i < n; i++) {
         uint32_t k = rnd(30);

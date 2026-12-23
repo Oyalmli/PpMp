@@ -144,7 +144,9 @@ static int wide_op(Gen *g, Held *h, uint32_t i, uint32_t to) {
         line(g, i, "v%d = n_flag(%s == 0);", v, a.s);
         small = true;
         break;
-    case OP_NEG: line(g, i, "n%d = n_sub_low(0, %s);", v, a.s); break; /* the lowest number of 128 bits never comes up */
+    case OP_NEG: /* the lowest number of 128 bits is too long afterwards */
+        line(g, i, "if (RARELY(!n_sub(0, %s, &n%d))) goto %s;", a.s, v, slow(g, &was, i, false).s);
+        break;
     case OP_XOR: line(g, i, "n%d = %s ^ %s;", v, a.s, b.s); break;
     case OP_ADD: case OP_SUB: case OP_MUL: {
         const char *name = kind == OP_ADD ? "add" : kind == OP_SUB ? "sub" : "mul";

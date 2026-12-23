@@ -25,6 +25,7 @@ struct Snap {
     Val *stack;
     size_t sp;
     Tape tape;
+    Map map;
     int64_t mp;
     uint64_t rng, seed;
     uint32_t depth;
@@ -33,6 +34,7 @@ struct Snap {
     int64_t clear_first, clear_last;
 
     uint32_t pc, end, last, line;
+    uint64_t key;
     uint32_t *ret;
     size_t nret;
     Ctx *ctx;
@@ -190,6 +192,18 @@ static void copy_tape(Copier *c, Tape *dst, const Tape *src) {
     }
 }
 
+static void copy_map(Copier *c, Map *dst, const Map *src) {
+    map_copy(dst, src);
+    if (!c->deep) return;
+    MapSlot *slot;
+    for (size_t at = 0; map_next(dst, &at, &slot);) {
+        const MapSlot old = *slot;
+        *slot = (MapSlot){copy_val(c, old.key), copy_val(c, old.v)};
+        val_drop(old.key);
+        val_drop(old.v);
+    }
+}
+
 static void *copy_mem(const void *p, size_t n) {
     void *q = ppmp_alloc(n);
     if (n) memcpy(q, p, n);
@@ -286,7 +300,7 @@ static void on_output(void *ctx, const uint8_t *p, size_t n) {
     s->tail_len += n;
 }
 
-/* Empties the stack and the tape and forgets all calls. */
+/* Empties the stack, the tape and the map and forgets all calls. */
 static void clear_state(Session *s) {
     Rt *rt = &s->in.rt;
     while (rt->sp) val_drop(rt->stack[--rt->sp]);
@@ -294,6 +308,7 @@ static void clear_state(Session *s) {
     rt->cap = 0;
     rt->stack = NULL;
     tape_free(&rt->tape);
+    map_free(&rt->map);
     rt->mp = 0;
     rt->depth = 0;
     rt->out_len = 0;
@@ -318,6 +333,7 @@ static void load_state(Session *s, const Snap *n) {
     Copier c = {.deep = s->limit != 0};
     for (size_t i = 0; i < n->sp; i++) ppmp_push(rt, copy_val(&c, n->stack[i]));
     copy_tape(&c, &rt->tape, &n->tape);
+    copy_map(&c, &rt->map, &n->map);
     copier_free(&c);
     rt->mp = n->mp;
     rt->rng = n->rng;
@@ -330,6 +346,7 @@ static void load_state(Session *s, const Snap *n) {
     in->pc = n->pc;
     in->end = n->end;
     in->last = n->last;
+    in->key = n->key;
     in->steps = n->steps;
     s->line = n->line;
     s->base_steps = n->base_steps;
@@ -357,6 +374,7 @@ static void snap_remove(Session *s, size_t i) {
     for (size_t k = 0; k < n->sp; k++) val_drop(n->stack[k]);
     ppmp_free(n->stack, n->sp * sizeof *n->stack);
     tape_free(&n->tape);
+    map_free(&n->map);
     ppmp_free(n->ret, n->nret * sizeof *n->ret);
     ppmp_free(n->ctx, n->nctx * sizeof *n->ctx);
     ppmp_free(n->tail, n->tail_len);
@@ -408,6 +426,7 @@ static Snap *take(Session *s, SnapKind kind) {
     n->stack = ppmp_alloc(rt->sp * sizeof *n->stack);
     for (size_t i = 0; i < rt->sp; i++) n->stack[i] = copy_val(&c, rt->stack[i]);
     copy_tape(&c, &n->tape, &rt->tape);
+    copy_map(&c, &n->map, &rt->map);
     copier_free(&c);
     n->mp = rt->mp;
     n->rng = rt->rng;
@@ -420,6 +439,7 @@ static Snap *take(Session *s, SnapKind kind) {
     n->pc = in->pc;
     n->end = in->end;
     n->last = in->last;
+    n->key = in->key;
     n->line = s->line;
     n->nret = in->nret;
     n->ret = copy_mem(in->ret, in->nret * sizeof *in->ret);
@@ -849,4 +869,43 @@ bool session_find_cell(const Session *s, int64_t pos, int dir, int64_t *out) {
         }
     }
     return found;
+}
+
+bool session_map_changed(Session *s, Val key, bool whole_line) {
+    if (whole_line) {
+        for (size_t i = s->nsnaps; i-- > 0;)
+            if (s->snaps[i]->kind == SNAP_LINE)
+                return !val_eq(map_get_any(&s->snaps[i]->map, key), map_get_any(&s->in.rt.map, key));
+        return false;
+    }
+    if (s->in.last >= s->image.nops) return false;
+    const uint8_t kind = s->image.ops[s->in.last].kind;
+    return (kind == OP_MAP_SET || kind == OP_MAP_ADD) && s->in.key == map_id(key);
+}
+
+static size_t first_keys(const Map *m, const Val *from, const MapSlot **out, size_t most, size_t *all) {
+    size_t n = 0;
+    MapSlot *slot;
+    *all = 0;
+    for (size_t at = 0; map_next(m, &at, &slot);) {
+        ++*all;
+        if (from && val_cmp(slot->key, *from) < 0) continue;
+        if (n == most && (!n || val_cmp(slot->key, out[n - 1]->key) > 0)) continue;
+        size_t k = n < most ? n++ : n - 1;
+        for (; k && val_cmp(slot->key, out[k - 1]->key) < 0; k--) out[k] = out[k - 1];
+        out[k] = slot;
+    }
+    return n;
+}
+
+size_t session_map(const Session *s, const Val *from, const MapSlot **out, size_t most, size_t *all) {
+    const Map *m = &s->in.rt.map;
+    size_t n = first_keys(m, from, out, most, all);
+    if (from || n == *all) return n;
+    for (size_t i = 0; i < n; i++)
+        if (map_id(out[i]->key) == s->in.key) return n;
+    MapSlot *slot;
+    for (size_t at = 0; map_next(m, &at, &slot);)
+        if (map_id(slot->key) == s->in.key) return first_keys(m, &slot->key, out, most, all);
+    return n;
 }

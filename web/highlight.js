@@ -3,7 +3,7 @@
 import { createHighlighter, defineLanguage, renderNodesToHtml, renderTokens } from "@tanstack/highlight/core";
 import { GROUP_OF } from "./groups.js";
 
-const NAMES = { math: "operator", stack: "variable", tape: "property", flow: "keyword", text: "function" };
+const NAMES = { math: "operator", stack: "variable", tape: "property", map: "type", flow: "keyword", text: "function" };
 const nameOf = new Map(Object.entries(GROUP_OF).flatMap(([group, chars]) => [...chars].map((ch) => [ch, NAMES[group]])));
 
 const ppmp = defineLanguage({

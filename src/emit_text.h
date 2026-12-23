@@ -21,7 +21,7 @@ enum { AT_START, FROM_IF, FROM_OP, FROM_STACK, MARKS };
 /* AT_START: at the start of a loop, an if or a block, from the top, or for a
  *           block from the bottom
  * FROM_IF:  added by the blocks of an if, from the bottom
- * FROM_OP:  left by a call or by g, from the bottom
+ * FROM_OP:  left by a call, by g or by G, from the bottom
  * FROM_STACK: taken from the stack in memory by this operation, from the top */
 static uint64_t mark_of(uint32_t at, int how, int which) {
     return which >= 0 && which < 64 ? ((uint64_t)at * MARKS + (uint64_t)how) * 64 + (uint64_t)which + 1 : 0;
@@ -50,7 +50,7 @@ static void mark_source(Gen *g, uint64_t from, int kind) {
     if (!from) return;
     uint64_t place = (from - 1) / 64;
     uint8_t op = g->p->ops[place / MARKS].kind;
-    if (op == OP_GET || op == OP_CALL || op == OP_BLOCK || place % MARKS == FROM_STACK) mark(g, from, kind);
+    if (op == OP_GET || op == OP_MAP_GET || op == OP_CALL || op == OP_BLOCK || place % MARKS == FROM_STACK) mark(g, from, kind);
 }
 
 static bool is_typed(Item it) { return it.kind == TEXT || it.kind == WIDE; }
@@ -190,10 +190,10 @@ static void check_taken(Gen *g, Held *h, uint32_t at, int n) {
     take_kinds(g, h, at, false, 0, n, false);
 }
 
-/* Is there an operation g in from..to-1 that most likely gets no small number? */
+/* Is there an operation g or G in from..to-1 that most likely gets no small number? */
 static bool reads_text(const Gen *g, uint32_t from, uint32_t to) {
     for (uint32_t i = from; g->fast && i < to; i++)
-        if (g->p->ops[i].kind == OP_GET && marked(g, i, FROM_OP, 0) != IN_VAR) return true;
+        if ((g->p->ops[i].kind == OP_GET || g->p->ops[i].kind == OP_MAP_GET) && marked(g, i, FROM_OP, 0) != IN_VAR) return true;
     return false;
 }
 
