@@ -114,8 +114,10 @@ function reason(next) {
 
 const inputText = () => ui.input && !ui.input.endsWith("\n") ? ui.input + "\n" : ui.input;
 
+/** Without a seed, each start gets a random one. */
 function seed() {
   const s = ui.seed.trim();
+  if (!s) return crypto.getRandomValues(new BigUint64Array(1))[0];
   return /^\d{1,20}$/.test(s) && BigInt(s) < 1n << 64n ? BigInt(s) : undefined;
 }
 
@@ -128,7 +130,7 @@ export function load() {
   return alone(async () => {
     const { source, ends, program: old } = ui, start = seed();
     set({ seedBad: start === undefined });
-    if (start === undefined) return set({ problem: "The seed must be a whole number from 0 to 18446744073709551615." });
+    if (start === undefined) return set({ problem: "The seed must be a whole number from 0 to 18446744073709551615, or empty for a random one." });
     const { program, state } = await ask("load", { source, input: inputText(), seed: start, ended: ends });
     if (program.error) {
       // The version that ran before is gone from the interpreter only if this one loaded.

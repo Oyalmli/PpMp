@@ -75,11 +75,13 @@ $(BUILD)/session_test: tests/session_test.c $(BUILD)/src/session.o $(BUILD)/src/
 	$(CC) $(CFLAGS) -o $@ $^
 
 # The parts do not depend on each other, so -j runs them at the same time.
-test: test-programs test-build test-handover test-session test-view test-alloc test-big
+test: test-programs test-build test-klokkekabal test-handover test-session test-view test-alloc test-big
 test-programs: ppmp
 	sh tests/run.sh
 test-build: ppmp
 	python3 tests/build_test.py
+test-klokkekabal: ppmp
+	python3 tests/klokkekabal.py
 test-handover: ppmp
 	python3 tests/handover_test.py
 test-session: $(BUILD)/session_test
@@ -110,4 +112,4 @@ test-page: $(BUILD)/visualizer.html ppmp
 clean:
 	rm -rf $(BUILD) ppmp
 
-.PHONY: visualizer test test-programs test-build test-handover test-big test-session test-view test-alloc test-visualizer test-wasm test-page clean
+.PHONY: visualizer test test-programs test-build test-klokkekabal test-handover test-big test-session test-view test-alloc test-visualizer test-wasm test-page clean

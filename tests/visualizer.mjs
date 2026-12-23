@@ -178,7 +178,7 @@ class Page {
   }
 }
 
-const native = (file, input, ...args) => execFileSync(join(root, "ppmp"), ["run", file, ...args], { input, encoding: "latin1" });
+const native = (file, input, ...args) => execFileSync(join(root, "ppmp"), ["run", file, ...args], { input, encoding: "utf8" });
 
 const tests = {
   async examples_give_the_output_of_ppmp_run(p) {
@@ -189,6 +189,10 @@ const tests = {
       const file = join(root, "examples", name + ".ppmp");
       await p.example(name);
       eq(await p.text("example"), name);
+      if (name === "klokkekabal") {
+        eq(await p.run("return ppmp.ui.seed"), "", "it is not seeded");
+        await p.settings("await type('seed', '42'); $('restart').click(); await ppmp.idle()");
+      }
       const [input, ends] = await p.run("return [$('input').value, $('input-ends').ariaChecked === 'true']");
       if (name === "fibonacci") {
         await p.run("$('play').click()");
@@ -198,7 +202,7 @@ const tests = {
         continue;
       }
       await p.click("play");
-      eq([name, await p.text("output"), (await p.state()).ended], [name, native(file, input, ...(name === "dice" ? ["--seed", "42"] : [])), true], ends ? "with end of input" : "");
+      eq([name, await p.text("output"), (await p.state()).ended], [name, native(file, input, ...(["dice", "klokkekabal"].includes(name) ? ["--seed", "42"] : [])), true], ends ? "with end of input" : "");
     }
     ok(p.requests.every((u) => /^(file|blob|data):/.test(u)), `asked the network for ${p.requests}`);
   },
@@ -411,6 +415,17 @@ const tests = {
     await p.load("1");
     await p.settings("await type('seed', 'x'); $('restart').click(); await ppmp.idle()");
     ok(/seed must be/.test(await p.text("problem")), await p.text("problem"));
+    await p.settings("await type('seed', ''); $('restart').click(); await ppmp.idle()");
+    ok(await p.run("return $('problem').hidden"), "it can be empty");
+    await p.load("0xFFFFFFFFFFFFu");
+    const drawn = [];
+    for (let i = 0; i < 2; i++) {
+      await p.click("restart");
+      await p.click("step");
+      await p.click("step");
+      drawn.push((await p.state()).stack[0]);
+    }
+    ok(drawn[0] !== drawn[1], `without a seed, each start draws other numbers, and not ${drawn}`);
     await p.settings("await type('seed', '0'); $('restart').click(); await ppmp.idle()");
     await p.load("5p");
     ok(await p.run("return $('problem').hidden"), "the problem is gone");

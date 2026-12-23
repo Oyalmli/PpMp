@@ -1,0 +1,54 @@
+# Plays klokkekabal (clock patience) with one shuffled deck after another, and prints
+# each deck that gets further than all before it. It ends when a deck comes out, which one
+# deck in 13 does. The decks are new ones each time.
+# The rules: https://norske-kortspill.no/spill/klokkekabal
+#
+# The deck is dealt into 13 piles of 4: one for each hour and one in the middle. The first
+# card is the top one of the middle pile. Each card that is turned goes to its own hour
+# (ace is 1, jack 11, queen 12, and a king goes to the middle), and the top card there is
+# the next one. That ends at the fourth king, and the deck comes out if it is the last card.
+#
+# Cells 0 to 51 are the deck, pile after pile from 1 o'clock on, with the middle pile last.
+# A card is 0 to 51: 13 of each suit. Cells 52 to 64 say how many cards of each pile are
+# turned, and cell 65 how many the best deck had.
+
+'shuffle{ 51[ :1+u  :tg r:tg rs rts  1-:]$ }      # swaps each card with one up to it
+
+'play{                                            # leaves how many cards were turned
+  52t 13x
+  0 12[                                           # the count, and the pile: first the middle
+    :52+tg :1+s                                   # one more of this pile is turned
+    z4*+tg 13%                                    # the card, and the pile it goes to
+    z1+z
+    :52+tg 4<                                     # all four turned there: the last king
+  ]$
+}
+
+# The Unicode cards are 16 for each suit, with a knight between the jack and the queen. As
+# UTF-8 they are 0xF0 0x9F and two bytes that say which one, and the first byte is lowest.
+'card{
+  :13% :10>+  z13/ 16* +33+                       # its place, counted from U+1F080
+  :64% 0x1000000*  z64/ 0x10000*  + 0x80829FF0+ w
+}
+'spaces{ [" "w 1-:]$ }
+'pile{                                            # (spaces hour) four cards, the top one first
+  z'spaces 1-4*[ :tg 'card 1+ :4%:{" "w}? ]$
+}
+
+'show{
+  "Deck "w op ": "w :p " of 52 cards turned\n\n"w
+                  19 12 'pile                 "\n\n"w
+         10 11 'pile       11  1 'pile        "\n\n"w
+     4 10 'pile               23  2 'pile     "\n\n"w
+    2  9 'pile    10 13 'pile    10  3 'pile  "\n\n"w
+     4  8 'pile               23  4 'pile     "\n\n"w
+         10  7 'pile       11  5 'pile        "\n\n"w
+                  19  6 'pile                 "\n\n\n"w
+}
+
+0[ ::ts 1+:52<]$                                  # a new deck
+0[
+  1+ 'shuffle 'play                               # the number of the deck, and its cards
+  65tg o<{ :65ts 'show }?
+  52<
+]

@@ -26,6 +26,7 @@ const inputs = {
   copy: { input: "one\ntwo\nthree\n", ends: true },
   sum: { input: "1\n20\n300\ndone\n" },
   dice: { seed: "42" },
+  klokkekabal: { seed: "" /* other decks each time */ },
   words: { input: "apple\npear\napple\nplum\npear\napple\n", ends: true },
 };
 const examples = readdirSync(here + "../examples").filter((f) => f.endsWith(".ppmp") && f !== "ping.ppmp" /* needs a system */).sort().map((file) => {

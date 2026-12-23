@@ -100,7 +100,7 @@ function Settings() {
         <div className={row}><Label htmlFor="calm">Reduce motion</Label><Switch id="calm" checked={ui.calm} onCheckedChange={player.setCalm} /></div>
         <div className={row}>
           <Label htmlFor="seed">Random seed</Label>
-          <Input id="seed" inputMode="numeric" autoComplete="off" className="w-28 text-right tabular-nums" aria-invalid={ui.seedBad} value={ui.seed} onChange={(e) => player.write({ seed: e.target.value })} />
+          <Input id="seed" inputMode="numeric" placeholder="any" autoComplete="off" className="w-28 text-right tabular-nums" aria-invalid={ui.seedBad} value={ui.seed} onChange={(e) => player.write({ seed: e.target.value })} />
         </div>
         {ui.seedBad && <p className="-mt-2 text-sm text-destructive">{ui.problem}</p>}
       </PopoverContent>
@@ -162,8 +162,11 @@ function Output() {
     <div className="relative h-full">
       {!output && <p className="absolute px-5 pt-1 text-sm text-muted-foreground">Nothing yet</p>}
       <pre id="output" ref={box} tabIndex={0} aria-label="Output" onScroll={({ currentTarget: b }) => { atEnd.current = b.scrollTop + b.clientHeight >= b.scrollHeight - 8; }}
-        className="h-full overflow-auto px-5 pt-1 pb-5 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap outline-none">
-        {cut && <span className="text-muted-foreground">{"(only the end is kept)\n"}</span>}{output}
+        className="h-full overflow-auto px-5 pt-1 pb-5 font-mono text-[13px] leading-relaxed outline-none">
+        {/* As in a terminal, lines of up to 80 letters stay whole. */}
+        <span className="block w-max max-w-[max(100%,80ch)] break-words whitespace-pre-wrap">
+          {cut && <span className="text-muted-foreground">{"(only the end is kept)\n"}</span>}{output}
+        </span>
       </pre>
     </div>
   );
