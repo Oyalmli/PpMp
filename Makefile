@@ -14,7 +14,13 @@ RT_REGS := src/rt/regs.h src/rt/text.h src/rt/wide.h
 RT_C    := src/rt/mem.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/host.c
 
 SRC     := src/main.c src/parse.c src/interp.c src/fast.c src/compile.c src/emit.c src/sweep.c src/ranges.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
-OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o
+OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o
+
+# The runtime is also compiled beforehand, for each kind of cell: its bits, and
+# whether it can be below 0. A program that is linked with that has the heads of
+# these files only.
+CELLS   := 64_0 32_0 32_1 16_0 16_1 8_0 8_1
+RT_HEAD := src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/host.c
 
 ppmp: $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $(OBJ)
@@ -30,8 +36,17 @@ $(BUILD)/embed: tools/embed.c
 
 $(BUILD)/runtime_source.c: $(BUILD)/embed $(RT_H) $(RT_C) $(RT_REGS)
 	$(BUILD)/embed ppmp_runtime_source $(RT_H) $(RT_C) $(RT_REGS) > $@
+	$(BUILD)/embed ppmp_runtime_heads $(RT_H) -heads $(RT_HEAD) -whole $(RT_REGS) >> $@
 
-$(BUILD)/runtime_source.o: $(BUILD)/runtime_source.c
+# What CFLAGS says does not count here, since this is for the programs.
+$(CELLS:%=$(BUILD)/rt_%.o): $(BUILD)/rt_%.o: src/rt/all.c $(RT_H) $(RT_C)
+	@mkdir -p $(BUILD)
+	$(CC) -O3 -w -fPIE -ffunction-sections -DPPMP_APART -DPPMP_CELL_BITS=$(word 1,$(subst _, ,$*)) -DPPMP_CELL_SIGN=$(word 2,$(subst _, ,$*)) -c -o $@ $<
+
+$(BUILD)/runtime_objects.c: $(BUILD)/embed $(CELLS:%=$(BUILD)/rt_%.o)
+	$(BUILD)/embed -objects $(CELLS:%=$(BUILD)/rt_%.o) > $@
+
+$(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o: $(BUILD)/%.o: $(BUILD)/%.c src/compile.h
 	$(CC) -O1 -c -o $@ $<
 
 # The interpreter and the session as WebAssembly, for the visualizer. This
@@ -59,9 +74,11 @@ $(BUILD)/session_test: tests/session_test.c $(BUILD)/src/session.o $(BUILD)/src/
 	$(CC) $(CFLAGS) -o $@ $^
 
 # The parts do not depend on each other, so -j runs them at the same time.
-test: test-programs test-session test-view test-alloc
+test: test-programs test-build test-session test-view test-alloc
 test-programs: ppmp
 	sh tests/run.sh
+test-build: ppmp
+	python3 tests/build_test.py
 test-session: $(BUILD)/session_test
 	$(BUILD)/session_test
 test-view: ppmp

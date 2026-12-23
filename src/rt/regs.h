@@ -2,6 +2,11 @@
  * are in C variables instead of on the stack. src/emit.c writes calls to
  * these. `at` is the operation, for error positions. */
 
+#ifdef PPMP_APART /* from here on nothing was compiled beforehand */
+#undef PPMP_FN
+#define PPMP_FN PPMP_IN
+#endif
+
 static Rt R;
 static void ppmp_stop(const char *msg);
 

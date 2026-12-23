@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern const char ppmp_runtime_source[]; /* made by tools/embed.c */
+extern const char ppmp_runtime_source[], ppmp_runtime_heads[]; /* made by tools/embed.c */
 
 /* The runtime function for each operation that is a plain call. */
 static const char *const op_fn[OP_KINDS] = {
@@ -3092,7 +3092,7 @@ static void emit_program(Gen *g, FILE *out) {
     emit_body(g, out, "__attribute__((noinline)) static void program(void)", 0, p->nops);
 }
 
-void compile_to_c(const Program *p, FILE *out) {
+const RuntimeObject *compile_to_c(const Program *p, FILE *out, bool apart) {
     Gen g = {.p = p, .effect = calloc((size_t)p->nblocks + 1, sizeof(Effect)),
              .places = calloc((size_t)p->nops * 2 + 2, sizeof(Place)),
              .nplaces = (size_t)p->nops * 2 + 2, .places_cap = (size_t)p->nops * 2 + 2,
@@ -3117,7 +3117,7 @@ void compile_to_c(const Program *p, FILE *out) {
     for (const char *s = p->file; *s; s++) /* keep the comment closed */
         fputc(*s == '*' || *s == '/' || (unsigned char)*s < 0x20 ? '_' : *s, out);
     fputs(". */\n", out);
-    fputs("#define PPMP_FN static __attribute__((unused))\n", out);
+    fputs(apart ? "#define PPMP_APART\n" : "#define PPMP_FN static __attribute__((unused))\n", out);
     fprintf(out, "#define NBLOCKS %u\n", (unsigned)p->nblocks);
     int64_t low, high;
     ranges_cells(g.ranges, &low, &high);
@@ -3128,7 +3128,7 @@ void compile_to_c(const Program *p, FILE *out) {
         fprintf(out, " || ((first) <= INT64_C(%lld) && (last) >= INT64_C(%lld))", cell, cell);
     }
     fputs(")\n#endif\n", out);
-    fputs(ppmp_runtime_source, out);
+    fputs(apart ? ppmp_runtime_heads : ppmp_runtime_source, out);
 
     fputs("\nstatic const char ppmp_file[] = ", out);
     c_string(out, p->file);
@@ -3193,6 +3193,8 @@ void compile_to_c(const Program *p, FILE *out) {
         fputs("#undef program\n", out);
     }
     fprintf(out, "#define WINDOW %u\n", g.opens ? (unsigned)ranges_window(g.ranges) : 0);
+    const RuntimeObject *object = ppmp_runtime_objects;
+    while (object->bits && (object->bits != ranges_cell_bits(g.ranges) || object->sign != (low < 0))) object++;
     ranges_free(g.ranges);
     free(g.target);
     free(g.names);
@@ -3209,4 +3211,5 @@ void compile_to_c(const Program *p, FILE *out) {
     free(g.marks);
     free(g.quotes);
     fputs(postlude, out);
+    return apart && object->bits ? object : NULL;
 }

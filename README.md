@@ -34,7 +34,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 | Path | Holds |
 | --- | --- |
-| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation. The interpreter links it, and `ppmp build` pastes its source into every compiled program, so both behave the same. |
+| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation. The interpreter links it, and so do compiled programs, so both behave the same. |
 | `src/parse.c` | Source text to a list of operations |
 | `src/interp.c` | The interpreter that goes step by step, and the trace. It can run a limited number of steps and pauses when it needs input. The terminal view and the visualizer use it. |
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
@@ -42,7 +42,8 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `src/emit_text.h`, `src/emit_wide.h` | The parts of it for texts and for numbers of up to 127 bits |
 | `src/ranges.c` | Which numbers and positions are possible in a program, so that tests can be left out |
 | `src/sweep.c` | Loops along the tape that a compiled program can do many passes of at once |
-| `src/compile.c` | `ppmp build`: runs the C compiler on the result |
+| `src/compile.c` | `ppmp build`: runs the C compiler on the result, and links it with the runtime |
+| `tools/embed.c` | Puts the runtime into `ppmp`, as C and in compiled form |
 | `src/analyze.c` | The memory analysis |
 | `src/session.c` | A program being explored: snapshots, stepping back, undo, typed lines. It knows nothing about a screen. |
 | `src/tui.c` | The terminal view: panes, commands and keys |
@@ -62,6 +63,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/run_fuzz.py` | Checks that the fast interpreter does what the step-by-step one does, on random programs |
 | `tests/tape_fuzz.py` | Checks storing, reading and clearing cells against a Python dictionary |
 | `tests/map_fuzz.py` | Does the same for the map, with numbers and texts of every length as keys |
+| `tests/build_test.py` | Checks that `ppmp build` links the compiled runtime, and that it can do without |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
 | `tests/calls_fuzz.py` | Does the same for functions in cells, tables of blocks and stacks of unknown height |
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
@@ -78,6 +80,12 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
 names another compiler and `PPMP_CFLAGS` replaces `-O2`.
+
+`make` compiles the runtime once for each kind of cell and puts the results into
+`ppmp`. A program is linked with one of them, so the C compiler only has the
+program itself to do, which takes less than half the time. The runtime is
+compiled along with it for `--emit-c`, `PPMP_CC` and `PPMP_CFLAGS`, and whenever
+linking does not work.
 
 ## Compiled programs
 
@@ -124,14 +132,14 @@ another power of two in between.
 
 The same proofs decide how large a cell is. If every number that a program ever
 puts on the tape fits in 8, 16 or 32 bits, all its cells near cell 0 take that
-little, and otherwise 64. Cells that are C variables do not count for this. One size counts for the whole program: 8 bits hold up
-to 127, 16 up to 32767 and 32 up to 2147483647, or half of that if a cell can be
-below 0. A result of `%`, a comparison and a counter that goes up a known number
-of times are easy to prove. A number that is read, or that depends on the cells
-it came from as in a sum, mostly is not, and a `%` after it helps. Large tables
-then need less memory, also of what `--max-memory` allows, and more of them is in
-the cache. `ppmp run` always uses 64 bits. `ppmp build --emit-c` shows the size
-as `PPMP_CELL_BITS`.
+little, and otherwise 64. Cells that are C variables do not count for this. One
+size counts for the whole program: 8 bits hold up to 127, 16 up to 32767 and 32
+up to 2147483647, or half of that if a cell can be below 0. A result of `%`, a
+comparison and a counter that goes up a known number of times are easy to prove.
+A number that is read, or that depends on the cells it came from as in a sum,
+mostly is not, and a `%` after it helps. Large tables then need less memory,
+also of what `--max-memory` allows, and more of them is in the cache. `ppmp run`
+always uses 64 bits. `ppmp build --emit-c` shows the size as `PPMP_CELL_BITS`.
 
 Calls are where a compiled program guesses. It counts on a block that the
 program puts in a cell to stay there, as in `{...}5ts` and later `5tg@`, and on

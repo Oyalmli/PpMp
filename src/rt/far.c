@@ -160,7 +160,7 @@ PPMP_HOT Val *far_use(Far *f, Cell *c, int64_t pos) {
     return f->last_cell = &c->v;
 }
 
-PPMP_FN Val far_get(Far *f, int64_t pos) {
+PPMP_IN Val far_get(Far *f, int64_t pos) {
     if (!f->nslots) return VAL_ZERO;
     if (f->npages) {
         const Recent *r = far_recent(f, pos);
@@ -297,7 +297,7 @@ static __attribute__((noinline)) void far_add_page(Far *f, int64_t pos, Val v) {
     far_use(f, to, pos);
 }
 
-PPMP_FN void far_set(Far *f, int64_t pos, Val v) {
+PPMP_IN void far_set(Far *f, int64_t pos, Val v) {
     if (!f->nslots) {
         if (val_is_zero(v)) return;
         far_rebuild(f);

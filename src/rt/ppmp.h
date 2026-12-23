@@ -15,9 +15,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* `ppmp build` defines PPMP_FN as `static` so unused functions drop out. */
+/* `ppmp build` defines PPMP_FN as `static` so unused functions drop out. Or it
+ * defines PPMP_APART: then the runtime was compiled beforehand, and a program has
+ * the heads of its functions only. PPMP_IN is for those that it has inside even
+ * then, since they are faster there. */
 #ifndef PPMP_FN
 #define PPMP_FN
+#endif
+#ifdef PPMP_APART
+#define PPMP_IN static __attribute__((unused))
+#else
+#define PPMP_IN PPMP_FN
 #endif
 
 /* PPMP_HOT is for the short common paths, which belong right in the program,
@@ -234,8 +242,8 @@ typedef struct Far {
     Val *last_cell;
 } Far; /* all 0 is an empty one */
 
-__attribute__((noinline)) PPMP_FN Val far_get(Far *f, int64_t pos); /* borrowed */
-PPMP_FN void far_set(Far *f, int64_t pos, Val v); /* takes v */
+__attribute__((noinline)) PPMP_IN Val far_get(Far *f, int64_t pos); /* borrowed */
+PPMP_IN void far_set(Far *f, int64_t pos, Val v); /* takes v */
 PPMP_FN void far_clear(Far *f, int64_t first, int64_t last);
 PPMP_FN void far_free(Far *f);
 PPMP_FN void far_copy(Far *dst, const Far *src); /* dst is uninitialised */
@@ -304,7 +312,7 @@ PPMP_FN void tape_use_window(Tape *t); /* right after tape_init */
 /* Makes the window long enough for this many cells from cell 0 up, for good.
  * Returns false if that takes too much of the memory limit. */
 PPMP_FN bool tape_open(Tape *t, uint32_t cells);
-__attribute__((noinline)) PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v);
+__attribute__((noinline)) PPMP_IN void tape_set_far(Tape *t, int64_t pos, Val v);
 
 PPMP_HOT bool tape_in_window(const Tape *t, int64_t pos) {
     return __builtin_expect((uint64_t)pos + PPMP_BELOW < t->nnear, 1);

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Tests which way `ppmp build` takes.
+
+    python3 tests/build_test.py [PPMP]
+
+Mostly it links a program with the runtime that ppmp has in compiled form. If
+that fails it compiles all of it, and nobody would notice but by the time it
+takes. So this puts a `cc` in front of the real one that writes down each call.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PPMP = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "ppmp"))
+# Each stores numbers that fit in cells of so many bits, some below 0.
+CELLS = {"64 0": "0[:1099511627776*o1000+ts1+:9<]$1008tgp", "32 0": "0[:100000*o1000+ts1+:9<]$1008tgp", "32 1": "0[:100000_*o1000+ts1+:9<]$1008tgp",
+         "16 0": "0[:1000*o1000+ts1+:9<]$1008tgp", "16 1": "0[:1000_*o1000+ts1+:9<]$1008tgp", "8 0": "0[:o1000+ts1+:9<]$1008tgp",
+         "8 1": "0[:_o1000+ts1+:9<]$1008tgp"}
+WANT = {"64 0": 8 * 2**40, "32 0": 800000, "32 1": -800000, "16 0": 8000, "16 1": -8000, "8 0": 8, "8 1": -8}
+# Something of everything that only the runtime does.
+ALL = ('"text"G$7 5S5Gp10w2 5A5Gpp10w' "99999999999999999999:*:p10w12345678901234567*7919%p10w" "314 2f10w"
+       "7 1000000000000ts 1000000000005t8s1000000000000tgp1000000000005tgP10w1000000000000t9xgp10w"
+       'c:l"!",p10ww10wnp10w"abc""abd"<p"x5"b1+pi$p"12"ip$"a-b"45kww10w"long enough to be large"5hw10ww')
+
+
+def main():
+    failed = 0
+
+    def check(name, good, about=""):
+        nonlocal failed
+        if not good:
+            failed += 1
+            print(f"FAIL {name}: {about}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        log, source, exe = (os.path.join(tmp, x) for x in ("log", "p.ppmp", "p"))
+        real = shutil.which("cc")
+        for name, start in (("good", ""), ("bad", 'case "$*" in *"-x none"*) echo no >&2; exit 1;; esac\n')):
+            os.mkdir(os.path.join(tmp, name))
+            with open(os.path.join(tmp, name, "cc"), "w") as f:
+                f.write(f'#!/bin/sh\necho "$*" >> "{log}"\n{start}exec "{real}" "$@"\n')
+            os.chmod(f.name, 0o755)
+
+        def build(text, compiler, *args, **env):
+            """Builds a program and runs it. Returns what it writes, the calls and what ppmp says."""
+            open(log, "w").close()
+            with open(source, "w") as f:
+                f.write(text)
+            env = {**{k: v for k, v in os.environ.items() if k not in ("PPMP_CC", "PPMP_CFLAGS")}, "TMPDIR": tmp, **env,
+                   "PATH": os.path.join(tmp, compiler) + os.pathsep + os.environ["PATH"]}
+            r = subprocess.run([PPMP, "build", source, "-o", exe, "--no-memory-warnings", *args], capture_output=True, text=True, env=env)
+            with open(log) as f:
+                calls = ["apart" if "-x none" in line else "whole" for line in f]
+            done = subprocess.run([exe], capture_output=True, text=True, input="a line\n12\n")
+            return done.stdout + done.stderr, calls, r.stderr
+
+        for kind, text in CELLS.items():
+            kept = os.path.join(tmp, "kept.c")
+            out, calls, _ = build(text, "good", "--emit-c", kept)
+            with open(kept) as f:
+                bits, sign = re.search(r"#define PPMP_CELL_BITS (\d+)\n#define PPMP_CELL_SIGN (\d)", f.read()).groups()
+            check(f"cells of {kind} with --emit-c", (out, calls) == (str(WANT[kind]), ["whole"]), (out, calls))
+            check(f"cells of {kind}", f"{bits} {sign}" == kind, f"has {bits} {sign}")
+            out, calls, said = build(text, "good")
+            check(f"cells of {kind}, linked", (out, calls, said) == (str(WANT[kind]), ["apart"], ""), (out, calls, said))
+
+        want = subprocess.run([PPMP, "run", source], capture_output=True, text=True).stdout
+        out, calls, said = build(text, "bad")
+        check("a compiler that cannot link it", (out, calls, said) == (want, ["apart", "whole"], ""), (out, calls, said))
+        for name, value in (("PPMP_CC", os.path.join(tmp, "good", "cc")), ("PPMP_CFLAGS", "-O1")):
+            out, calls, said = build(text, "good", **{name: value})
+            check(name, (out, calls, said) == (want, ["whole"], ""), (out, calls, said))
+
+        with open(source, "w") as f:
+            f.write(ALL)
+        r = subprocess.run([PPMP, "run", source], capture_output=True, text=True, input="a line\n12\n")
+        out, calls, said = build(ALL, "good")
+        check("a bit of everything", (out, calls, said) == (r.stdout + r.stderr, ["apart"], ""), (r.stdout + r.stderr, out, calls, said))
+        check("a bit of everything has no error", not r.returncode, r.stderr)
+        left = [x for x in os.listdir(tmp) if x.startswith("ppmp-build")]
+        check("temporary files", not left, left)
+    print("build test: " + (f"{failed} failed" if failed else "all passed"))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

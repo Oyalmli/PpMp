@@ -159,7 +159,7 @@ static void window_clear(Tape *t, int64_t first, int64_t last) {
 
 /* ------------------------------------------------------------------ */
 
-PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v) {
+PPMP_IN void tape_set_far(Tape *t, int64_t pos, Val v) {
     if (!val_is_zero(v) && tape_reach(t, pos)) {
         t->cell0[pos] = near_of(v);
         t->big |= !val_is_small(v);
