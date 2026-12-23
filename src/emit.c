@@ -2731,7 +2731,7 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
     /* The fast version has no tests for too many nested calls. */
     /* A window that was made larger at the start stays where it is. */
     g->opens |= g->wide;
-    if (g->wide) fputs("    Val *const cell0 = R.tape.cell0;\n", out);
+    if (g->wide) fputs("    Near *const cell0 = R.tape.cell0;\n", out);
     if (g->wide) fprintf(out, "    const bool shallow = depth + %d < u_deepest;\n", g->deepest);
     else fprintf(out, "    const bool shallow = depth <= PPMP_MAX_DEPTH - %d;\n", g->deepest);
     if (!g->regs) fprintf(out, "    enum { STACKED = %d };\n    Val *sp, *bot, *lim;\n", g->stacked);
@@ -3033,12 +3033,35 @@ static void emit_program(Gen *g, FILE *out) {
 }
 
 void compile_to_c(const Program *p, FILE *out) {
+    Gen g = {.p = p, .effect = calloc((size_t)p->nblocks + 1, sizeof(Effect)),
+             .places = calloc((size_t)p->nops * 2 + 2, sizeof(Place)),
+             .nplaces = (size_t)p->nops * 2 + 2, .places_cap = (size_t)p->nops * 2 + 2,
+             .written = calloc((size_t)p->nblocks + 1, sizeof(bool)),
+             /* In a copy of a block, those inside it are written once more. */
+             .log = calloc(((size_t)p->nblocks + 1) * (COPY_NEST + 1), sizeof(uint32_t)),
+             .cands = calloc((size_t)p->nblocks + 1, sizeof(uint32_t)),
+             .computes = calloc((size_t)p->nblocks + 1, sizeof(bool)), .sites = calloc((size_t)p->nops + 1, sizeof(Site)),
+             .target = calloc((size_t)p->nops + 1, sizeof(uint32_t)),
+             .marks = calloc(((size_t)p->nops + 1) * MARKS * 2, sizeof(uint64_t)),
+             .quotes = calloc((size_t)p->nlits + 1, sizeof(bool))};
+    if (!g.cands || !g.computes || !g.sites || !g.marks || !g.quotes || !g.target) ppmp_fatal("out of memory");
+    if (!g.effect || !g.places || !g.written || !g.log) ppmp_fatal("out of memory");
+    for (uint32_t i = 0; i < p->nops; i++)
+        if (p->ops[i].kind == OP_PUSH) g.quotes[p->ops[i].arg] = p->src[p->ops[i].start] == '"';
+    /* This counts on nothing, so what it finds holds for both programs below. */
+    g.sure = g.regs = true;
+    find_effects(&g);
+    find_ranges(&g);
+
     fputs("/* Made by ppmp build from ", out);
     for (const char *s = p->file; *s; s++) /* keep the comment closed */
         fputc(*s == '*' || *s == '/' || (unsigned char)*s < 0x20 ? '_' : *s, out);
     fputs(". */\n", out);
     fputs("#define PPMP_FN static __attribute__((unused))\n", out);
     fprintf(out, "#define NBLOCKS %u\n", (unsigned)p->nblocks);
+    int64_t low, high;
+    ranges_cells(g.ranges, &low, &high);
+    fprintf(out, "#define PPMP_CELL_BITS %d\n#define PPMP_CELL_SIGN %d\n", ranges_cell_bits(g.ranges), low < 0);
     fputs(ppmp_runtime_source, out);
 
     fputs("\nstatic const char ppmp_file[] = ", out);
@@ -3072,25 +3095,6 @@ void compile_to_c(const Program *p, FILE *out) {
                     (unsigned)i, (unsigned)i, (unsigned)i);
     fputs("}\n\n", out);
 
-    Gen g = {.p = p, .effect = calloc((size_t)p->nblocks + 1, sizeof(Effect)),
-             .places = calloc((size_t)p->nops * 2 + 2, sizeof(Place)),
-             .nplaces = (size_t)p->nops * 2 + 2, .places_cap = (size_t)p->nops * 2 + 2,
-             .written = calloc((size_t)p->nblocks + 1, sizeof(bool)),
-             /* In a copy of a block, those inside it are written once more. */
-             .log = calloc(((size_t)p->nblocks + 1) * (COPY_NEST + 1), sizeof(uint32_t)),
-             .cands = calloc((size_t)p->nblocks + 1, sizeof(uint32_t)),
-             .computes = calloc((size_t)p->nblocks + 1, sizeof(bool)), .sites = calloc((size_t)p->nops + 1, sizeof(Site)),
-             .target = calloc((size_t)p->nops + 1, sizeof(uint32_t)),
-             .marks = calloc(((size_t)p->nops + 1) * MARKS * 2, sizeof(uint64_t)),
-             .quotes = calloc((size_t)p->nlits + 1, sizeof(bool))};
-    if (!g.cands || !g.computes || !g.sites || !g.marks || !g.quotes || !g.target) ppmp_fatal("out of memory");
-    if (!g.effect || !g.places || !g.written || !g.log) ppmp_fatal("out of memory");
-    for (uint32_t i = 0; i < p->nops; i++)
-        if (p->ops[i].kind == OP_PUSH) g.quotes[p->ops[i].arg] = p->src[p->ops[i].start] == '"';
-    /* This counts on nothing, so what it finds holds for both programs below. */
-    g.sure = g.regs = true;
-    find_effects(&g);
-    find_ranges(&g);
     memset(g.effect, 0, ((size_t)p->nblocks + 1) * sizeof *g.effect);
     find_names(&g);
     g.assume = true;

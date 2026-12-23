@@ -176,7 +176,8 @@ static Range range_xor(Range x, Range y) {
 #define VARS 40
 #define MAX_CELLS 10
 #define SLOTS 16 /* values of the stack that a state can have */
-enum { ZERO, MP, CELLS };
+/* PEAK is the highest number that any cell has held so far, or 0. */
+enum { ZERO, MP, CELLS, PEAK = CELLS + MAX_CELLS, OTHERS };
 
 /* One side of a comparison: the variable `var` plus a number, or -1 if there is
  * no such variable any more, and its range at the time. */
@@ -188,7 +189,7 @@ typedef struct {
 
 /* What it means that a variable is not 0. */
 typedef struct {
-    enum { NOTHING, LESS, SAME } kind;
+    enum { NOTHING, LESS, SAME, BROKEN } kind; /* a < b, a == b, or a is no multiple of b */
     bool not;
     Side a, b;
 } Flag;
@@ -206,6 +207,33 @@ typedef struct {
 #define EACH(v, s) (int v = 0; v < VARS; v++) if ((s)->used >> v & 1)
 
 typedef enum { WIDEN, COLLECT, VERIFY } Mode;
+
+/* A store as one walk sees it: what it puts in a cell, how much that is above
+ * PEAK at most, and how often that happens each time block `root` is called, or
+ * INT64_MAX. Block 0 is the program. */
+typedef struct {
+    Range what;
+    End grows;
+    int64_t runs;
+    uint32_t root;
+} Put;
+/* The same for a call of a block that is walked on its own. */
+typedef struct {
+    uint32_t from, to;
+    int64_t runs;
+} Jump;
+
+/* What a round finds out. */
+typedef struct {
+    uint8_t *seen, *bad;
+    int64_t *top; /* the highest position, or INT64_MAX */
+    uint32_t *target;
+    bool large; /* there is a large number on the stack at some time */
+    bool clears; /* it may set many cells to 0 at once */
+    Put *puts;
+    Jump *jumps;
+    uint32_t nputs, njumps;
+} Found;
 
 struct Ranges {
     const Program *p;
@@ -231,7 +259,9 @@ struct Ranges {
     /* The walk. */
     bool final; /* this pass counts, no loop around it will be run again */
     int64_t runs; /* how often it gets here at most, as far as loops have an end */
+    int64_t limited; /* the same, or INT64_MAX if one of them has none */
     uint32_t from, to; /* the block it is in */
+    uint32_t root;     /* and the one that this walk began with */
     int nest;
     bool *active;
     uint64_t ghosts; /* variables with what others were when a loop began */
@@ -241,13 +271,11 @@ struct Ranges {
     int nends;
 
     /* The results. */
-    uint8_t *seen, *bad;
-    int64_t *top; /* the highest position, or INT64_MAX */
+    Found f;
     int64_t *times; /* `runs` for each operation that stores */
-    uint32_t *target;
-    bool large; /* there is a large number on the stack at some time */
-    bool clears; /* it may set many cells to 0 at once */
     uint32_t window;
+    int cell_bits;
+    int64_t cell_low, cell_high;
 };
 
 static void *get(size_t n, size_t size_of) {
@@ -372,7 +400,18 @@ static void test(State *s, int v, bool yes) {
     else refine(s, v, ZERO, number(0)), refine(s, ZERO, v, number(0));
     if (!f.kind || s->dead) return;
     yes ^= f.not;
-    if (f.kind == LESS) {
+    if (f.kind == BROKEN) {
+        if (f.a.var < 0) return;
+        for (int i = 0; i < 2; i++) { /* the end above, and the one below */
+            int to = i ? ZERO : f.a.var, from = i ? f.a.var : ZERO;
+            End e = s->d[to][from];
+            int64_t plus = i ? -f.a.plus : f.a.plus;
+            if (is_none(e) || e.m || s->dead) continue;
+            int64_t over = (e.k + plus) % f.b.plus;
+            over += over < 0 ? f.b.plus : 0;
+            if (!yes || !over) refine(s, to, from, number(e.k - (yes ? 1 : over)));
+        }
+    } else if (f.kind == LESS) {
         if (yes) at_most(s, &f.a, &f.b, -1);
         else at_most(s, &f.b, &f.a, 0);
     } else if (yes) {
@@ -540,14 +579,14 @@ static void spill(Ranges *r, State *s, int v) {
 static int new_var(Ranges *r, State *s) {
     if (s->n == SLOTS) keep_top(r, s, SLOTS - 1);
     for (;;) {
-        uint64_t free_vars = ~s->used & ((UINT64_C(1) << VARS) - 1) & ~((UINT64_C(1) << (CELLS + MAX_CELLS)) - 1);
+        uint64_t free_vars = ~s->used & ((UINT64_C(1) << VARS) - 1) & ~((UINT64_C(1) << OTHERS) - 1);
         if (free_vars) return __builtin_ctzll(free_vars);
         keep_top(r, s, s->n - 1);
     }
 }
 static void push(Ranges *r, State *s, int v) {
     s->slot[s->n++] = (uint8_t)v;
-    if (r->final && !is_small(range_of(s, v))) r->large = true;
+    if (r->final && !is_small(range_of(s, v))) r->f.large = true;
 }
 static void push_range(Ranges *r, State *s, Range range) {
     int v = new_var(r, s);
@@ -576,8 +615,8 @@ static void pop(State *s) { drop(s, s->slot[--s->n]); }
 
 static void note(Ranges *r, uint32_t at, Fact fact, bool yes) {
     if (!r->final) return;
-    r->seen[at] |= (uint8_t)fact;
-    if (!yes) r->bad[at] |= (uint8_t)fact;
+    r->f.seen[at] |= (uint8_t)fact;
+    if (!yes) r->f.bad[at] |= (uint8_t)fact;
 }
 
 /* ------------------------------------------------------------------ */
@@ -615,13 +654,21 @@ static void note_cell(Ranges *r, const State *s, uint32_t at) {
     Range mp = range_of(s, MP);
     bool near = !is_none(mp.hi) && !mp.hi.m && !is_none(mp.neg) && !mp.neg.m && mp.neg.k <= PPMP_BELOW;
     int64_t high = near ? mp.hi.k : INT64_MAX;
-    if (high > r->top[at]) r->top[at] = high;
+    if (high > r->f.top[at]) r->f.top[at] = high;
     if (!is_one(mp) || cell_here(r, s) >= 0) return;
     int i = 0;
     while (i < r->nwanted && r->wanted[i].pos != mp.hi.k) i++;
     if (i == 64) return;
     if (i == r->nwanted) r->wanted[r->nwanted++].pos = mp.hi.k, r->wanted[i].times = 0;
     r->wanted[i].times++;
+}
+
+/* Room for one more after n of them. */
+static void *more(void *p, uint32_t n, size_t size_of) {
+    if (n & (n - 1)) return p; /* there is, up to the next power of two */
+    p = realloc(p, (n ? (size_t)n * 2 : 1) * size_of);
+    if (!p) ppmp_fatal("out of memory");
+    return p;
 }
 
 /* Stores variable v at MP, or something in `range` if v is -1. */
@@ -632,7 +679,12 @@ static void store(Ranges *r, State *s, uint32_t at, int v, Range range) {
     while (r->stores[i] != at) i++;
     keep_range(r, r->what, i, range);
     keep_range(r, r->where, i, mp);
-    if (r->final && r->runs > r->times[i]) r->times[i] = r->runs;
+    if (r->final) {
+        if (r->runs > r->times[i]) r->times[i] = r->runs;
+        Found *f = &r->f;
+        f->puts = more(f->puts, f->nputs, sizeof *f->puts);
+        f->puts[f->nputs++] = (Put){range, v < 0 ? none : s->d[v][PEAK], r->limited, r->root};
+    }
     int c = cell_here(r, s);
     if (c >= 0) {
         if (v == c) return;
@@ -680,6 +732,7 @@ static void came_back(Ranges *r, State *s, const State *e, bool moves, bool tape
         set_range(s, v, range_of(e, v));
         map[v] = v;
     }
+    map[PEAK] = PEAK;
     for (int i = 0; i < e->n; i++) {
         push_range(r, s, range_of(e, e->slot[i]));
         map[e->slot[i]] = top(s, 0);
@@ -719,6 +772,9 @@ static void call(Ranges *r, State *s, uint32_t at, uint32_t n) {
             }
             keep_state(r, r->entry, n, begin);
             free(begin);
+            Found *f = &r->f;
+            f->jumps = more(f->jumps, f->njumps, sizeof *f->jumps);
+            f->jumps[f->njumps++] = (Jump){r->root, n, r->limited};
         }
         if (e->known) for (int i = 0; i < e->takes; i++) pop(s);
         else keep_top(r, s, 0);
@@ -738,7 +794,7 @@ static void call_any(Ranges *r, State *s, uint32_t at, Range which) {
     if (!is_none(which.hi) && !which.hi.m && which.hi.k < last) last = which.hi.k;
     /* A number that is no block is an error, so that has to stay a call as usual. */
     uint32_t target = first == last && is_one(which) ? (uint32_t)first : UINT32_MAX;
-    if (r->final && r->target[at] != target) r->target[at] = r->target[at] ? UINT32_MAX : target;
+    if (r->final && r->f.target[at] != target) r->f.target[at] = r->f.target[at] ? UINT32_MAX : target;
     if (first == last) {
         call(r, s, at, (uint32_t)first);
         return;
@@ -807,7 +863,7 @@ static void pass(Ranges *r, State *s, uint32_t at, State *out) {
 /* The loop makes a limited number of passes if something in it goes up or down
  * all the time and has an end. Then all else can only change so often as well.
  * Makes `head`, the state at the start of any pass, smaller by that. Returns the
- * number of passes, or 1 if it is not known. */
+ * number of passes, or 0 if it is not known. */
 static int64_t count_passes(Ranges *r, const State *in, State *head, uint32_t at, State *s, State *out) {
     int var[VARS], ghost[VARS], n = 0;
     uint64_t ghosts = r->ghosts;
@@ -817,7 +873,7 @@ static int64_t count_passes(Ranges *r, const State *in, State *head, uint32_t at
         int v = i < head->n ? head->slot[i] : MP + i - head->n;
         int was = i < head->n ? in->slot[in->n - head->n + i] : v;
         if (covers(in->d[was][ZERO], head->d[v][ZERO], false) && covers(in->d[ZERO][was], head->d[ZERO][v], false)) continue;
-        uint64_t free_vars = ~s->used & ((UINT64_C(1) << VARS) - 1) & ~((UINT64_C(1) << (CELLS + MAX_CELLS)) - 1);
+        uint64_t free_vars = ~s->used & ((UINT64_C(1) << VARS) - 1) & ~((UINT64_C(1) << OTHERS) - 1);
         if (__builtin_popcountll(free_vars) < 8) break;
         var[n] = i;
         ghost[n] = 63 - __builtin_clzll(free_vars);
@@ -826,10 +882,11 @@ static int64_t count_passes(Ranges *r, const State *in, State *head, uint32_t at
         r->ghosts |= UINT64_C(1) << ghost[n];
         n++;
     }
-    if (!n) return 1;
+    if (!n) return 0;
     pass(r, s, at, out);
     r->ghosts = ghosts;
-    if (s->dead || s->n != head->n) return 1;
+    if (s->dead) return 1;
+    if (s->n != head->n) return 0;
 
     End up[VARS], down[VARS]; /* how much each changes in a pass, at most */
     int64_t passes = INT64_MAX;
@@ -839,12 +896,12 @@ static int64_t count_passes(Ranges *r, const State *in, State *head, uint32_t at
         up[i] = s->d[v][ghost[i]];
         down[i] = s->d[ghost[i]][v];
         End hi = head->d[h][ZERO], neg = head->d[ZERO][h];
-        int64_t step = most(up[i]) < 0 ? -up[i].k : most(down[i]) < 0 ? -down[i].k : 0;
+        int64_t step = most(up[i]) < 0 ? -most(up[i]) : most(down[i]) < 0 ? -most(down[i]) : 0;
         if (!step || is_none(hi) || is_none(neg) || hi.m || neg.m) continue;
         __int128 most_passes = ((__int128)hi.k + neg.k) / step;
         if (most_passes < passes) passes = (int64_t)most_passes;
     }
-    if (passes == INT64_MAX) return 1;
+    if (passes == INT64_MAX) return 0;
     for (int i = 0; i < n; i++) {
         int v = var[i] < head->n ? head->slot[var[i]] : MP + var[i] - head->n;
         int was = var[i] < head->n ? in->slot[in->n - head->n + var[i]] : v;
@@ -869,6 +926,11 @@ static int64_t count_passes(Ranges *r, const State *in, State *head, uint32_t at
     }
     close_state(head);
     return passes + 1;
+}
+
+static int64_t times_or_max(int64_t a, int64_t b) {
+    int64_t n;
+    return __builtin_mul_overflow(a, b, &n) ? INT64_MAX : n;
 }
 
 static void loop(Ranges *r, State *s, uint32_t at) {
@@ -897,13 +959,15 @@ static void loop(Ranges *r, State *s, uint32_t at) {
         if (!state_covers(next, s, true)) break;
         copy_state(head, next);
     }
-    int64_t passes = s->dead ? 1 : count_passes(r, in, head, at, s, out), runs = r->runs;
+    int64_t passes = s->dead ? 1 : count_passes(r, in, head, at, s, out), runs = r->runs, limited = r->limited;
 
     r->final = final;
-    if (__builtin_mul_overflow(runs, passes, &r->runs)) r->runs = INT64_MAX;
+    r->runs = times_or_max(runs, passes ? passes : 1);
+    r->limited = passes ? times_or_max(limited, passes) : INT64_MAX;
     copy_state(s, head);
     pass(r, s, at, out);
     r->runs = runs;
+    r->limited = limited;
     if (final) { /* so that values below the known ones are kept */
         join(r, head, in, false, 0);
         join(r, head, s, false, 0);
@@ -1011,7 +1075,13 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             note(r, i, FACT_NATURAL, above(x, -1));
             int v = new_var(r, s);
             if (above(x, -1) && !is_none(x.hi) && above(y, 0) && most(x.hi) < -y.neg.k) set_plus(s, v, top(s, 1), 0);
-            else set_range(s, v, range_mod(x, y));
+            else {
+                int was = top(s, 1);
+                Flag f = {BROKEN, false, side_of(s, was, UINT64_C(1) << top(s, 0)), {ZERO, 0, number(0), number(0)}};
+                set_range(s, v, range_mod(x, y));
+                f.b.plus = is_one(y) ? y.hi.k : 0;
+                if (f.b.plus > 0 && f.b.plus < M_LEAST) s->flag[v] = f;
+            }
             replace(r, s, 2, v);
             break;
         }
@@ -1071,6 +1141,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             int v = new_var(r, s);
             if (c >= 0) set_plus(s, v, c, 0);
             else set_range(s, v, z);
+            refine(s, v, PEAK, number(0));
             push(r, s, v);
             break;
         }
@@ -1086,7 +1157,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             break;
         case OP_CLEAR: {
             Range mp = range_of(s, MP), to_end = {plus(mp.hi, y.hi), mp.neg, true, 0, 0};
-            r->clears |= r->final && most(y.hi) > CLEAR_MOST;
+            r->f.clears |= r->final && most(y.hi) > CLEAR_MOST;
             pop(s);
             for (int c = CELLS; c < CELLS + r->ncells; c++) {
                 int64_t pos = r->cell[c - CELLS];
@@ -1195,16 +1266,18 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
 static void run_all(Ranges *r) {
     const Program *p = r->p;
     r->round++;
-    r->changed = r->large = r->clears = false;
-    memset(r->seen, 0, p->nops);
-    memset(r->bad, 0, p->nops);
-    memset(r->target, 0, p->nops * sizeof *r->target);
-    for (uint32_t i = 0; i < p->nops; i++) r->top[i] = INT64_MIN;
+    r->changed = r->f.large = r->f.clears = false;
+    r->f.nputs = r->f.njumps = 0;
+    memset(r->f.seen, 0, p->nops);
+    memset(r->f.bad, 0, p->nops);
+    memset(r->f.target, 0, p->nops * sizeof *r->f.target);
+    for (uint32_t i = 0; i < p->nops; i++) r->f.top[i] = INT64_MIN;
     r->final = true;
     State *s = new_state(NULL);
     for (uint32_t n = 0; n <= p->nblocks && !r->failed; n++) {
         r->from = 0, r->to = p->nops;
-        r->runs = 1;
+        r->runs = r->limited = 1;
+        r->root = n;
         if (n) {
             if (!r->entry[0][n]) continue;
             copy_state(s, r->entry[0][n]);
@@ -1215,6 +1288,7 @@ static void run_all(Ranges *r) {
             s->used = 1;
             s->d[ZERO][ZERO] = number(0);
             for (int v = MP; v < CELLS + r->ncells; v++) set_range(s, v, from_to(0, 0));
+            set_range(s, PEAK, (Range){none, number(0), true, 0, 0});
         }
         r->active[n] = true;
         walk(r, s, r->from, r->to);
@@ -1316,15 +1390,82 @@ static int64_t window_limit(const Ranges *r) {
     return WINDOW_MOST;
 }
 
+static Found new_found(const Program *p) {
+    return (Found){.seen = get(p->nops, 1), .bad = get(p->nops, 1), .top = get(p->nops, sizeof(int64_t)),
+                   .target = get(p->nops, sizeof(uint32_t))};
+}
+static void free_found(Found *f) {
+    free(f->seen), free(f->bad), free(f->top), free(f->target), free(f->puts), free(f->jumps);
+}
+
+/* How often is each block called in all? Those that call themselves, also by way
+ * of others, get INT64_MAX. */
+static int64_t *count_calls(const Ranges *r) {
+    uint32_t n = r->p->nblocks;
+    int64_t *calls = get((size_t)n + 1, sizeof *calls), *next = get((size_t)n + 1, sizeof *next);
+    /* Without such a circle, no way from the program to a block is longer than n. */
+    for (uint32_t round = 0;; round++) {
+        memset(next, 0, ((size_t)n + 1) * sizeof *next);
+        next[0] = 1;
+        for (uint32_t i = 0; i < r->f.njumps; i++) {
+            const Jump *j = &r->f.jumps[i];
+            int64_t by = calls[j->from] ? times_or_max(calls[j->from], j->runs) : 0;
+            if (__builtin_add_overflow(next[j->to], by, &next[j->to])) next[j->to] = INT64_MAX;
+        }
+        bool same = true;
+        for (uint32_t i = 0; i <= n; i++) {
+            if (next[i] == calls[i]) continue;
+            same = false;
+            calls[i] = round > n ? INT64_MAX : next[i];
+        }
+        if (same) break;
+    }
+    free(next);
+    return calls;
+}
+
+/* The smallest cells that every number fits in which the program stores. A cell
+ * has the low bits of a Val, which is twice the number. A store may put in more
+ * than that at first sight, such as one that adds 1 to a cell. Then no cell can
+ * get higher than the other stores do, and that much for each time it runs. */
+static void find_cell_bits(Ranges *r) {
+    r->cell_bits = 64;
+    if (r->failed) return;
+    int64_t *calls = count_calls(r);
+    bool sign = false;
+    for (uint32_t i = 0; i < r->f.nputs; i++) sign |= most(r->f.puts[i].what.neg) > 0;
+    for (int bits = 32; bits >= 8; bits /= 2) {
+        const int64_t end = INT64_C(1) << (bits - 1 - sign);
+        int64_t low = 0, high = 0;
+        __int128 grown = 0;
+        bool fits = true;
+        for (uint32_t i = 0; i < r->f.nputs && fits; i++) {
+            const Put *put = &r->f.puts[i];
+            int64_t hi = most(put->what.hi), neg = most(put->what.neg);
+            if (neg > end) fits = false;
+            else if (-neg < low) low = -neg;
+            if (hi < end) {
+                high = hi > high ? hi : high;
+                continue;
+            }
+            int64_t by = most(put->grows);
+            if (by > 0) grown += (__int128)by * times_or_max(put->runs, calls[put->root]);
+            if (grown >= end) fits = false;
+        }
+        if (!fits || high + grown >= end) break;
+        r->cell_bits = bits;
+        r->cell_low = low;
+        r->cell_high = high + (int64_t)grown;
+    }
+    free(calls);
+}
+
 Ranges *ranges_find(const Program *p, const BlockEffect *effect) {
     Ranges *r = get(1, sizeof *r);
     r->p = p;
     r->effect = effect;
-    r->seen = get(p->nops, 1);
-    r->bad = get(p->nops, 1);
-    r->top = get(p->nops, sizeof *r->top);
+    r->f = new_found(p);
     r->times = get((size_t)p->nops + 1, sizeof *r->times);
-    r->target = get(p->nops, sizeof *r->target);
     r->active = get((size_t)p->nblocks + 1, 1);
     r->stores = get((size_t)p->nops + 1, sizeof *r->stores);
     for (uint32_t i = 0; i < p->nops; i++) {
@@ -1358,14 +1499,8 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect) {
     /* Ranges that grew too far may shrink when all is collected anew. If that
      * does not agree with itself, what there was before stands. */
     for (int turn = 0; turn < 2 && !r->failed; turn++) {
-        uint8_t *seen = r->seen, *bad = r->bad;
-        int64_t *tops = r->top;
-        uint32_t *target = r->target;
-        bool large = r->large, clears = r->clears;
-        r->seen = get(p->nops, 1);
-        r->bad = get(p->nops, 1);
-        r->top = get(p->nops, sizeof *r->top);
-        r->target = get(p->nops, sizeof *r->target);
+        Found before = r->f;
+        r->f = new_found(p);
         r->mode = COLLECT;
         run_all(r);
         State **t = r->entry[0], **u = r->leave[0];
@@ -1379,21 +1514,21 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect) {
         r->mode = VERIFY;
         if (!r->failed) run_all(r);
         if (r->failed || r->changed) {
-            free(r->seen), free(r->bad), free(r->top), free(r->target);
-            r->seen = seen, r->bad = bad, r->top = tops, r->target = target;
-            r->large = large, r->clears = clears;
+            free_found(&r->f);
+            r->f = before;
             r->failed = false;
             break;
         }
-        free(seen), free(bad), free(tops), free(target);
+        free_found(&before);
     }
-    if (r->failed) memset(r->seen, 0, p->nops);
+    if (r->failed) memset(r->f.seen, 0, p->nops);
+    find_cell_bits(r);
 
     int64_t most_used = -PPMP_BELOW, limit = window_limit(r);
     for (uint32_t i = 0; i < p->nops; i++)
-        if ((r->seen[i] & FACT_CELL) && r->top[i] >= most_used && r->top[i] < limit)
-            most_used = r->top[i] > 0 ? r->top[i] : 0;
-    if (!r->failed && !r->clears) r->window = most_used < 0 ? 0 : (uint32_t)most_used + 1;
+        if ((r->f.seen[i] & FACT_CELL) && r->f.top[i] >= most_used && r->f.top[i] < limit)
+            most_used = r->f.top[i] > 0 ? r->f.top[i] : 0;
+    if (!r->failed && !r->f.clears) r->window = most_used < 0 ? 0 : (uint32_t)most_used + 1;
     return r;
 }
 
@@ -1402,19 +1537,22 @@ void ranges_free(Ranges *r) {
         start_over(r, k);
         free(r->entry[k]), free(r->leave[k]), free(r->where[k]), free(r->what[k]);
     }
-    free(r->seen), free(r->bad), free(r->top), free(r->target);
+    free_found(&r->f);
     free(r->active), free(r->times), free(r->stores), free(r->ends);
     free(r);
 }
 
 bool ranges_fact(const Ranges *r, uint32_t at, Fact fact) {
-    return !r->failed && (r->seen[at] & fact) && !(r->bad[at] & fact);
+    if (fact == FACT_CELL && r->cell_bits < 64) return true;
+    return !r->failed && (r->f.seen[at] & fact) && !(r->f.bad[at] & fact);
 }
 bool ranges_in_window(const Ranges *r, uint32_t at) {
-    return !r->failed && (r->seen[at] & FACT_CELL) && r->top[at] < (int64_t)r->window;
+    return !r->failed && (r->f.seen[at] & FACT_CELL) && r->f.top[at] < (int64_t)r->window;
 }
 uint32_t ranges_window(const Ranges *r) { return r->window; }
-bool ranges_all_small(const Ranges *r) { return !r->failed && !r->large; }
+bool ranges_all_small(const Ranges *r) { return !r->failed && !r->f.large; }
 uint32_t ranges_target(const Ranges *r, uint32_t at) {
-    return r->failed || r->target[at] == UINT32_MAX ? 0 : r->target[at];
+    return r->failed || r->f.target[at] == UINT32_MAX ? 0 : r->f.target[at];
 }
+int ranges_cell_bits(const Ranges *r) { return r->cell_bits; }
+void ranges_cells(const Ranges *r, int64_t *low, int64_t *high) { *low = r->cell_low, *high = r->cell_high; }

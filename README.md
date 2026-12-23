@@ -110,6 +110,17 @@ bits, a cell is always small or MP is always near cell 0, the test for it is
 left out. With `PPMP_CFLAGS=-DPPMP_CHECK` a compiled program looks at run time
 whether each of those proofs was right, and stops if not.
 
+The same proofs decide how large a cell is. If every number that a program ever
+puts in a cell fits in 8, 16 or 32 bits, all its cells near cell 0 take that
+little, and otherwise 64. One size counts for the whole program: 8 bits hold up
+to 127, 16 up to 32767 and 32 up to 2147483647, or half of that if a cell can be
+below 0. A result of `%`, a comparison and a counter that goes up a known number
+of times are easy to prove. A number that is read, or that depends on the cells
+it came from as in a sum, mostly is not, and a `%` after it helps. Large tables
+then need less memory, also of what `--max-memory` allows, and more of them is in
+the cache. `ppmp run` always uses 64 bits. `ppmp build --emit-c` shows the size
+as `PPMP_CELL_BITS`.
+
 Calls are where a compiled program guesses. It counts on a block that the
 program puts in a cell to stay there, as in `{...}5ts` and later `5tg@`, and on
 a computed call to do to the stack what most blocks in its table do. So it can
@@ -126,7 +137,9 @@ cells are in the plain row of memory near cell 0, and that no pass needs what
 another one is about to store. Then it does up to 256 passes at a time: it reads
 and computes first, and stores only if all values were small enough. Those are
 simple C loops, which the C compiler turns into SIMD, with two cells in one
-instruction on ARM. If anything is unusual the ordinary loop goes on from where
+instruction on ARM. With smaller cells it is up to 512 passes with 32 bits, 1024
+with 16 or 2048 with 8, and four, eight or sixteen cells in one instruction, if
+what the passes compute fits in that too. If anything is unusual the ordinary loop goes on from where
 the sweep was, and it always does the last pass. The loop can have ifs, sums,
 counters in cells and more than one row, and loops of its own if they always
 make the same few passes, but no input or output.

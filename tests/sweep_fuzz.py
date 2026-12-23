@@ -28,11 +28,12 @@ LOOPS = 14
 class Loop:
     """One loop. Its counter i is on top of the stack and a sum below it."""
 
-    def __init__(self, rng):
+    def __init__(self, rng, plain=False):
         self.rng = rng
-        self.wilder = rng.random() < 0.7
+        self.plain = plain  # only rows and small numbers, for lanes of 8 and 16 bits
+        self.wilder = not plain and rng.random() < 0.7
         # Most of what is unusual makes a sweep give up, so not always all of it.
-        self.tame = rng.random() < (0.7 if self.wilder else 0.2)
+        self.tame = plain or rng.random() < (0.7 if self.wilder else 0.2)
         # Rows start near this cell: anywhere, or where the window ends.
         self.base = rng.choice([0, 0, 0, 0, 1000, -16384, -16500, 131072 - 700, 131584 - 700, 262144 - 900, 10**12])
         if self.tame:
@@ -73,6 +74,10 @@ class Loop:
         """Pushes a value. `i` is the operation that gets a copy of i."""
         rng = self.rng
         pick = rng.random()
+        if self.plain and pick < 0.8:
+            return i + self.place() + "g"
+        if self.plain:
+            return self.num(rng.choice(self.cells)) + "tg" if pick < 0.9 else self.num(rng.choice([0, 1, 2, 3, -1, 7]))
         if self.wilder and pick < 0.25:
             return i + self.place() + "g" + self.wild() + rng.choice(["g", "g", "g", "^g", "J1_jg"])
         if pick < 0.6:
@@ -93,7 +98,7 @@ class Loop:
             if self.wilder and rng.random() < 0.15:
                 out += self.leaf("o") + rng.choice(["100%:*1+"] * 6 + ["7%:3<{_1-}{1+};"] * 3 + ["100%99-"]) + rng.choice("/%")
         for _ in range(rng.choice([0, 0, 0, 1, 2])):
-            out += rng.choice(["3%", "8%", "7*", "2/", "10/", "_", "!", ":*", "100<", "1+", "!!", "1000003%"])
+            out += rng.choice(["4%", "8%", "2/", "_", "!", "3*", "1+", "5<"]) if self.plain else rng.choice(["3%", "8%", "7*", "2/", "10/", "_", "!", ":*", "100<", "1+", "!!", "1000003%"])
         return out
 
     def step(self, depth=1):
@@ -203,7 +208,28 @@ class Loop:
 
 
 def program(rng):
-    return "\n".join(Loop(rng).text() for _ in range(LOOPS)) + "\n"
+    """In most of them all that is stored is small, so that cells take less room."""
+    small = rng.random() < 0.8
+    plain = small and rng.random() < 0.5
+    texts = [Loop(rng, plain).text() for _ in range(LOOPS // 3 if small else LOOPS)]
+    if small:
+        # Cells of 8, 16 and 32 bits go up to 127, 32767 and 2^31 - 1, or half of
+        # that if some are below 0. With a power of two there can be SIMD.
+        n = rng.choice([2, 4, 16, 64, 64, 128, 128, 1024, 2**13, 2**14, 2**15, 2**15, 2**20, 2**29, 2**30, 2**31] +
+                       [3, 10, 63, 65, 127, 129, 1000, 16385, 32767, 32769, 10**6, 2**30 + 2, 2**31 - 1, 2**31 + 1])
+        low = rng.choice([0, 0, 0, 1, n // 2, n - 1])
+        less = f" {n}%{low}-s" if low else f" {n}%s"
+        if plain and rng.random() < 0.8:
+            # SIMD cannot do a % either way, but this it can.
+            n = rng.choice([1, 5, 15, 20, 31, 62, 63, 64, 126, 127, 128, 500, 5000, 8191, 16383, 16384, 32767, 32768,
+                            10**6, 2**29, 2**30 - 1, 2**30, 2**31 - 1, 2**31])
+            low = f"{n}_" if rng.random() < 0.3 else "0 "
+            less = f":{n}>{{${n} }}?:{low}<{{${low}}}?s"
+        for i, text in enumerate(texts):
+            # Counting up may end higher, though not by more than there are passes.
+            free = rng.random() < 0.4
+            texts[i] = re.sub(r"1\+s|s", lambda m: "1+s" if free and m[0] != "s" else m[0][:-1] + less, text)
+    return "\n".join(texts) + "\n"
 
 
 def run(command, seconds):
@@ -237,10 +263,13 @@ def check(seed, tmp):
     build = subprocess.run([PPMP, "build", name, "-o", name[:-5], "--emit-c", name + ".c", "--no-memory-warnings"],
                            capture_output=True, env=env)
     if build.returncode:
-        return seed, "does not build\n" + build.stderr.decode(errors="replace")[:500], [0] * 6, name
+        return seed, "does not build\n" + build.stderr.decode(errors="replace")[:500], [0] * 6, name, [0] * 7
     with open(name + ".c") as f:
         text = f.read()
     sweeps = [len(re.findall(kind, text)) for kind in (", many passes at once", ", in order")]
+    size = int(re.search(r"#define PPMP_CELL_BITS (\d+)", text)[1])
+    lanes = [int(n) for n in re.findall(r"^    const uint64_t slim = .*?W_LANE\((\d+)", text, re.M | re.S)]
+    kinds = [size == n for n in (8, 16, 32, 64)] + [lanes.count(n) for n in (8, 16, 32)]
     got = run([name[:-5]], 20)
     # The program says how many of its sweeps did something, and all their passes.
     said = re.search(rb"sweeps: (\d+) (\d+) (\d+) (\d+)\n", got[2]) if got else None
@@ -259,17 +288,18 @@ def check(seed, tmp):
         for end in ("", ".c"):
             os.unlink(name + end)
         os.unlink(name[:-5])
-    return seed, wrong, sweeps, name
+    return seed, wrong, sweeps, name, kinds
 
 
 def main():
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 200
     first = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(10**9)
     tmp = tempfile.mkdtemp(prefix="sweep-fuzz-")
-    wrong, sweeps = 0, [0] * 6
+    wrong, sweeps, kinds = 0, [0] * 6, [0] * 7
     with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 2)) as pool:
-        for seed, what, n, name in pool.map(lambda k: check(first + k, tmp), range(rounds)):
+        for seed, what, n, name, of in pool.map(lambda k: check(first + k, tmp), range(rounds)):
             sweeps = [a + b for a, b in zip(sweeps, n)]
+            kinds = [a + b for a, b in zip(kinds, of)]
             if what:
                 wrong += 1
                 if wrong <= 5:
@@ -277,6 +307,7 @@ def main():
     print(f"{rounds} programs from seed {first}, {wrong} wrong")
     for i, kind in enumerate(["many at once", "in order"]):
         print(f"  {kind}: {sweeps[i]} loops, {sweeps[2 + i]} sweeps that did {sweeps[4 + i]} passes")
+    print("  programs with cells of 8, 16, 32 and 64 bits: {}, {}, {}, {}; sweeps with lanes of 8, 16 and 32: {}, {}, {}".format(*kinds))
     if not wrong:
         shutil.rmtree(tmp)
     sys.exit(wrong > 0)

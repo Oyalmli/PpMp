@@ -247,11 +247,40 @@ PPMP_FN bool far_next(const Far *f, size_t *at, Row *row);
  *
  * All other cells are in far. A cell is there only if it is outside the window.
  *
+ * In a compiled program the cells of the window can be smaller than a Val, if it
+ * is sure that no cell ever holds a number that does not fit. PPMP_CELL_BITS says
+ * how large they are, and PPMP_CELL_SIGN whether some may be below 0. A cell then
+ * holds the low bits of its Val.
+ *
  * A tape has no window until tape_use_window. Snapshots of a session need
  * many tapes that can be copied, and WebAssembly cannot reserve addresses, so
  * those keep all cells in far. */
+#ifndef PPMP_CELL_BITS
+#define PPMP_CELL_BITS 64
+#endif
+#if PPMP_CELL_BITS == 64
+typedef Val Near;
+PPMP_HOT Val near_val(Near c) { return c; }
+#else
+#define PPMP_NEAR_(bits, sign) PPMP_NEAR_##sign(bits)
+#define PPMP_NEAR_0(bits) uint##bits##_t
+#define PPMP_NEAR_1(bits) int##bits##_t
+#define PPMP_NEAR(bits, sign) PPMP_NEAR_(bits, sign)
+typedef PPMP_NEAR(PPMP_CELL_BITS, PPMP_CELL_SIGN) Near;
+PPMP_HOT Val near_val(Near c) { return (Val)(int64_t)c; }
+#endif
+PPMP_HOT Near near_of(Val v) {
+#ifdef PPMP_CHECK
+    if (near_val((Near)v) != v) __builtin_trap();
+#else
+    /* So a C compiler that still has v when the cell is read can go on with it. */
+    if (near_val((Near)v) != v) __builtin_unreachable();
+#endif
+    return (Near)v;
+}
+
 typedef struct Tape {
-    Val *cell0;     /* the place of cell 0, or NULL if nothing is reserved */
+    Near *cell0;    /* the place of cell 0, or NULL if nothing is reserved */
     /* The window holds nnear cells from -PPMP_BELOW on. 32 bits are enough, and
      * tell the compiler that storing a Val does not change it. */
     uint32_t nnear;
@@ -277,14 +306,19 @@ PPMP_HOT bool tape_in_window(const Tape *t, int64_t pos) {
     return __builtin_expect((uint64_t)pos + PPMP_BELOW < t->nnear, 1);
 }
 PPMP_HOT Val tape_get(Tape *t, int64_t pos) { /* borrowed */
-    if (tape_in_window(t, pos)) return t->cell0[pos];
+    if (tape_in_window(t, pos)) return near_val(t->cell0[pos]);
     uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
     return k < t->far.nlast ? t->far.last_cell[k] : far_get(&t->far, pos);
 }
 PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
     Val *cell;
     if (tape_in_window(t, pos)) {
+#if PPMP_CELL_BITS < 64
+        t->cell0[pos] = near_of(v);
+        return;
+#else
         cell = &t->cell0[pos];
+#endif
     } else {
         uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
         if (k >= t->far.nlast) {
@@ -306,8 +340,10 @@ PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
  * holds the value now, so an operation can change it where it is. */
 PPMP_HOT Val tape_take(Tape *t, int64_t pos) {
     Val v = tape_get(t, pos);
+#if PPMP_CELL_BITS == 64
     /* Reading the cell has made it one of those used last if it is far. */
     if (!val_is_small(v)) *(tape_in_window(t, pos) ? &t->cell0[pos] : &t->far.last_cell[pos - t->far.last]) = VAL_ONE;
+#endif
     return v;
 }
 PPMP_FN void tape_clear(Tape *t, int64_t first, int64_t last);

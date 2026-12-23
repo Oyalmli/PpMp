@@ -38,6 +38,12 @@ uint32_t ranges_window(const Ranges *r);
 /* No value on the stack is ever large. */
 bool ranges_all_small(const Ranges *r);
 
+/* The size of a cell that holds all numbers the program stores: 8, 16, 32 or 64
+ * bits. If that is less than 64 they are from *low to *high, with 0 in it, and
+ * the cells have a sign only if *low is below 0. */
+int ranges_cell_bits(const Ranges *r);
+void ranges_cells(const Ranges *r, int64_t *low, int64_t *high);
+
 /* The block that a call always calls, or 0 if there can be several. */
 uint32_t ranges_target(const Ranges *r, uint32_t at);
 

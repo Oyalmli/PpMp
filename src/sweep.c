@@ -110,6 +110,7 @@ typedef struct {
 #define MOST_LEFT_OUT 24
 #define NOWHERE (-PPMP_BELOW) /* a cell that is there, for what an if leaves out */
 #define LIMIT 4.6e18 /* a little less than 2^62, where small numbers end */
+#define SWEEP_CHUNK 256 /* passes in a chunk, with 64 bits */
 #define SUM_BITS 60  /* sums stay below 2^60, and what a chunk adds to them too */
 
 typedef struct {
@@ -155,6 +156,16 @@ typedef struct {
     bool printed[MAX_NODES];
     int bits; /* all values that are read are from -2^bits to 2^bits */
     double range[MAX_NODES]; /* the largest that each can be then */
+
+    /* With cells that are smaller than a Val, passes that go together compute
+     * with numbers of `lane` bits if all of them fit, so that one instruction
+     * does more passes. The states that values are made of have to be from
+     * -2^slim_bits to 2^slim_bits for that. If one that never changes is not,
+     * the function `wide` does it with 64 bits. */
+    int lane, slim_bits;
+    bool slim[MAX_STATES], never_slim;
+    const char *wide;
+    int chunk; /* passes in a chunk */
     FILE *out;
 } Sweep;
 
@@ -426,6 +437,15 @@ static SweepName *known_names;
 static uint32_t nknown_names;
 static const uint32_t *known_held;
 static const Ranges *known_ranges;
+
+/* Is it known that no cell holds more than fits in fewer bits than a Val has? */
+static bool small_cells(void) { return known_ranges && ranges_cell_bits(known_ranges) < 64; }
+/* And what is the largest number in one then, below or above 0? */
+static double largest_cell(void) {
+    int64_t low, high;
+    ranges_cells(known_ranges, &low, &high);
+    return (double)(-low > high ? -low : high > 0 ? high : 1);
+}
 void sweep_know(SweepName *names, uint32_t count, const uint32_t *held, const Ranges *ranges) {
     known_ranges = ranges;
     known_names = names;
@@ -1044,7 +1064,8 @@ static double largest(const Sweep *s, double *known, int a) {
     double r = 0, x = n->a < 0 ? 0 : largest(s, known, n->a), y = n->b < 0 ? 0 : largest(s, known, n->b);
     switch (n->kind) {
     case CONST: r = (double)(n->n < 0 ? -n->n : n->n); break;
-    case STATE: case LOAD: case READ: r = (double)(INT64_C(1) << s->bits); break;
+    case STATE: r = (double)(INT64_C(1) << (s->slim[n->n] ? s->slim_bits : s->bits)); break;
+    case LOAD: case READ: r = small_cells() ? largest_cell() : (double)(INT64_C(1) << s->bits); break;
     case ADD: case SUB: r = x + y; break;
     case MUL: r = x * y; break;
     case XOR:
@@ -1052,7 +1073,7 @@ static double largest(const Sweep *s, double *known, int a) {
         break;
     case DIV: case QUOT: r = x + 1; break;
     case REST: r = y; break;
-    case MOD: r = (double)n->n; break;
+    case MOD: r = (double)(n->n - 1); break;
     case LESS: case EQUAL: r = 1; break;
     case SELECT: r = largest(s, known, n->c); r = r > y ? r : y; break;
     }
@@ -1088,13 +1109,67 @@ static bool find_bits(Sweep *s, const Until *until) {
             if (state->class == LAST) fits &= largest(s, known, state->end) < LIMIT;
             if (state->part < 0 || state->class == SAME) continue;
             double part = largest(s, known, state->part);
-            fits &= part < (state->class == SUM ? (double)(INT64_C(1) << (SUM_BITS - 9)) : LIMIT);
+            fits &= part < (state->class == SUM ? (double)(INT64_C(1) << (SUM_BITS - 12)) : LIMIT);
         }
         /* What is in the middle of these counts too. */
         for (int i = 0; i < s->nnodes; i++) fits &= known[i] < LIMIT;
         if (fits) return true;
     }
     return false;
+}
+
+/* Marks the states in a, and says whether all of it can be done with fewer bits. */
+static bool find_slim(Sweep *s, int a) {
+    if (a < 0 || been(s, a)) return true;
+    const Node *n = &s->nodes[a];
+    if (n->kind == STATE) s->slim[n->n] = true;
+    if (n->kind == QUOT || n->kind == REST) return false;
+    if ((n->kind == DIV || n->kind == MOD) && (n->n & (n->n - 1))) return false;
+    return find_slim(s, n->a) && find_slim(s, n->b) && find_slim(s, n->c);
+}
+
+/* A state of which every pass leaves another value, though it is known what. */
+static bool is_result(const State *state) { return state->class >= SUM && !(state->class == LAST && state->part >= 0); }
+
+/* The smallest lanes that all fits in which the passes compute. */
+static void find_lane(Sweep *s) {
+    s->lane = 64;
+    s->chunk = SWEEP_CHUNK;
+    if (s->ordered || s->never_slim || !small_cells()) return;
+    bool can = true, steps = false, held = false;
+    s->round++;
+    for (int i = 0; i < s->nplaces; i++)
+        if (s->places[i].value >= 0) can &= find_slim(s, s->places[i].value);
+    for (int i = 0; i < s->nstates; i++) {
+        const State *state = &s->states[i];
+        can &= state->class != CARRIED;
+        if (is_result(state)) can &= find_slim(s, state->class == LAST ? state->end : state->part);
+    }
+    bool computed[MAX_NODES];
+    for (int i = 0; i < s->nnodes; i++) computed[i] = s->seen[i] == s->round;
+    for (int i = 0; i < s->nstates; i++) {
+        steps |= s->slim[i] && s->states[i].class == STEPS;
+        held |= s->slim[i] && s->states[i].class == SAME;
+    }
+    for (int lane = steps ? 32 : 8; can && lane <= 32; lane *= 2) {
+        /* What does not change is mostly like what cells hold, and what goes up
+         * in steps has to have some room for that. */
+        for (s->slim_bits = lane - 2; s->slim_bits > 0; s->slim_bits--) {
+            if ((held && (double)(INT64_C(1) << s->slim_bits) <= largest_cell()) || (steps && s->slim_bits < 24)) break;
+            for (int i = 0; i < s->nnodes; i++) s->range[i] = -1;
+            bool fits = true;
+            for (int i = 0; i < s->nnodes; i++) fits &= !computed[i] || largest(s, s->range, i) * 2 < (double)(INT64_C(1) << (lane - 1));
+            for (int i = 0; i < s->nnodes; i++) largest(s, s->range, i);
+            if (!fits) continue;
+            s->lane = lane;
+            s->chunk = SWEEP_CHUNK * 64 / lane;
+            return;
+        }
+    }
+    /* No, so all is as it was. */
+    memset(s->slim, 0, sizeof s->slim);
+    for (int i = 0; i < s->nnodes; i++) s->range[i] = -1;
+    for (int i = 0; i < s->nnodes; i++) largest(s, s->range, i);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1118,7 +1193,11 @@ typedef struct { char s[40]; } Name;
 static Name name_of(const Sweep *s, char part, int a) {
     const Node *n = &s->nodes[a];
     Name r;
-    if (n->kind == CONST) {
+    if (n->kind == CONST && part == 'b' && s->lane < 64) {
+        snprintf(r.s, sizeof r.s, n->n < 0 ? "(%lld)" : "%lld", (long long)(n->n * 2));
+    } else if (n->kind == STATE && part == 'b' && s->lane < 64 && s->states[n->n].class == SAME) {
+        snprintf(r.s, sizeof r.s, "z%d", (int)n->n);
+    } else if (n->kind == CONST) {
         snprintf(r.s, sizeof r.s, "INT64_C(%lld)", (long long)(n->n * 2));
     } else if (n->kind == LOAD || n->kind == READ) {
         snprintf(r.s, sizeof r.s, "x%d", (int)n->n);
@@ -1140,6 +1219,23 @@ static Name compute(Sweep *s, int depth, char part, int a) {
     if (n.b >= 0) y = compute(s, depth, part, n.b);
     if (n.c >= 0) z = compute(s, depth, part, n.c);
     s->printed[a] = true;
+    if (part == 'b' && s->lane < 64) {
+        /* C computes with at least 32 bits, and what is cut off here is nothing. */
+        char value[160];
+        switch (n.kind) {
+        case ADD: snprintf(value, sizeof value, "(WLane)%s + %s", x.s, y.s); break;
+        case SUB: snprintf(value, sizeof value, "(WLane)%s - %s", x.s, y.s); break;
+        case MUL: snprintf(value, sizeof value, "(WLane)%s * (%s >> 1)", x.s, y.s); break;
+        case XOR: snprintf(value, sizeof value, "%s ^ %s", x.s, y.s); break;
+        case DIV: snprintf(value, sizeof value, "%s >> %d & ~1", x.s, __builtin_ctzll((uint64_t)n.n)); break;
+        case MOD: snprintf(value, sizeof value, "%s & %lld", x.s, (long long)(2 * n.n - 1)); break;
+        case LESS: snprintf(value, sizeof value, "%s < %s ? 2 : 0", x.s, y.s); break;
+        case EQUAL: snprintf(value, sizeof value, "%s == %s ? 2 : 0", x.s, y.s); break;
+        default: snprintf(value, sizeof value, "%s != 0 ? %s : %s", x.s, y.s, z.s); break;
+        }
+        line(s, depth, "const int%d_t %s = W_LANE(%d, %s);", s->lane, r.s, s->lane, value);
+        return r;
+    }
     switch (n.kind) {
     case ADD: line(s, depth, "const int64_t %s = w_add(%s, %s);", r.s, x.s, y.s); break;
     case SUB: line(s, depth, "const int64_t %s = w_sub(%s, %s);", r.s, x.s, y.s); break;
@@ -1182,7 +1278,7 @@ static void write_steps(Sweep *s, int depth, bool *need) {
     for (int i = 0; i < s->nstates; i++)
         if (need[i]) {
             Name by = name_of(s, 'a', s->states[i].part);
-            line(s, depth, "const int64_t i%d = w_add(s%d, (int64_t)((uint64_t)(at + k) * (uint64_t)%s));", i, i, by.s);
+            line(s, depth, "const int%d_t i%d = W_LANE(%d, w_add(s%d, (int64_t)((uint64_t)(at + k) * (uint64_t)%s)));", s->lane, i, s->lane, i, by.s);
         }
 }
 static void walk_steps(Sweep *s, int a, bool *need) {
@@ -1211,9 +1307,10 @@ static Name cell_of(const Sweep *s, int i) {
 /* Everything up to the passes: whether there is anything to do, and how much. */
 static void write_start(Sweep *s, const Until *until) {
     const char *least = s->ordered ? "SWEEP_FEW" : "SWEEP_LEAST";
-    line(s, 1, "Val *const cell0 = R.tape.cell0;");
+    line(s, 1, "Near *const cell0 = R.tape.cell0;");
     line(s, 1, "const uint64_t half = UINT64_C(1) << %d, wide = ~(2 * half - 2);", s->bits + 1);
     line(s, 1, "uint64_t any = 0;");
+    if (s->lane < 64) line(s, 1, "const uint64_t slim = UINT64_C(1) << %d;", s->slim_bits + 1);
     line(s, 1, "if ((uint64_t)s[%d] + (UINT64_C(1) << 60) >> 61) return w_none(wait);", s->held);
     for (int i = 0; i <= s->held; i++) line(s, 1, "const int64_t s%d = s[%d]%s;", i, i, i == s->held ? " * 2" : "");
     new_part(s);
@@ -1230,6 +1327,11 @@ static void write_start(Sweep *s, const Until *until) {
             line(s, 1, "any |= (uint64_t)s%d + half;", i);
     }
     line(s, 1, "if (any & wide) return w_none(wait);");
+    for (int i = 0; i < s->nstates; i++) {
+        if (!s->slim[i] || s->lane == 64 || s->states[i].class != SAME) continue;
+        line(s, 1, "if ((uint64_t)s%d + slim >= 2 * slim) return %s(s, wait);", i, s->wide);
+        line(s, 1, "const int%d_t z%d = (int%d_t)s%d;", s->lane, i, s->lane, i);
+    }
 
     /* The number of passes. */
     Name of = compute(s, 1, 'a', until->of), by = compute(s, 1, 'a', until->by);
@@ -1249,7 +1351,7 @@ static void write_start(Sweep *s, const Until *until) {
     for (int i = 0; i < s->nstates; i++)
         if (s->states[i].class == STEPS) {
             by = compute(s, 1, 'a', s->states[i].part);
-            line(s, 1, "n = w_least(n, w_within(s%d, %s, (int64_t)half));", i, by.s);
+            line(s, 1, "n = w_least(n, w_within(s%d, %s, (int64_t)%s));", i, by.s, s->slim[i] && s->lane < 64 ? "slim" : "half");
         }
     line(s, 1, "if (n < %s) return w_none(wait);", least);
 
@@ -1264,7 +1366,7 @@ static void write_start(Sweep *s, const Until *until) {
         line(s, 1, "n = w_inside(p%d, d%d, n);", i, i);
     }
     line(s, 1, "if (n < %s) return w_none(wait);", least);
-    line(s, 1, "int64_t most = SWEEP_CHUNK;");
+    line(s, 1, "int64_t most = %d;", s->chunk);
     for (int i = 0; i < s->nplaces; i++)
         for (int j = 0; j < s->nplaces; j++) {
             const Place *a = &s->places[i], *b = &s->places[j];
@@ -1286,7 +1388,17 @@ static void write_start(Sweep *s, const Until *until) {
     else if (!s->ordered) line(s, 1, "if (most < SWEEP_LEAST) return w_none(wait);");
 }
 
-/* A chunk: first the half that computes, then the one that stores. */
+/* The bits for what a chunk adds up. */
+static int sum_bits(const Sweep *s, int part) {
+    if (s->lane == 64) return 64;
+    int bits = s->lane;
+    while (bits < 64 && s->range[part] * 2 * s->chunk >= (double)(UINT64_C(1) << (bits - 1))) bits *= 2;
+    return bits;
+}
+
+/* A chunk: first the half that computes, then the one that stores. If nothing in
+ * the first can make it stop, it stores right away: the passes of a chunk do not
+ * need what others of them store, and the C compiler is told so. */
 static void write_chunk(Sweep *s) {
     bool need[MAX_STATES] = {false};
     bool first = false, temp[MAX_PLACES];
@@ -1302,30 +1414,42 @@ static void write_chunk(Sweep *s) {
         first = true;
         find_steps(s, state->class == CARRIED || state->class == LAST ? state->end : state->part, need);
         if (state->class == SUM) line(s, 2, "if ((uint64_t)c%d + (UINT64_C(1) << %d) >> %d) break;", i, SUM_BITS, SUM_BITS + 1);
-        if (state->class == LAST) line(s, 2, "int64_t u%d[SWEEP_CHUNK];", i);
-        else if (state->class == SUM) line(s, 2, "int64_t u%d = 0;", i);
-        else line(s, 2, "int64_t u%d = c%d;", i, i);
+        if (state->class == LAST) line(s, 2, "int%d_t u%d[%d];", s->lane, i, s->chunk);
+        else if (state->class == SUM) line(s, 2, "int%d_t u%d = 0;", sum_bits(s, state->part), i);
+        else if (s->lane == 64) line(s, 2, "int64_t u%d = c%d;", i, i);
+        else line(s, 2, "int%d_t u%d = (int%d_t)(c%d > INT%d_MAX ? INT%d_MAX : c%d < INT%d_MIN ? INT%d_MIN : c%d);", s->lane, i, s->lane, i, s->lane, s->lane, i, s->lane, s->lane, i);
     }
     for (int i = 0; i < s->nplaces; i++) {
         if (s->places[i].state < 0 && (s->places[i].loaded || s->places[i].value >= 0))
-            line(s, 2, "Val *const q%d = cell0 + p%d + at * d%d;", i, i, i);
-        if (temp[i]) line(s, 2, "int64_t t%d[SWEEP_CHUNK];", i);
+            line(s, 2, "Near *const q%d = cell0 + p%d + at * d%d;", i, i, i);
     }
+    bool look = !small_cells(), direct = true;
+    for (int i = 0; i < s->nstates; i++) look |= s->states[i].class == CARRIED;
+    for (int i = 0; i < s->nplaces; i++) direct &= !temp[i] || is_the_number(s, s->places[i].step, 1);
+    direct &= !look;
+    for (int i = 0; i < s->nplaces && !direct; i++)
+        if (temp[i]) line(s, 2, "Near t%d[%d];", i, s->chunk);
 
     if (first) {
-        line(s, 2, "any = 0;");
+        if (look) line(s, 2, "any = 0;");
+        if (direct) line(s, 0, "SWEEP_APART");
         line(s, 2, "for (int64_t k = 0; k < m; k++) {");
         new_part(s);
         write_steps(s, 3, need);
         for (int i = 0; i < s->nplaces; i++)
             if (s->places[i].loaded) {
-                line(s, 3, "const int64_t x%d = (int64_t)%s;", i, cell_of(s, i).s);
-                line(s, 3, "any |= (uint64_t)x%d + half;", i);
+                if (s->lane < 64) {
+                    line(s, 3, "const int%d_t x%d = W_LANE(%d, %s);", s->lane, i, s->lane, cell_of(s, i).s);
+                    continue;
+                }
+                line(s, 3, "const int64_t x%d = (int64_t)near_val(%s);", i, cell_of(s, i).s);
+                if (!small_cells()) line(s, 3, "any |= (uint64_t)x%d + half;", i);
             }
         for (int i = 0; i < s->nstates; i++)
             if (s->states[i].class == CARRIED) line(s, 3, "any |= (uint64_t)u%d + half;", i);
         for (int i = 0; i < s->nplaces; i++)
-            if (temp[i]) line(s, 3, "t%d[k] = %s;", i, compute(s, 3, 'b', s->places[i].value).s);
+            if (temp[i] && direct) compute(s, 3, 'b', s->places[i].value);
+            else if (temp[i]) line(s, 3, "t%d[k] = W_NEAR(%s);", i, compute(s, 3, 'b', s->places[i].value).s);
         for (int i = 0; i < s->nstates; i++) {
             const State *state = &s->states[i];
             if (state->class < SUM || (state->class == LAST && state->part >= 0)) continue;
@@ -1338,14 +1462,17 @@ static void write_chunk(Sweep *s) {
             const State *state = &s->states[i];
             if (state->class < SUM || (state->class == LAST && state->part >= 0)) continue;
             Name part = name_of(s, 'b', state->class == LAST ? state->end : state->part < 0 ? 0 : state->part);
-            if (state->class == SUM) line(s, 3, "u%d = w_add(u%d, %s);", i, i, part.s);
+            if (state->class == SUM && sum_bits(s, state->part) < 64) line(s, 3, "u%d = W_LANE(%d, (WLane)u%d + %s);", i, sum_bits(s, state->part), i, part.s);
+            else if (state->class == SUM) line(s, 3, "u%d = w_add(u%d, %s);", i, i, part.s);
             else if (state->class == LOWEST) line(s, 3, "u%d = u%d < %s ? u%d : %s;", i, i, part.s, i, part.s);
             else if (state->class == HIGHEST) line(s, 3, "u%d = u%d > %s ? u%d : %s;", i, i, part.s, i, part.s);
             else if (state->class == LAST) line(s, 3, "u%d[k] = %s;", i, part.s);
             else line(s, 3, "u%d = e%d;", i, i);
         }
+        for (int i = 0; i < s->nplaces; i++)
+            if (temp[i] && direct) line(s, 3, "q%d[k] = W_NEAR(%s);", i, name_of(s, 'b', s->places[i].value).s);
         line(s, 2, "}");
-        line(s, 2, "if (any & wide) break;");
+        if (look) line(s, 2, "if (any & wide) break;");
     }
     for (int i = 0; i < s->nplaces; i++)
         if (s->places[i].value >= 0 && !s->places[i].loaded)
@@ -1353,21 +1480,21 @@ static void write_chunk(Sweep *s) {
 
     for (int i = 0; i < s->nplaces; i++) {
         const Place *place = &s->places[i];
-        if (place->value < 0) continue;
+        if (place->value < 0 || (temp[i] && direct)) continue;
         if (temp[i] && is_the_number(s, place->step, 1)) {
-            line(s, 2, "memcpy(q%d, t%d, (size_t)m * sizeof(Val));", i, i);
+            line(s, 2, "memcpy(q%d, t%d, (size_t)m * sizeof(Near));", i, i);
             continue;
         }
         line(s, 2, "for (int64_t k = 0; k < m; k++) {");
         if (temp[i]) {
-            line(s, 3, "%s = (Val)t%d[k];", cell_of(s, i).s, i);
+            line(s, 3, "%s = t%d[k];", cell_of(s, i).s, i);
         } else {
             memset(need, 0, sizeof need);
             find_steps(s, place->value, need);
             new_part(s);
             write_steps(s, 3, need);
             Name value = compute(s, 3, 'b', place->value);
-            line(s, 3, "%s = (Val)%s;", cell_of(s, i).s, value.s);
+            line(s, 3, "%s = W_NEAR(%s);", cell_of(s, i).s, value.s);
         }
         line(s, 2, "}");
     }
@@ -1375,6 +1502,7 @@ static void write_chunk(Sweep *s) {
         const State *state = &s->states[i];
         if (state->class < SUM || (state->class == LAST && state->part >= 0)) continue;
         if (state->class == SUM) line(s, 2, "c%d += u%d;", i, i);
+        else if (state->class == LOWEST || state->class == HIGHEST) line(s, 2, "c%d = u%d %c c%d ? u%d : c%d;", i, i, state->class == LOWEST ? '<' : '>', i, i, i);
         else line(s, 2, "c%d = u%d%s;", i, i, state->class == LAST ? "[m - 1]" : "");
     }
 }
@@ -1598,23 +1726,23 @@ static void write_pass(Sweep *s) {
             if (!s->live[s->read[next]]) continue;
             write_look(s, next, stores, nstores);
             if (e->kept >= 0) line(s, 3, "const int64_t x%d = f%d;", next, next);
-            else line(s, 3, "const int64_t x%d = (int64_t)%s;", next, cell_at(s, e->place).s);
+            else line(s, 3, "const int64_t x%d = (int64_t)near_val(%s);", next, cell_at(s, e->place).s);
             s->places[e->place].small = true;
-            if (is_position(s, next)) continue;
+            if (is_position(s, next) || small_cells()) continue;
             line(s, 3, "any |= (uint64_t)x%d + half;", next);
             looked = true;
         } else {
             Name value = compute(s, 3, 'b', e->value);
             write_look(s, next, stores, nstores);
-            if (e->when < 0) line(s, 3, "Val *const a%d = &%s;", next, cell_at(s, e->place).s);
-            else line(s, 3, "Val *const a%d = %s != 0 ? &%s : skip;", next, compute(s, 3, 'b', e->when).s, cell_at(s, e->place).s);
-            line(s, 3, "const Val o%d = *a%d;", next, next);
+            if (e->when < 0) line(s, 3, "Near *const a%d = &%s;", next, cell_at(s, e->place).s);
+            else line(s, 3, "Near *const a%d = %s != 0 ? &%s : skip;", next, compute(s, 3, 'b', e->when).s, cell_at(s, e->place).s);
+            line(s, 3, "const Near o%d = *a%d;", next, next);
             if (s->places[e->place].step < 0 && !s->places[e->place].small) {
                 line(s, 3, "any |= o%d & 1;", next); /* a large one has to be freed */
                 looked = true;
             }
             TEST();
-            line(s, 3, "*a%d = (Val)%s;", next, value.s);
+            line(s, 3, "*a%d = W_NEAR(%s);", next, value.s);
             stores[nstores++] = next;
         }
     }
@@ -1648,7 +1776,7 @@ static void write_ordered(Sweep *s, const char *name, const Until *until) {
     line(s, 1, "const uint64_t cells = R.tape.nnear;");
     for (int i = 0; i < s->nevents; i++)
         if (s->events[i].when >= 0) {
-            line(s, 1, "Val skipped = 0, *const skip = w_hide(&skipped);");
+            line(s, 1, "Near skipped = 0, *const skip = w_hide(&skipped);");
             break;
         }
     for (int i = 0; i < s->nstates; i++) {
@@ -1657,7 +1785,7 @@ static void write_ordered(Sweep *s, const char *name, const Until *until) {
     }
     for (int i = 0; i < s->nevents; i++)
         if (s->events[i].what == LOADS && s->events[i].kept >= 0)
-            line(s, 1, "int64_t f%d = (int64_t)cell0[p%d];", i, s->events[i].place);
+            line(s, 1, "int64_t f%d = (int64_t)near_val(cell0[p%d]);", i, s->events[i].place);
     Name last[MAX_STATES], by[MAX_STATES];
     write_before(s, last, by);
 
@@ -1670,7 +1798,7 @@ static void write_ordered(Sweep *s, const char *name, const Until *until) {
     for (int i = 0; i < s->nplaces; i++) {
         const Place *place = &s->places[i];
         if (place->state >= 0 || place->step < 0) continue;
-        line(s, 2, "Val *const q%d = cell0 + p%d + at * d%d;", i, i, i);
+        line(s, 2, "Near *const q%d = cell0 + p%d + at * d%d;", i, i, i);
         if (place->value >= 0) line(s, 2, "if (!w_small(q%d, d%d, m)) break;", i, i);
     }
     line(s, 2, "int64_t k = 0;");
@@ -1707,7 +1835,7 @@ static Sweep all; /* it is large, and only used below */
 
 /* Looks at the loop at operation `at`, for a sweep in order or one that computes
  * first and then stores. */
-static Sweep *examine(FILE *out, const Program *p, uint32_t at, int held, bool ordered, Until *until) {
+static Sweep *examine(FILE *out, const Program *p, uint32_t at, int held, bool ordered, bool slim, Until *until) {
     Sweep *s = &all;
     memset(s, 0, sizeof *s);
     s->p = p;
@@ -1715,6 +1843,7 @@ static Sweep *examine(FILE *out, const Program *p, uint32_t at, int held, bool o
     s->held = held;
     s->out = out;
     s->ordered = ordered;
+    s->never_slim = !slim;
     do {
         s->again = false;
         int goes_on = look(s, at);
@@ -1722,6 +1851,7 @@ static Sweep *examine(FILE *out, const Program *p, uint32_t at, int held, bool o
     } while (s->again);
     if (s->failed || s->nnodes > MAX_NODES - MAX_STATES - 10 || (!ordered && too_close(s)) || !find_bits(s, until)) return NULL;
     if (ordered && wastes(s)) return NULL;
+    find_lane(s);
     return s;
 }
 
@@ -1756,7 +1886,7 @@ bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char 
     Until until = {0};
     /* tests/sweep_fuzz.py sets this, to test the harder kind with all loops. */
     const char *only = getenv("PPMP_SWEEP");
-    bool together = !(only && !strcmp(only, "in-order")) && examine(out, p, at, held, false, &until);
+    bool together = !(only && !strcmp(only, "in-order")) && examine(out, p, at, held, false, true, &until);
     bool overlap = together && may_overlap(&all);
     /* Passes that need the one before are better done in order. */
     bool carried = false;
@@ -1765,7 +1895,7 @@ bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char 
     char other[64] = "";
     if (!together || overlap || carried) {
         bool plain = !only && is_plain(p, at);
-        Sweep *s = plain ? NULL : examine(out, p, at, held, true, &until);
+        Sweep *s = plain ? NULL : examine(out, p, at, held, true, false, &until);
         if (!s && !together) return false;
         together &= !s || !carried;
         if (s) {
@@ -1776,7 +1906,17 @@ bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char 
         }
     }
     if (together) {
-        Sweep *s = examine(out, p, at, held, false, &until);
+        Sweep *s = examine(out, p, at, held, false, true, &until);
+        char wide[64] = "";
+        for (int i = 0; i < s->nstates && !*wide; i++)
+            if (s->lane < 64 && s->slim[i] && s->states[i].class == SAME) snprintf(wide, sizeof wide, "%s_wide", name);
+        if (*wide) {
+            s = examine(out, p, at, held, false, false, &until);
+            if (*other) s->other = other;
+            write_function(s, wide, &until);
+            s = examine(out, p, at, held, false, true, &until);
+            s->wide = wide;
+        }
         if (*other) s->other = other;
         write_function(s, name, &until);
         for (int i = 0; i <= held; i++) changes[i] = s->states[i].class != SAME;

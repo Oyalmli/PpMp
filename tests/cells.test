@@ -1,0 +1,102 @@
+# Cells of a compiled program take 8, 16 or 32 bits if src/ranges.c can show that
+# all numbers in them fit: 8 bits hold up to 127, or -64 to 63 if a cell can be
+# below 0. These programs are at those limits and just past them.
+### cells-8-bits-full
+127 1ts 0 2ts 1tgp10w 2tgp10w
+0[:128%ots1+:300<]$ 127tgp10w 299tgp10w
+--- out
+127
+0
+127
+43
+### cells-8-bits-too-large
+128 1ts 1tgp10w 0[:129%ots1+:300<]$ 128tgp10w
+--- out
+128
+128
+### cells-8-bits-below-zero
+0[:t:128%64-s1+:300<]$ 0tgp10w 127tgp10w 0 0[:tgr+z1+:300<]$p10w
+--- out
+-64
+63
+-1998
+### cells-8-bits-below-zero-too-low
+0[:t:128%65-s1+:300<]$ 0tgp10w 127tgp10w
+--- out
+-65
+62
+### cells-8-bits-below-zero-too-high
+0[:t:128%63-s1+:300<]$ 0tgp10w 127tgp10w
+--- out
+-63
+64
+### cells-count-past-8-bits
+120 1ts 0[1tg1+s1+:100<]$ 1tgp10w
+--- out
+220
+### cells-count-up-to-8-bits
+27 1ts 0[1tg1+s1+:100<]$ 1tgp10w
+--- out
+127
+### cells-count-past-16-bits
+32000 1ts 0[1tg1+s1+:1000<]$ 1tgp10w
+--- out
+33000
+### cells-16-bits-full
+0[:t:32768%s1+:40000<]$ 32767tgp10w 0 0[:tgr+z1+:40000<]$p10w
+--- out
+32767
+563001824
+### cells-16-bits-below-zero
+0[:t:32768%16384-s1+:40000<]$ 0tgp10w 32767tgp10w
+--- out
+-16384
+16383
+### cells-32-bits-full
+2147483647 1ts 5 2ts 1tgp10w 1tg1+p10w 2tgp10w
+--- out
+2147483647
+2147483648
+5
+### cells-32-bits-too-large
+2147483648 1ts 1tgp10w
+--- out
+2147483648
+### cells-32-bits-below-zero
+1073741824_ 1ts 1073741823 2ts 1tgp10w 2tgp10w
+--- out
+-1073741824
+1073741823
+### cells-32-bits-too-low
+1073741825_ 1ts 1tgp10w
+--- out
+-1073741825
+### cells-held-value-outgrows-the-arithmetic
+0[:t:100%s1+:500<]$
+1[0[ootg+1049>o1000+ts1+:500<]$ 0 0[:1000+tgr+z1+:500<]$p10w 1000*:1000000000000000<]$
+--- out
+0
+250
+500
+500
+500
+### cells-row-that-feeds-itself
+0[:tg1+128%o1+ts1+:300<]$ 300tgp10w 127tgp10w
+--- out
+44
+127
+### cells-row-moved-down
+0[:t:100%s1+:500<]$ 0[:1+tgots1+:400<]$ 0tgp10w 398tgp10w 399tgp10w 400tgp10w 499tgp10w
+--- out
+1
+99
+0
+0
+99
+### cells-row-moved-up
+0[:t:100%s1+:500<]$ 399[:tgo1+ts1-:]$ 1tgp10w 2tgp10w 400tgp10w 401tgp10w
+--- out
+1
+1
+99
+1

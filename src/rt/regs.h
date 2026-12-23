@@ -397,15 +397,15 @@ PPMP_HOT Val u_mod_natural(Val a, Val b) {
 }
 PPMP_HOT Val u_mul_mod(Val a, Val b, int64_t n) { return f_mod_by(u_mul(a, b), n); }
 /* The cell is in the window, */
-PPMP_HOT bool u_get_any(Val *cell0, int64_t mp, Val *out) {
+PPMP_HOT bool u_get_any(Near *cell0, int64_t mp, Val *out) {
     SURE(tape_in_window(&R.tape, mp));
-    *out = cell0[mp];
+    *out = near_val(cell0[mp]);
     return val_is_small(*out);
 }
-PPMP_HOT void u_replace(Val *cell0, int64_t mp, Val v) {
+PPMP_HOT void u_replace(Near *cell0, int64_t mp, Val v) {
     SURE(tape_in_window(&R.tape, mp));
-    Val old = cell0[mp];
-    cell0[mp] = v;
+    Val old = near_val(cell0[mp]);
+    cell0[mp] = near_of(v);
     val_drop(old);
 }
 /* or holds a small number, */
@@ -416,20 +416,20 @@ PPMP_HOT Val u_tape_get(int64_t mp) {
 }
 PPMP_HOT void u_tape_set(Tape *t, int64_t pos, Val v) {
     if (tape_in_window(t, pos)) {
-        SURE(val_is_small(t->cell0[pos]));
-        t->cell0[pos] = v;
+        SURE(val_is_small(near_val(t->cell0[pos])) && near_val(near_of(v)) == v);
+        t->cell0[pos] = near_of(v);
     } else {
         tape_set(t, pos, v);
     }
 }
 /* or both. */
-PPMP_HOT Val u_get(Val *cell0, int64_t mp) {
-    SURE(tape_in_window(&R.tape, mp) && val_is_small(cell0[mp]));
-    return cell0[mp];
+PPMP_HOT Val u_get(Near *cell0, int64_t mp) {
+    SURE(tape_in_window(&R.tape, mp) && val_is_small(near_val(cell0[mp])));
+    return near_val(cell0[mp]);
 }
-PPMP_HOT void u_set(Val *cell0, int64_t mp, Val v) {
-    SURE(tape_in_window(&R.tape, mp) && val_is_small(cell0[mp]));
-    cell0[mp] = v;
+PPMP_HOT void u_set(Near *cell0, int64_t mp, Val v) {
+    SURE(tape_in_window(&R.tape, mp) && val_is_small(near_val(cell0[mp])) && near_val(near_of(v)) == v);
+    cell0[mp] = near_of(v);
 }
 
 /* Fast versions that count on a window of a certain size run with fewer nested
@@ -518,8 +518,27 @@ PPMP_HOT Val r_cut(uint32_t at, Val t, Val n, Val *rest) {
 #define SWEEP_MOST (INT64_C(1) << 40)
 #if defined(__GNUC__) && !defined(__clang__)
 #define SWEEP __attribute__((noinline, optimize("tree-vectorize", "vect-cost-model=dynamic"))) static int64_t
+#define SWEEP_APART _Pragma("GCC ivdep") /* no pass of the next loop needs what another stores */
 #else
 #define SWEEP __attribute__((noinline)) static int64_t
+#define SWEEP_APART _Pragma("clang loop vectorize(assume_safety)")
+#endif
+
+/* Sweeps that compute with fewer than 64 bits. C does that with at least 32, and
+ * W_LANE cuts the result off, where src/sweep.c has made sure that nothing gets
+ * lost. With PPMP_CHECK these look. */
+#ifdef PPMP_CHECK
+typedef int64_t WLane;
+PPMP_HOT int64_t w_fits(int64_t n, int bits) {
+    if (bits < 64 && (n < -(INT64_C(1) << (bits - 1)) || n >= INT64_C(1) << (bits - 1))) __builtin_trap();
+    return n;
+}
+#define W_LANE(bits, x) ((int##bits##_t)w_fits(x, bits))
+#define W_NEAR(x) near_of((Val)(int64_t)(x))
+#else
+typedef int WLane;
+#define W_LANE(bits, x) ((int##bits##_t)(x))
+#define W_NEAR(x) ((Near)(x))
 #endif
 
 /* For tests/sweep_fuzz.py, which wants to know what the sweeps do. */
@@ -594,10 +613,10 @@ PPMP_HOT int64_t w_apart(int64_t p, int64_t by, int64_t q, int64_t qby, int64_t 
     return phigh < qlow || qhigh < plow ? most : 0;
 }
 /* Do the cells c, c + by, ... that the next m passes set hold small numbers? */
-PPMP_HOT bool w_small(const Val *c, int64_t by, int64_t m) {
-    if (!__builtin_expect(R.tape.big, 0)) return true;
+PPMP_HOT bool w_small(const Near *c, int64_t by, int64_t m) {
+    if (PPMP_CELL_BITS < 64 || !__builtin_expect(R.tape.big, 0)) return true;
     Val any = 0;
-    for (int64_t k = 0; k < m; k++) any |= c[k * by];
+    for (int64_t k = 0; k < m; k++) any |= near_val(c[k * by]);
     return val_is_small(any);
 }
 /* Division by a number that the C compiler can see. Numbers below 0 are rare, and
@@ -618,7 +637,7 @@ PPMP_HOT int64_t w_mod_by(int64_t a, int64_t n) {
 }
 /* p, without letting the C compiler know. Where an if does not store, a sweep in
  * order stores here, and the C compiler is not to make that a jump again. */
-PPMP_HOT Val *w_hide(Val *p) {
+PPMP_HOT Near *w_hide(Near *p) {
     __asm__("" : "+r"(p));
     return p;
 }
@@ -637,7 +656,11 @@ PPMP_HOT bool w_outside(int64_t w, uint64_t cells) {
     return (n >> 1 | n << 63) >= cells;
 }
 /* The cell at n, given the word 2n. */
-#define W_CELL(w) ((Val *)((char *)cell0 + (w) * 4))
+#if PPMP_CELL_BITS > 8
+#define W_CELL(w) ((Near *)((char *)cell0 + (w) * (PPMP_CELL_BITS / 16)))
+#else
+#define W_CELL(w) (cell0 + ((w) >> 1))
+#endif
 /* A sweep that did nothing. The loop runs for longer and longer before the
  * next try, so that trying costs next to nothing where it never works. */
 PPMP_HOT int64_t w_none(int64_t *wait) {
