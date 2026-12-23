@@ -169,6 +169,7 @@ PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v) {
 }
 
 PPMP_FN void tape_clear(Tape *t, int64_t first, int64_t last) {
+    PPMP_ON_TAPE(first, last);
     if (t->nnear) window_clear(t, first, last);
     far_clear(&t->far, first, last);
 }

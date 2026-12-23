@@ -100,3 +100,44 @@
 1
 99
 1
+### cells-that-are-variables
+{1tg1000+tg3ts[1tg2*4ts4tg2tg>{0}{4tg2tg<{4tg1000+:tgz1+tg<{4tg1+4ts}?}?4tg1000+tg3tg>{4tg1000+tg1tg1000+ts4tg1ts1}{0};};]3tg1tg1000+ts}9ts
+42 1[z1103515245*12345+2147483648%zoo1000%1000+ts1+:401<]$$
+400 2ts200[:1ts9tg@1-:]$400[:1000+tg1001tgz1001tso1000+ts:1-2ts1 1ts9tg@1-:1>]$
+0 1[z31*o1000+tg+1000000007%z1+:401<]$p
+--- out
+680122628\c
+### cells-variable-beside-small-ones
+7 5ts0[:100%o1000+ts5tg1000003*1000000007%5ts1+:500<]$5tgp10w0 0[:1000+tgr+z1+:500<]$p10w0 6ts0[:1000+tg5tg*6tg+6ts1+:500<]$6tgp
+--- out
+572744721
+24750
+14175431844750\c
+### cells-variable-in-a-branch-never-taken
+3 1ts0[1tg5={2tg2ts}{1tg2tg+2ts};1+:300<]$2tgp10w0[:1000=!{1tg1+1ts}{2tg7+2ts};1+:300<]$1tgp32w2tgp
+--- out
+900
+303 900\c
+### cells-variable-tests-a-memory-loop
+0 40 7ts(7tg+7tg1-s)7tgp10wp10w300 8ts0 9ts(9tg8tg+9ts8tg1-8ts8t)9tgp
+--- out
+0
+820
+45150\c
+### cells-variable-that-starts-over
+{1}73ts3[4tg1+4ts1-:]$4tgp32w73tg@p10w{2}1 2%72+ts73tg@p4tgp
+--- out
+3 1
+23\c
+### cells-clear-to-the-left
+7 5ts8t5_x5tgp10w7 5ts4t5_x5tgp10w0[:5ts6t3_x5tgp1+:3<]$
+--- out
+0
+7
+000\c
+### cells-clear-to-the-left-of-a-divisor
+5 5ts8t5_x10 5tg/p
+--- out
+--- err
+t.ppmp:1:17: error: division by zero
+--- exit 1

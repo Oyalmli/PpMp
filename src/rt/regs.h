@@ -307,6 +307,7 @@ PPMP_HOT Val f_mod_by(Val a, int64_t n) {
  * even where a * b is not. */
 PPMP_HOT Val f_mul_mod(Val a, Val b, int64_t n) {
     int64_t r;
+    if ((n & (n - 1)) == 0) return a * (Val)val_small(b) & (Val)(2 * n - 1);
     if (RARELY(__builtin_mul_overflow((int64_t)a, val_small(b), &r))) return val_small_mul_mod(a, b, val_of_small(n));
     return f_mod_by((Val)r, n);
 }
@@ -366,6 +367,12 @@ PPMP_HOT bool f_prepend(Val rest, Val c, Val *out) {
     return true;
 }
 
+/* For a result of which only the low 62 bits or fewer matter in the end. */
+PPMP_HOT Val l_add(Val a, Val b) { return a + b; }
+PPMP_HOT Val l_sub(Val a, Val b) { return a - b; }
+PPMP_HOT Val l_mul(Val a, Val b) { return a * (Val)val_small(b); }
+PPMP_HOT Val l_negate(Val a) { return VAL_ZERO - a; }
+
 /* The same without a test, for where src/ranges.c has shown that there is no
  * need for it. Compiled with -DPPMP_CHECK, a program stops if that is wrong. */
 #ifdef PPMP_CHECK
@@ -373,6 +380,8 @@ PPMP_HOT bool f_prepend(Val rest, Val c, Val *out) {
 #else
 #define SURE(x) ((void)0)
 #endif
+/* For a cell that is a C variable. */
+#define OWNED(name, mp) SURE((mp) == at_##name)
 PPMP_HOT Val u_add(Val a, Val b) {
     SURE(!__builtin_add_overflow((int64_t)a, (int64_t)b, &(int64_t){0}));
     return (Val)((int64_t)a + (int64_t)b);
@@ -408,11 +417,13 @@ PPMP_HOT Val u_mod_natural(Val a, Val b) {
 PPMP_HOT Val u_mul_mod(Val a, Val b, int64_t n) { return f_mod_by(u_mul(a, b), n); }
 /* The cell is in the window, */
 PPMP_HOT bool u_get_any(Near *cell0, int64_t mp, Val *out) {
+    PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp));
     *out = near_val(cell0[mp]);
     return val_is_small(*out);
 }
 PPMP_HOT void u_replace(Near *cell0, int64_t mp, Val v) {
+    PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp));
     Val old = near_val(cell0[mp]);
     cell0[mp] = near_of(v);
@@ -434,10 +445,12 @@ PPMP_HOT void u_tape_set(Tape *t, int64_t pos, Val v) {
 }
 /* or both. */
 PPMP_HOT Val u_get(Near *cell0, int64_t mp) {
+    PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp) && val_is_small(near_val(cell0[mp])));
     return near_val(cell0[mp]);
 }
 PPMP_HOT void u_set(Near *cell0, int64_t mp, Val v) {
+    PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp) && val_is_small(near_val(cell0[mp])) && near_val(near_of(v)) == v);
     cell0[mp] = near_of(v);
 }

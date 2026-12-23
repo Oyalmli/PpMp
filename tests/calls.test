@@ -122,3 +122,23 @@ t.ppmp:1:14: error: call to 0, which is not a block
 {3}7ts2 5ts{1}5tg7tg?p@p
 --- out
 31\c
+### calls-itself-twice
+{:2<{}{:1-1@z2-1@+};}$20 1@p10w{:{:1-1@+}?}$9 1@p32w{:{:1-8tg@+}?}8ts9 8tg@p
+--- out
+6765
+34 45\c
+### calls-itself-three-times
+{o0={z$1+}{:0={$1-1 1@}{o1-rr1-1@1@};};}$2 5 1@p32w2 9 1@p
+--- out
+13 21\c
+### calls-itself-and-uses-cells
+{:{1-:1@4tg1+4ts1@}{$};}$0 4ts10 1@4tgp10w{:1>{:4tgz-5tg+4tsz1-z1@}{$$};}$6 5ts3 7 2@4tgp
+--- out
+1023
+1150\c
+### calls-with-too-few-values-in-a-block-with-cells
+{35_6 100+ts5 10tg7%100+ts$}1ts{32 5 1+tsg}2ts{A&}3ts{3tg@2tg@1 1 7A}5ts1{25 10 5tg@$$p}{9 11 5tg@$$$};
+--- out
+--- err
+t.ppmp:1:49: error: too few values on the stack
+--- exit 1

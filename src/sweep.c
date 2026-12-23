@@ -157,6 +157,7 @@ typedef struct {
     bool printed[MAX_NODES];
     int bits; /* all values that are read are from -2^bits to 2^bits */
     double range[MAX_NODES]; /* the largest that each can be then */
+    uint8_t needs[MAX_NODES]; /* how many of its bits count, from the lowest, or 64 for all */
     uint8_t sign[MAX_NODES]; /* what not_negative() has found */
 
     /* With cells that are smaller than a Val, passes that go together compute
@@ -375,9 +376,14 @@ static bool apart(const Sweep *s, int i, int j) {
     return a == b && x != y;
 }
 
-/* The place that a pass finds at a position. */
+static const Ranges *known_ranges;
+
+/* The place that a pass finds at a position. A cell that is a C variable has to
+ * be known by its number here, or it would be looked for on the tape. */
 static int find_place(Sweep *s, int pos, uint32_t at) {
-    if (s->ordered && s->npath && is_loose(s, at)) pos = by_path(s, pos, number(s, NOWHERE));
+    int64_t own;
+    if (ranges_own(known_ranges, at, &own)) pos = number(s, own);
+    else if (s->ordered && s->npath && is_loose(s, at)) pos = by_path(s, pos, number(s, NOWHERE));
     for (int i = 0; i < s->nplaces; i++)
         if (s->places[i].pos == pos) return i;
     if (s->nplaces == MAX_PLACES) return fail(s);
@@ -438,7 +444,6 @@ static int get(Sweep *s, Pass *pass, uint32_t at) {
 static SweepName *known_names;
 static uint32_t nknown_names;
 static const uint32_t *known_held;
-static const Ranges *known_ranges;
 
 /* Is it known that no cell holds more than fits in fewer bits than a Val has? */
 static bool small_cells(void) { return known_ranges && ranges_cell_bits(known_ranges) < 64; }
@@ -1082,6 +1087,69 @@ static bool not_negative(Sweep *s, int a) {
     return r;
 }
 
+/* Nodes of which only the low bits matter, as in a * b % 2^32, may lose the
+ * others. Every node comes after those that it is made of. */
+static void find_needs(Sweep *s, const Until *until) {
+    uint8_t *needs = s->needs;
+    memset(needs, 0, sizeof s->needs);
+#define ALL_OF(a) do { if ((a) >= 0) needs[a] = 64; } while (0)
+    for (int i = 0; i < s->nplaces; i++) {
+        const Place *p = &s->places[i];
+        ALL_OF(p->pos);
+        ALL_OF(p->step);
+        ALL_OF(p->value);
+    }
+    for (int i = 0; i < s->nstates; i++) {
+        ALL_OF(s->states[i].end);
+        ALL_OF(s->states[i].part);
+    }
+    for (int i = 0; i < s->nwraps; i++) {
+        ALL_OF(s->wraps[i].of);
+        ALL_OF(s->wraps[i].by);
+    }
+    for (int i = 0; i < s->nevents; i++) {
+        ALL_OF(s->events[i].value);
+        ALL_OF(s->events[i].when);
+        ALL_OF(s->events[i].kept);
+    }
+    ALL_OF(s->test);
+    ALL_OF(until->of);
+    ALL_OF(until->by);
+    for (int i = s->nnodes; i-- > 0;) {
+        const Node *n = &s->nodes[i];
+        const bool used = needs[i] || s->live[i];
+        if (!needs[i]) needs[i] = 64;
+        if (!used) continue;
+        const int all = needs[i];
+        int a = 64, b = 64, c = 64;
+        switch (n->kind) {
+        case ADD: case SUB: case MUL: case OR: case XOR: a = b = all; break;
+        case AND:
+            a = b = all;
+            for (int k = 0; k < 2; k++) {
+                const Node *by = &s->nodes[k ? n->a : n->b];
+                if (by->kind != CONST || by->n < 0) continue;
+                int length = by->n ? 64 - __builtin_clzll((uint64_t)by->n) : 1;
+                if (length < all) *(k ? &b : &a) = length;
+            }
+            break;
+        case MOD:
+            if ((n->n & (n->n - 1)) == 0) a = n->n > 1 ? __builtin_ctzll((uint64_t)n->n) : 1;
+            break;
+        case DIV:
+            if ((n->n & (n->n - 1)) == 0) a = all + __builtin_ctzll((uint64_t)n->n);
+            break;
+        case SELECT: b = c = all; break;
+        default: break;
+        }
+        if (n->a >= 0 && needs[n->a] < a) needs[n->a] = (uint8_t)(a < 64 ? a : 64);
+        if (n->b >= 0 && needs[n->b] < b) needs[n->b] = (uint8_t)(b < 64 ? b : 64);
+        if (n->c >= 0 && needs[n->c] < c) needs[n->c] = (uint8_t)(c < 64 ? c : 64);
+    }
+#undef ALL_OF
+}
+#define LOST_BITS 4.5e18 /* below LIMIT, but not by much */
+
 /* The largest that node a can be, below or above 0. */
 static double largest(Sweep *s, double *known, int a) {
     if (known[a] >= 0) return known[a];
@@ -1107,6 +1175,7 @@ static double largest(Sweep *s, double *known, int a) {
     case LESS: case EQUAL: r = 1; break;
     case SELECT: r = largest(s, known, n->c); r = r > y ? r : y; break;
     }
+    if (r > LOST_BITS && s->needs[a] <= 62) r = LOST_BITS;
     return known[a] = r;
 }
 
@@ -1124,6 +1193,7 @@ static bool can_be_short(const Sweep *s) {
 
 /* How large may the values be that go in, if all results are to be small? */
 static bool find_bits(Sweep *s, const Until *until) {
+    find_needs(s, until);
     for (s->bits = can_be_short(s) ? 29 : 60; s->bits >= 20; s->bits--) {
         double *known = s->range;
         for (int i = 0; i < s->nnodes; i++) known[i] = -1;
@@ -1338,6 +1408,15 @@ static Name cell_of(const Sweep *s, int i) {
     return r;
 }
 
+/* The C variable that is used instead of the cell at place i, if there is one.
+ * That is never the same cell as one of a row. */
+static OwnName own_cell(const Sweep *s, int i) {
+    const int pos = s->places[i].pos;
+    for (int k = 0; k < ranges_owned(known_ranges) && is_number(s, pos); k++)
+        if (ranges_owned_cell(known_ranges, k) == s->nodes[pos].n) return ranges_cell_name(s->nodes[pos].n);
+    return (OwnName){""};
+}
+
 /* Everything up to the passes: whether there is anything to do, and how much. */
 static void write_start(Sweep *s, const Until *until) {
     const char *least = s->ordered ? "SWEEP_FEW" : "SWEEP_LEAST";
@@ -1351,9 +1430,11 @@ static void write_start(Sweep *s, const Until *until) {
     for (int i = 0; i < s->nstates; i++) {
         const State *state = &s->states[i];
         if (state->place >= 0) {
+            const OwnName own = own_cell(s, state->place);
             Name pos = compute(s, 1, 'a', s->places[state->place].pos);
             line(s, 1, "const int64_t p%d = %s >> 1;", state->place, pos.s);
-            line(s, 1, "const int64_t s%d = (int64_t)tape_get(&R.tape, p%d);", i, state->place);
+            if (own.s[0]) line(s, 1, "const int64_t s%d = (int64_t)%s;", i, own.s);
+            else line(s, 1, "const int64_t s%d = (int64_t)tape_look(&R.tape, p%d);", i, state->place);
         }
         if (state->class == LAST || (state->class >= SUM && state->class <= HIGHEST))
             line(s, 1, "any |= (uint64_t)s%d & 1;", i);
@@ -1411,7 +1492,7 @@ static void write_start(Sweep *s, const Until *until) {
             if (a->state >= 0 && b->state >= 0) {
                 if (i < j) line(s, 1, "if (p%d == p%d) return w_none(wait);", i, j);
             } else if (a->state >= 0) {
-                line(s, 1, "n = w_before(p%d, p%d, d%d, n);", i, j, j);
+                if (!own_cell(s, i).s[0]) line(s, 1, "n = w_before(p%d, p%d, d%d, n);", i, j, j);
             } else if (b->state < 0 && a_set && !s->ordered) {
                 bool same = !b_set && b->last_get < a->first_set;
                 line(s, 1, "most = w_apart(p%d, d%d, p%d, d%d, n, most, %s);", i, i, j, j, same ? "true" : "false");
@@ -1562,8 +1643,10 @@ static void write_end(Sweep *s, const Name *last, const Name *by) {
         const State *state = &s->states[i];
         if (state->class == SAME) continue;
         /* The cell may be outside the window, unlike those of the rows. */
-        char set[48];
-        if (state->place >= 0) snprintf(set, sizeof set, "tape_set(&R.tape, p%d, (Val)", state->place);
+        char set[64];
+        const OwnName own = state->place >= 0 ? own_cell(s, state->place) : (OwnName){""};
+        if (own.s[0]) snprintf(set, sizeof set, "%s = ((Val)", own.s);
+        else if (state->place >= 0) snprintf(set, sizeof set, "tape_put(&R.tape, p%d, (Val)", state->place);
         else snprintf(set, sizeof set, "s[%d] = (", i);
         const char *half = i == s->held ? " >> 1" : "";
         if (state->class == STEPS || (state->class == LAST && state->part >= 0))
@@ -1718,7 +1801,7 @@ static void write_look(Sweep *s, int i, const int *stores, int nstores) {
     char cond[MAX_PLACES * 24 + 80];
     int len = snprintf(cond, sizeof cond, "w_outside(w%d, cells)", at);
     for (int j = 0; j < s->nplaces; j++)
-        if (s->places[j].state >= 0 && (place->value >= 0 || s->states[s->places[j].state].class != SAME))
+        if (s->places[j].state >= 0 && !own_cell(s, j).s[0] && (place->value >= 0 || s->states[s->places[j].state].class != SAME))
             len += snprintf(cond + len, sizeof cond - (size_t)len, " || w%d == p%d * 2", at, j);
     write_break(s, cond, stores, nstores);
 }

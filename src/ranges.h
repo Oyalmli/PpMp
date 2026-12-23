@@ -38,11 +38,26 @@ uint32_t ranges_window(const Ranges *r);
 /* No value on the stack is ever large. */
 bool ranges_all_small(const Ranges *r);
 
-/* The size of a cell that holds all numbers the program stores: 8, 16, 32 or 64
- * bits. If that is less than 64 they are from *low to *high, with 0 in it, and
- * the cells have a sign only if *low is below 0. */
+/* The size of a cell that holds all numbers the program stores on the tape, so
+ * not in cells that are variables: 8, 16, 32 or 64 bits. If that is less than 64
+ * they are from *low to *high, with 0 in it, and the cells have a sign only if
+ * *low is below 0. */
 int ranges_cell_bits(const Ranges *r);
 void ranges_cells(const Ranges *r, int64_t *low, int64_t *high);
+
+/* The cell that this operation uses can be a C variable instead: all operations
+ * that ever get to it find MP there each time, as this one does, and each is a
+ * g, an s or a ). It only gets small numbers, and *cell is its position. */
+#define OWN_MOST 64 /* such cells */
+bool ranges_own(const Ranges *r, uint32_t at, int64_t *cell);
+/* They have the numbers from 0 to ranges_owned - 1. */
+int ranges_owned(const Ranges *r);
+int64_t ranges_owned_cell(const Ranges *r, int n);
+/* The name of the variable for such a cell, and the one that this operation uses,
+ * or an empty one. */
+typedef struct { char s[32]; } OwnName;
+OwnName ranges_cell_name(int64_t cell);
+OwnName ranges_name(const Ranges *r, uint32_t at);
 
 /* The block that a call always calls, or 0 if there can be several. */
 uint32_t ranges_target(const Ranges *r, uint32_t at);

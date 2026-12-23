@@ -309,12 +309,24 @@ __attribute__((noinline)) PPMP_FN void tape_set_far(Tape *t, int64_t pos, Val v)
 PPMP_HOT bool tape_in_window(const Tape *t, int64_t pos) {
     return __builtin_expect((uint64_t)pos + PPMP_BELOW < t->nnear, 1);
 }
-PPMP_HOT Val tape_get(Tape *t, int64_t pos) { /* borrowed */
+/* Some cells of a compiled program are C variables, so nothing may look for them
+ * on the tape. Only sweeps do now and then, for an if that is not taken, and leave
+ * out what they find. They use tape_look and tape_put. */
+#ifdef PPMP_OWNED
+#define PPMP_ON_TAPE(first, last) do { if (PPMP_OWNED(first, last)) __builtin_trap(); } while (0)
+#else
+#define PPMP_ON_TAPE(first, last) ((void)0)
+#endif
+PPMP_HOT Val tape_look(Tape *t, int64_t pos) {
     if (tape_in_window(t, pos)) return near_val(t->cell0[pos]);
     uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
     return k < t->far.nlast ? t->far.last_cell[k] : far_get(&t->far, pos);
 }
-PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
+PPMP_HOT Val tape_get(Tape *t, int64_t pos) { /* borrowed */
+    PPMP_ON_TAPE(pos, pos);
+    return tape_look(t, pos);
+}
+PPMP_HOT void tape_put(Tape *t, int64_t pos, Val v) {
     Val *cell;
     if (tape_in_window(t, pos)) {
 #if PPMP_CELL_BITS < 64
@@ -338,6 +350,10 @@ PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
         t->big = true;
         val_drop(old);
     }
+}
+PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
+    PPMP_ON_TAPE(pos, pos);
+    tape_put(t, pos, v);
 }
 /* Like tape_get, for a cell that is about to be set. A large value is taken
  * out of the cell, which holds some small number until then: nothing else

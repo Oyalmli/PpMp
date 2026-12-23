@@ -110,9 +110,21 @@ bits, a cell is always small or MP is always near cell 0, the test for it is
 left out. With `PPMP_CFLAGS=-DPPMP_CHECK` a compiled program looks at run time
 whether each of those proofs was right, and stops if not.
 
+Some cells never get to the tape. If everything that ever uses a cell finds MP at
+that one cell, as in `5tg` and `5ts`, and is a `g`, an `s` or the end of a loop
+on the tape, and only small numbers go in, then the cell is a C variable too. So
+a counter or a limit in a cell costs no more than one on the stack. It goes back
+to the tape if the program also uses it as one of a row, clears it with `x`,
+prints it with `W` or stores a text or a large number in it.
+
+A result of which only the low bits count needs no test either. That is so for a
+product or a sum before `%` with a power of two or `&` with a number from 0 up, as
+in most hashes and random numbers: `31*+4294967296%`. There can be a `/` by
+another power of two in between.
+
 The same proofs decide how large a cell is. If every number that a program ever
-puts in a cell fits in 8, 16 or 32 bits, all its cells near cell 0 take that
-little, and otherwise 64. One size counts for the whole program: 8 bits hold up
+puts on the tape fits in 8, 16 or 32 bits, all its cells near cell 0 take that
+little, and otherwise 64. Cells that are C variables do not count for this. One size counts for the whole program: 8 bits hold up
 to 127, 16 up to 32767 and 32 up to 2147483647, or half of that if a cell can be
 below 0. A result of `%`, a comparison and a counter that goes up a known number
 of times are easy to prove. A number that is read, or that depends on the cells
@@ -125,6 +137,7 @@ Calls are where a compiled program guesses. It counts on a block that the
 program puts in a cell to stay there, as in `{...}5ts` and later `5tg@`, and on
 a computed call to do to the stack what most blocks in its table do. So it can
 call these blocks directly, or have a copy of a small one in place of the call.
+A block that calls itself gets copies of itself inside, two deep.
 If a guess turns out wrong, the program starts over in a version without
 guesses. It gets the same random numbers and the input that was read so far, and
 leaves out the output that is already written, so nobody can tell but by the

@@ -97,6 +97,9 @@ class Loop:
             out += self.leaf("o") + rng.choice("+++--*<>=~&|")
             if self.wilder and rng.random() < 0.15:
                 out += self.leaf("o") + rng.choice(["100%:*1+"] * 6 + ["7%:3<{_1-}{1+};"] * 3 + ["100%99-"]) + rng.choice("/%")
+        if not self.plain and rng.random() < 0.12: # only the low bits of the product count
+            out += rng.choice(["7919*", "1103515245*12345+", "2654435761*", "3432918353*2/", "99999999999*7-"])
+            out += rng.choice(["2147483648%", "4294967296%", "65535&", "4294967295&", "1431655765&", "4294967296%65536/", "1099511627776%7/"])
         for _ in range(rng.choice([0, 0, 0, 1, 2])):
             out += rng.choice(["4%", "8%", "2/", "_", "!", "3*", "1+", "5<"]) if self.plain else rng.choice(["3%", "8%", "7*", "2/", "10/", "_", "!", ":*", "100<", "1+", "!!", "1000003%"])
         return out
@@ -114,7 +117,8 @@ class Loop:
         if pick < 0.63:
             return self.value() + self.num(rng.choice(self.cells)) + rng.choice(["tg+s", "tg+s", "ts", "tgoo<{z}?$s", "t{gs}?"])
         if pick < 0.66:
-            return "z1103515245*12345+2147483648%z"
+            return rng.choice(["z1103515245*12345+2147483648%z", "z1103515245*12345+2147483648%z", "zo~16777619*4294967296%z",
+                               "z3432918353*4294967296%:32768*z131072/|4294967296%461845907*4294967296%o~z", "z31*o+16777215&z"])
         if pick < 0.7:
             return rng.choice(["^", "v", "^1s", "g1+s"])
         if depth:

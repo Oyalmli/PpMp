@@ -62,7 +62,9 @@ class Maker:
             a = self.value(h, depth - 1)
             b = self.value(h + 1, depth - 1)
             return a + b + r.choice("+++---**&|~=<>")
-        if depth and pick < 0.6:
+        if depth and pick < 0.5:
+            return self.value(h, depth - 1) + self.low_bits(h + 1)
+        if depth and pick < 0.62:
             a = self.value(h, depth - 1)
             return a + r.choice(["2/", "7%", "3%", "16%", "1000003%", "2147483648%", "10/", "_", "!", "1+", "1-", "256%b$",
                                  "65536/", "0 9g$z$=", "3_%", "3_/", "1+2/", "0 z-", ":*", "u" if r.random() < 0 else "2*"]).replace("0 9g$z$=", "0=")
@@ -74,6 +76,20 @@ class Maker:
             base, size = r.choice(self.tables)
             return self.index(h, base, size) + "tg"
         return lit(self.number())
+
+    def low_bits(self, h):
+        """Changes the value on top in a way that only needs its low bits, as in a
+        generator of random numbers or a hash. What comes before that may be large."""
+        r = self.rng
+        out = lit(r.choice([1, 1, 1, 1, -1]) * r.choice([1103515245, 16843009, 3432918353, 2654435761, 7919, 2**40 + 1, SMALL_MAX, 2**61, 3])) + "*"
+        for _ in range(r.choice([0, 1, 1, 2])):
+            out += r.choice([lit(12345) + "+", lit(r.choice(EDGES)) + "+", lit(r.choice(EDGES)) + "-", "_", lit(2**15) + "*", "2/", "65536/", "1+3*",
+                             lit(r.choice(self.names)) + "tg+", lit(r.choice(self.names)) + "tg*", lit(r.choice(self.names)) + "tg&",
+                             lit(r.choice(EDGES)) + "&", lit(r.choice(EDGES)) + "|", ("o" if h > 1 else "3 ") + "+", "~".join([lit(255), ""])])
+        k = r.choice([1, 8, 16, 31, 32, 32, 33, 48, 60, 61, 62, 63, 64, 70])
+        out += r.choice([lit(2**k) + "%", lit(2**k) + "%", lit(2**k - 1) + "&", lit(2**k - 1) + "&", lit(2**k - 2**(k // 2)) + "&",
+                         lit(1431655765) + "&", lit(1000) + "%", lit(2**k) + "/", ":" + lit(2**k) + "%$"])
+        return out + r.choice(["", "", "", lit(2**r.choice([1, 8, 16, 24])) + "/", "1000/", "1000%", lit(1023) + "&"])
 
     def index(self, h, base, size):
         """Pushes a position in a table."""
