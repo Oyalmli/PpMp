@@ -3,6 +3,7 @@
 #define PPMP_COMPILE_H
 
 #include "program.h"
+#include "rt/host.h"
 
 #include <stdio.h>
 
@@ -14,13 +15,22 @@ typedef struct {
 } RuntimeObject;
 extern const RuntimeObject ppmp_runtime_objects[]; /* made by tools/embed.c, the last has 0 bits */
 
-/* Writes the C source of the compiled program to out. With `apart` that has to be
- * linked with the runtime that this returns, or there is none for it and it returns
- * NULL. Without it the source is complete, runtime included. */
-const RuntimeObject *compile_to_c(const Program *p, FILE *out, bool apart);
+typedef enum {
+    C_WHOLE,    /* complete, runtime included */
+    C_APART,    /* to be linked with the runtime */
+    C_TAKEOVER  /* the same, with a function ppmp_take_over instead of main */
+} CKind;
+
+/* Writes the C source of the compiled program to out. Returns the runtime to link
+ * it with, or NULL if there is none for it or it has one. */
+const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind);
 
 /* Builds the program at `output` with clang or gcc. If keep_c is set, the C
  * source is written there and left for reading. Returns the exit code. */
 int compile_build(const Program *p, const char *output, const char *keep_c);
+
+/* Compiles the program into the memory of this process. Returns its function
+ * ppmp_take_over, which does not return, or NULL if it did not work. */
+void (*compile_in_memory(const Program *p))(const PpmpTakeover *);
 
 #endif

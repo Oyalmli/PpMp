@@ -8,7 +8,6 @@
 #endif
 
 static Rt R;
-static void ppmp_stop(const char *msg);
 
 /* Stops the program with the error in R.err. */
 PPMP_RARE void r_fail(uint32_t at) {

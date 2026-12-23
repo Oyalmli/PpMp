@@ -9,11 +9,12 @@ BUILD   := build
 
 # The runtime, in the order it is pasted into compiled programs.
 RT_H    := src/rt/ppmp.h src/rt/host.h
-# The last part is only for them: it works on values outside the stack.
+# These parts are only for them. The last ones work on values outside the stack.
+RT_START := src/rt/start.c
 RT_REGS := src/rt/regs.h src/rt/text.h src/rt/wide.h
-RT_C    := src/rt/mem.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/host.c
+RT_C    := src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/host.c
 
-SRC     := src/main.c src/parse.c src/interp.c src/fast.c src/compile.c src/emit.c src/sweep.c src/ranges.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
+SRC     := src/main.c src/parse.c src/interp.c src/fast.c src/compile.c src/load.c src/handover.c src/emit.c src/sweep.c src/ranges.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
 OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o
 
 # The runtime is also compiled beforehand, for each kind of cell: its bits, and
@@ -23,7 +24,7 @@ CELLS   := 64_0 32_0 32_1 16_0 16_1 8_0 8_1
 RT_HEAD := src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/host.c
 
 ppmp: $(OBJ)
-	$(CC) $(CFLAGS) -o $@ $(OBJ)
+	$(CC) $(CFLAGS) -pthread -o $@ $(OBJ)
 
 $(BUILD)/%.o: %.c $(wildcard src/*.h) $(RT_H)
 	@mkdir -p $(dir $@)
@@ -34,12 +35,12 @@ $(BUILD)/embed: tools/embed.c
 	@mkdir -p $(BUILD)
 	$(CC) -O1 -o $@ $<
 
-$(BUILD)/runtime_source.c: $(BUILD)/embed $(RT_H) $(RT_C) $(RT_REGS)
-	$(BUILD)/embed ppmp_runtime_source $(RT_H) $(RT_C) $(RT_REGS) > $@
+$(BUILD)/runtime_source.c: $(BUILD)/embed $(RT_H) $(RT_C) $(RT_START) $(RT_REGS)
+	$(BUILD)/embed ppmp_runtime_source $(RT_H) $(RT_C) $(RT_START) $(RT_REGS) > $@
 	$(BUILD)/embed ppmp_runtime_heads $(RT_H) -heads $(RT_HEAD) -whole $(RT_REGS) >> $@
 
 # What CFLAGS says does not count here, since this is for the programs.
-$(CELLS:%=$(BUILD)/rt_%.o): $(BUILD)/rt_%.o: src/rt/all.c $(RT_H) $(RT_C)
+$(CELLS:%=$(BUILD)/rt_%.o): $(BUILD)/rt_%.o: src/rt/all.c $(RT_H) $(RT_C) $(RT_START)
 	@mkdir -p $(BUILD)
 	$(CC) -O3 -w -fPIE -ffunction-sections -DPPMP_APART -DPPMP_CELL_BITS=$(word 1,$(subst _, ,$*)) -DPPMP_CELL_SIGN=$(word 2,$(subst _, ,$*)) -c -o $@ $<
 
@@ -52,7 +53,7 @@ $(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o: $(BUILD)/%.o: $(BUILD)/%.c
 # The interpreter and the session as WebAssembly, for the visualizer. This
 # needs a clang that knows wasm32, with wasm-ld beside it.
 WASM_CC  ?= clang
-WASM_SRC := src/parse.c src/interp.c src/session.c src/rt/mem.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/wasm/api.c src/wasm/libc.c
+WASM_SRC := src/parse.c src/interp.c src/session.c src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/wasm/api.c src/wasm/libc.c
 $(BUILD)/ppmp.wasm: $(WASM_SRC) $(wildcard src/*.h src/wasm/include/*.h) $(RT_H)
 	@mkdir -p $(BUILD)
 	$(WASM_CC) --target=wasm32 -std=gnu11 -O3 -Wall -Wextra -mbulk-memory -mmutable-globals \
@@ -74,17 +75,26 @@ $(BUILD)/session_test: tests/session_test.c $(BUILD)/src/session.o $(BUILD)/src/
 	$(CC) $(CFLAGS) -o $@ $^
 
 # The parts do not depend on each other, so -j runs them at the same time.
-test: test-programs test-build test-session test-view test-alloc
+test: test-programs test-build test-handover test-session test-view test-alloc test-big
 test-programs: ppmp
 	sh tests/run.sh
 test-build: ppmp
 	python3 tests/build_test.py
+test-handover: ppmp
+	python3 tests/handover_test.py
 test-session: $(BUILD)/session_test
 	$(BUILD)/session_test
 test-view: ppmp
 	python3 tests/tui.py
 test-alloc: $(BUILD)/alloc_test
 	$(BUILD)/alloc_test
+
+test-big: $(BUILD)/big_test
+	$(BUILD)/big_test
+
+$(BUILD)/big_test: tests/big_test.c src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/ppmp.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -o $@ $<
 
 # The allocator of the WebAssembly build, compiled for this machine.
 $(BUILD)/alloc_test: tests/alloc_test.c src/wasm/libc.c
@@ -100,4 +110,4 @@ test-page: $(BUILD)/visualizer.html ppmp
 clean:
 	rm -rf $(BUILD) ppmp
 
-.PHONY: visualizer test test-programs test-session test-view test-alloc test-visualizer test-wasm test-page clean
+.PHONY: visualizer test test-programs test-build test-handover test-big test-session test-view test-alloc test-visualizer test-wasm test-page clean

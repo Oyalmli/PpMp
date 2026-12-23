@@ -411,6 +411,13 @@ static Fact *fact_find(const State *S, uint32_t base, int64_t off) {
     return NULL;
 }
 
+/* The same for a fact that the other of two paths has at i. They mostly had the
+ * same facts before they parted, so that is where to look first. */
+static Fact *fact_like(const State *S, uint32_t i, uint32_t base, int64_t off) {
+    if (i < S->nfacts && S->facts[i].off == off && S->facts[i].base == base) return &S->facts[i];
+    return fact_find(S, base, off);
+}
+
 static void fact_remove(State *S, Fact *f) { *f = S->facts[--S->nfacts]; }
 
 static void fact_set(State *S, uint32_t base, int64_t off, AV v) {
@@ -575,7 +582,7 @@ static void join(An *an, State *A, State *B, uint8_t kind, uint32_t op) {
     bool b_all_zero = bz && B->nfacts == 0;
     for (uint32_t i = A->nfacts; i-- > 0;) {
         Fact *f = &A->facts[i];
-        Fact *g = fact_find(B, f->base, f->off);
+        Fact *g = fact_like(B, i, f->base, f->off);
         if (g) {
             if (!same(f->v, g->v)) f->v = merge(an, f->v, g->v);
         } else if (bz && (f->base == 0 || b_all_zero)) {
@@ -589,7 +596,7 @@ static void join(An *an, State *A, State *B, uint8_t kind, uint32_t op) {
     if (az)
         for (uint32_t i = 0; i < B->nfacts; i++) {
             Fact *g = &B->facts[i];
-            if (g->base == 0 && !is_zero(g->v) && !fact_find(A, 0, g->off))
+            if (g->base == 0 && !is_zero(g->v) && !fact_like(A, i, 0, g->off))
                 fact_set(A, 0, g->off, merge(an, K(0), g->v));
         }
     A->rest_zero = az && bz;
@@ -1011,7 +1018,7 @@ static bool widen(An *an, Visit *vs, State *J, State *B) {
     bool b_all_zero = bz && B->nfacts == 0;
     for (uint32_t i = J->nfacts; i-- > 0;) {
         Fact *f = &J->facts[i];
-        Fact *g = fact_find(B, f->base, f->off);
+        Fact *g = fact_like(B, i, f->base, f->off);
         if (g) {
             if (phi_put(an, vs, true, f->base, f->off, &f->v, g->v)) changed = true;
         } else if (bz && (f->base == 0 || b_all_zero)) {
@@ -1028,7 +1035,7 @@ static bool widen(An *an, Visit *vs, State *J, State *B) {
     if (jz)
         for (uint32_t i = 0; i < B->nfacts; i++) {
             Fact *g = &B->facts[i];
-            if (g->base != 0 || is_zero(g->v) || fact_find(J, 0, g->off)) continue;
+            if (g->base != 0 || is_zero(g->v) || fact_like(J, i, 0, g->off)) continue;
             AV v = K(0);
             phi_put(an, vs, true, 0, g->off, &v, g->v);
             fact_set(J, 0, g->off, v);

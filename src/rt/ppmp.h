@@ -81,6 +81,10 @@ PPMP_FN void ppmp_fatal(const char *msg);
 PPMP_FN void ppmp_interrupt(bool on);
 PPMP_FN void ppmp_poll(void); /* the long operations call this as they go */
 
+/* r = a * b, for numbers of an and bn 64-bit limbs, lowest first. It is the fastest
+ * way for very long ones, but takes up to 12 times the memory of r. See ntt.c. */
+PPMP_FN void ntt_mul(void *r, const void *a, uint32_t an, const void *b, uint32_t bn);
+
 /* ------------------------------------------------------------------ */
 /* Values                                                              */
 /* ------------------------------------------------------------------ */

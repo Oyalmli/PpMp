@@ -23,6 +23,7 @@
  * finds too few values, and close to the limit of nested calls. */
 #include "fast.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -137,7 +138,7 @@ enum { AT_0, AT_D, AT_S, AT_A, AT_C };
     X(PUT) X(MOVE) X(COPY) X(SWAP) X(DROP_S) X(DROP_A)                      \
     X(RT) X(CHECK) X(BLOCK_CHECK) X(ENTER) X(JMP)                           \
     X(CALL) X(TAIL_CALL) X(LINK) X(CAREFUL_CALL) X(CAREFUL_TAIL_CALL) X(CALL_S) X(CALL_A) X(IF) X(IF_ELSE)       \
-    X(RET) X(END) SLOW_WAYS(X)
+    X(RET) X(END) X(REPLACED) SLOW_WAYS(X)
 /* Kept apart, so that what they need does not get in the way of the others. */
 #define SLOW_WAYS(X)                                                        \
     X(math_slow) X(test_slow) X(pos_slow) X(get_slow) X(set_slow)           \
@@ -235,6 +236,7 @@ static Run runs[R_COUNT];
 /* The two translations of a block, or of the whole program (unit 0). */
 typedef struct Unit {
     Ins *code[2];      /* [1] is the careful one; NULL until it is needed */
+    uint32_t n[2];     /* instructions in it */
     struct Region *regions; /* those of the careful one */
 } Unit;
 
@@ -269,6 +271,8 @@ static Ins *unit_code(Fast *f, uint32_t unit, bool careful);
 /* ------------------------------------------------------------------ */
 
 #define RARE __attribute__((noinline, cold))
+
+static void (*replaced)(void); /* see fast_replace */
 
 static void *need_mem(void *p) {
     if (!p) ppmp_fatal("out of memory");
@@ -989,6 +993,11 @@ RUN(END) {
     f->rt->mp = mp;
     f->in->pc = ip->pc;
     return INTERP_DONE;
+}
+
+RUN(REPLACED) {
+    replaced();
+    return INTERP_ERROR;
 }
 
 #define X(first, second, do1, do2) RUN(first##_##second) { do1 do2 NEXT; }
@@ -2223,6 +2232,25 @@ static void translate(Trans *t) {
     }
 }
 
+/* Another thread can put a function in place of all instructions, and does not
+ * have to know where the program is. It costs the interpreter nothing until then.
+ * The lock is for the list of what there is, not for the code itself. */
+static pthread_mutex_t replacing = PTHREAD_MUTEX_INITIALIZER;
+static Fast *running;
+
+static void replace(const Unit *u, int careful) {
+    if (u->code[careful])
+        for (uint32_t i = 0; i < u->n[careful]; i++) __atomic_store_n(&u->code[careful][i].run, runs[R_REPLACED], __ATOMIC_RELAXED);
+}
+
+void fast_replace(void (*with)(void)) {
+    pthread_mutex_lock(&replacing);
+    replaced = with;
+    if (running)
+        for (uint32_t i = 0; i <= running->nblocks; i++) replace(&running->units[i], 0), replace(&running->units[i], 1);
+    pthread_mutex_unlock(&replacing);
+}
+
 static Ins *unit_code(Fast *f, uint32_t unit, bool careful) {
     Unit *u = &f->units[unit];
     if (u->code[careful]) return u->code[careful];
@@ -2233,7 +2261,11 @@ static Ins *unit_code(Fast *f, uint32_t unit, bool careful) {
     t->careful = careful;
     translate(t);
     finish(t);
+    pthread_mutex_lock(&replacing);
+    u->n[careful] = t->n;
     u->code[careful] = need_mem(realloc(t->code, t->n * sizeof *t->code));
+    if (replaced) replace(u, careful);
+    pthread_mutex_unlock(&replacing);
     if (careful) u->regions = t->regions;
     else free(t->regions);
     if (!careful && unit) f->entry[unit - 1] = u->code[0];
@@ -2261,7 +2293,13 @@ int fast_run(Interp *in, bool limited, void (*need_input)(Rt *rt)) {
     /* Only what is used of this takes memory. */
     f.ret = need_mem(malloc((PPMP_MAX_DEPTH + MAX_LEVEL + 1) * sizeof *f.ret));
     stack_moved(&f);
+    pthread_mutex_lock(&replacing);
+    running = &f;
+    pthread_mutex_unlock(&replacing);
     int st = run_code(&f, unit_code(&f, 0, limited), in->rt.stack + in->rt.sp, VAL_ZERO, in->rt.mp, 0);
+    pthread_mutex_lock(&replacing);
+    running = NULL;
+    pthread_mutex_unlock(&replacing);
 
     for (uint32_t i = 0; i <= p->nblocks; i++) {
         free(f.units[i].code[0]);

@@ -4,6 +4,36 @@
 
 #include "ppmp.h"
 
+/* What a compiled program gets that takes over from the interpreter: how far
+ * that one came. See src/handover.c. */
+typedef struct {
+    uint64_t seed;
+    uint64_t written; /* bytes of output */
+    uint8_t *input;   /* all that was read, from malloc */
+    size_t len, cap;
+    bool eof;         /* and there is no more */
+} PpmpTakeover;
+
+/* What start.c needs to know of a compiled program. */
+typedef struct {
+    Rt *rt;
+    const char *file;
+    const uint32_t (*pos)[2]; /* line and column of every operation, for error messages */
+    void (*literals)(void);   /* makes the numbers and texts that are too large for one word */
+    void (*fresh)(void);      /* opens the window and clears the cells that are C variables */
+    void (*program)(void);
+    void (*plain)(void);      /* the same without counting on anything, or NULL if it does not */
+    bool calls, random;
+} PpmpProgram;
+
+PPMP_FN int ppmp_main(const PpmpProgram *p, int argc, char **argv);
+PPMP_FN void ppmp_main_from(const PpmpProgram *p, const PpmpTakeover *from); /* does not return */
+/* Stops the program with an error at the operation rt.at. */
+__attribute__((noreturn)) PPMP_FN void ppmp_stop(const char *msg);
+__attribute__((noreturn)) PPMP_FN void ppmp_start_over(void);
+/* For an operation that waits for input. */
+PPMP_FN void ppmp_read_more(void);
+
 PPMP_FN void ppmp_host_write(void *ctx, const uint8_t *p, size_t n);
 PPMP_FN void ppmp_host_read(Rt *rt);
 PPMP_FN uint64_t ppmp_host_seed(void);

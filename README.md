@@ -34,10 +34,11 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 | Path | Holds |
 | --- | --- |
-| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation. The interpreter links it, and so do compiled programs, so both behave the same. |
+| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation. The interpreter links it, and so do compiled programs, so both behave the same. `ntt.c` multiplies very long numbers, and `start.c` is how a compiled program starts. |
 | `src/parse.c` | Source text to a list of operations |
 | `src/interp.c` | The interpreter that goes step by step, and the trace. It can run a limited number of steps and pauses when it needs input. The terminal view and the visualizer use it. |
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
+| `src/handover.c`, `src/load.c` | Compile a program while `ppmp run` runs it, put the result into the same process, and let it take over |
 | `src/emit.c` | PPMP to C. It follows the stack while writing and keeps values in C variables where it can. |
 | `src/emit_text.h`, `src/emit_wide.h` | The parts of it for texts and for numbers of up to 127 bits |
 | `src/ranges.c` | Which numbers and positions are possible in a program, so that tests can be left out |
@@ -64,6 +65,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/tape_fuzz.py` | Checks storing, reading and clearing cells against a Python dictionary |
 | `tests/map_fuzz.py` | Does the same for the map, with numbers and texts of every length as keys |
 | `tests/build_test.py` | Checks that `ppmp build` links the compiled runtime, and that it can do without |
+| `tests/handover_test.py` | Checks that `ppmp run` does the same when compiled code takes over, on long programs and on random ones |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
 | `tests/calls_fuzz.py` | Does the same for functions in cells, tables of blocks and stacks of unknown height |
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
@@ -72,6 +74,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
 | `tests/session_test.c` | Checks stepping back and undo on random programs, against the states seen on the way forward |
 | `tests/tui.py` | Tests the terminal view in a pseudo terminal, with `tests/term.py` as its screen |
+| `tests/big_test.c` | Checks products of very long numbers against the method for shorter ones |
 | `tests/alloc_test.c` | Tests the allocator of the WebAssembly build |
 | `tests/wasm_test.mjs` | Runs the test cases in the WebAssembly build |
 | `tests/visualizer.mjs` | Tests the page in Chrome or Edge without a window |
@@ -86,6 +89,27 @@ names another compiler and `PPMP_CFLAGS` replaces `-O2`.
 program itself to do, which takes less than half the time. The runtime is
 compiled along with it for `--emit-c`, `PPMP_CC` and `PPMP_CFLAGS`, and whenever
 linking does not work.
+
+## From the interpreter to compiled code
+
+`ppmp run` starts a program in the interpreter at once. If it still runs after 10
+ms, another thread compiles it meanwhile, as `ppmp build` would. That takes 50 to
+250 ms, depending on the program. Then the compiled code takes over: it starts from the
+beginning with the same random numbers and the input that was read so far, and
+leaves out the output that is already written. So a long program runs nearly as
+fast as a compiled one, and a short one never waits for a compiler.
+
+The work until then is done twice. A program that spends its time in products of
+large numbers, which both do equally fast, loses up to those 250 ms once.
+
+It happens on macOS on ARM with Apple's command line tools, and not with `--trace` or
+`--max-memory`. Everywhere else `ppmp run` stays in the interpreter. The code
+does not become a file, since macOS checks a new program for more than 100 ms
+before it starts, so `src/load.c` does the work of a linker in memory.
+
+`PPMP_SWITCH=off` turns it off and `PPMP_SWITCH=tell` has it say when it happens.
+For tests, `PPMP_SWITCH=1000` lets it happen after 1000 steps, however long the
+compiler takes.
 
 ## Compiled programs
 
@@ -138,8 +162,8 @@ up to 2147483647, or half of that if a cell can be below 0. A result of `%`, a
 comparison and a counter that goes up a known number of times are easy to prove.
 A number that is read, or that depends on the cells it came from as in a sum,
 mostly is not, and a `%` after it helps. Large tables then need less memory,
-also of what `--max-memory` allows, and more of them is in the cache. `ppmp run`
-always uses 64 bits. `ppmp build --emit-c` shows the size as `PPMP_CELL_BITS`.
+also of what `--max-memory` allows, and more of them is in the cache. The
+interpreter always uses 64 bits. `ppmp build --emit-c` shows the size as `PPMP_CELL_BITS`.
 
 Calls are where a compiled program guesses. It counts on a block that the
 program puts in a cell to stay there, as in `{...}5ts` and later `5tg@`, and on

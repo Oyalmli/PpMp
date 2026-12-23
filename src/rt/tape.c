@@ -38,7 +38,7 @@ static uint32_t window_size(uint64_t k) {
 }
 
 /* Makes the window n cells long and moves the far cells there into it. */
-static bool window_grow(Tape *t, uint32_t n) {
+__attribute__((noinline)) PPMP_FN bool window_grow(Tape *t, uint32_t n) {
     if (n > t->nheld) {
         size_t more = (size_t)(n - t->nheld) * sizeof(Near);
         if (!ppmp_mem_plenty(more)) return false;

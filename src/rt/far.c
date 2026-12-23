@@ -235,7 +235,7 @@ static void far_new_slots(Far *f, size_t nslots) {
 }
 
 /* Makes the table anew, without the zeros, in a size that fits. */
-static __attribute__((noinline)) void far_rebuild(Far *f) {
+__attribute__((noinline)) PPMP_FN void far_rebuild(Far *f) {
     Far old = *f;
     size_t live = 0;
     for (size_t i = 0; i < old.nslots; i++) live += far_live(&old, i);
@@ -279,7 +279,7 @@ static __attribute__((noinline)) void far_rebuild(Far *f) {
 }
 
 /* Moves the cells of a stretch to a page, with v at pos, which has no slot yet. */
-static __attribute__((noinline)) void far_add_page(Far *f, int64_t pos, Val v) {
+__attribute__((noinline)) PPMP_FN void far_add_page(Far *f, int64_t pos, Val v) {
     far_sweep(f);
     Page *p = page_new(pos >> PPMP_PAGE_BITS);
     p->cell[pos & (PPMP_PAGE_CELLS - 1)] = v;

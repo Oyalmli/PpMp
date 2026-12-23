@@ -1,0 +1,172 @@
+/* How a compiled program starts, gets its input, stops and starts over. Only
+ * compiled programs have this part, see src/emit.c. */
+#include "host.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const PpmpProgram *program_of;
+
+PPMP_RARE void ppmp_stop(const char *msg) {
+    Rt *rt = program_of->rt;
+    ppmp_flush(rt);
+    ppmp_host_error(program_of->file, program_of->pos[rt->at][0], program_of->pos[rt->at][1], msg);
+    exit(1);
+}
+
+static void start_fatal(const char *msg) {
+    static bool again;
+    if (again) _exit(1);
+    again = true;
+    ppmp_mem_set_limit(0);
+    ppmp_stop(msg);
+}
+
+/* A compiled program counts on some things, such as that a cell which gets a
+ * block still has it when it is called. Where that is wrong, the program starts
+ * from the beginning with functions that work for everything. It reads the same
+ * input and draws the same random numbers, so it comes to the same place, and
+ * what it has already written is not written again.
+ *
+ * The same happens where it takes over from the interpreter, see
+ * src/handover.c. */
+static jmp_buf start_again;
+static bool start_last;        /* this start counts on nothing, so there is no other after it */
+static uint64_t start_seed;
+static size_t start_base;      /* memory in use at the start */
+static uint64_t start_written; /* bytes of output since the start */
+static uint64_t start_shown;   /* and those that were really written, from any start */
+static PpmpTakeover start_input; /* all input so far */
+static size_t start_at;          /* how much of it this start has read */
+
+PPMP_RARE void ppmp_start_over(void) {
+#ifdef PPMP_TELL /* for tests */
+    fputs("starting over\n", stderr);
+#endif
+    longjmp(start_again, 1);
+}
+
+static void start_write(void *ctx, const uint8_t *p, size_t n) {
+    uint64_t known = start_shown - start_written;
+    start_written += n;
+    if (known >= n) return;
+    ppmp_host_write(ctx, p + known, n - (size_t)known);
+    start_shown = start_written;
+}
+
+PPMP_FN void ppmp_read_more(void) {
+    Rt *rt = program_of->rt;
+    static uint8_t buf[65536];
+    ssize_t k;
+    if (start_at < start_input.len) {
+        size_t n = start_input.len - start_at;
+        n = n < sizeof buf ? n : sizeof buf;
+        ppmp_feed(rt, start_input.input + start_at, n);
+        start_at += n;
+        return;
+    }
+    ppmp_flush(rt);
+    if (start_input.eof) {
+        ppmp_feed_eof(rt);
+        return;
+    }
+    do k = read(0, buf, sizeof buf);
+    while (k < 0 && errno == EINTR);
+    if (k <= 0) {
+        start_input.eof = true;
+        ppmp_feed_eof(rt);
+        return;
+    }
+    ppmp_feed(rt, buf, (size_t)k);
+    if (start_last) return;
+    if (start_input.cap - start_input.len < (size_t)k) {
+        start_input.cap = start_input.cap * 2 + sizeof buf;
+        start_input.input = realloc(start_input.input, start_input.cap);
+        if (!start_input.input) ppmp_fatal("out of memory");
+    }
+    memcpy(start_input.input + start_input.len, buf, (size_t)k);
+    start_at = start_input.len += (size_t)k;
+}
+
+static void *start_thread(void *arg) {
+    const PpmpProgram *p = program_of;
+    Rt *rt = p->rt;
+    (void)arg;
+    if (start_last) {
+        p->program();
+        return NULL;
+    }
+    start_seed = rt->rng;
+    start_base = ppmp_mem_used();
+    if (!setjmp(start_again)) {
+        p->program();
+        return NULL;
+    }
+    /* Large values that were in use are lost, but no longer counted. */
+    rt->sp = 0;
+    ppmp_destroy(rt);
+    ppmp_init(rt, start_seed);
+    ppmp_mem_count(ppmp_mem_used(), start_base);
+    rt->out_fn = start_write;
+    tape_use_window(&rt->tape);
+    p->fresh();
+    start_last = true;
+    start_at = 0;
+    start_written = 0;
+    p->plain();
+    return NULL;
+}
+
+static void start_program(const PpmpProgram *p, uint64_t seed, size_t limit) {
+    Rt *rt = p->rt;
+    program_of = p;
+    start_last = !p->plain;
+    ppmp_set_fatal(start_fatal);
+    ppmp_init(rt, seed);
+    rt->out_fn = start_last && !start_shown ? ppmp_host_write : start_write;
+    tape_use_window(&rt->tape);
+    p->literals();
+    ppmp_mem_set_limit(limit);
+    p->fresh();
+
+    /* Nested calls use the C stack, so the program runs on a thread with a stack
+     * large enough for PPMP_MAX_DEPTH of them. */
+    pthread_attr_t attr;
+    pthread_t thread;
+    if (p->calls && pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, (size_t)256 << 20) == 0 &&
+        pthread_create(&thread, &attr, start_thread, NULL) == 0)
+        pthread_join(thread, NULL);
+    else
+        start_thread(NULL);
+    ppmp_flush(rt);
+}
+
+PPMP_FN int ppmp_main(const PpmpProgram *p, int argc, char **argv) {
+    uint64_t seed = 0;
+    bool have_seed = false;
+    size_t limit = 0;
+    for (int i = 1; i < argc; i++) {
+        int known = ppmp_host_option(argc, argv, &i, argv[0], &seed, &have_seed, &limit);
+        if (known < 0) return 2;
+        if (!known) {
+            fprintf(stderr, "%s: unknown argument %s\nusage: %s [--seed N] [--max-memory SIZE]\n", argv[0], argv[i], argv[0]);
+            return 2;
+        }
+    }
+    /* Asking the system for a seed takes a while. */
+    if (p->random && !have_seed) seed = ppmp_host_seed();
+    start_program(p, seed, limit);
+    return 0;
+}
+
+PPMP_FN void ppmp_main_from(const PpmpProgram *p, const PpmpTakeover *from) {
+    start_input = *from;
+    start_shown = from->written;
+    start_program(p, from->seed, 0);
+    exit(0);
+}

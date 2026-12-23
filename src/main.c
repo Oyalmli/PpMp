@@ -2,6 +2,7 @@
 #include "analyze.h"
 #include "compile.h"
 #include "fast.h"
+#include "handover.h"
 #include "interp.h"
 #include "rt/host.h"
 #include "tui.h"
@@ -156,7 +157,24 @@ static int cmd_run(int argc, char **argv) {
     ppmp_mem_set_limit(limit);
 
     int st;
-    if (!run_trace) {
+    /* A compiled program can use less memory, so with a limit it could go on where
+     * this one stops. */
+    const char *when = getenv("PPMP_SWITCH");
+    if (!run_trace && !limit && !(when && !strcmp(when, "off"))) {
+        run_in.rt.out_fn = handover_write;
+        if (when && *when >= '0' && *when <= '9') { /* after so many steps, for tests */
+            uint64_t steps = strtoull(when, NULL, 10);
+            for (;;) {
+                st = interp_run(&run_in, run_in.steps < steps ? steps - run_in.steps : UINT64_MAX);
+                if (st == INTERP_WAIT) handover_read(&run_in.rt);
+                else if (st != INTERP_MORE) break;
+                else handover_now(&run_in), fputs("ppmp: the program could not be compiled\n", stderr);
+            }
+        } else {
+            handover_start(&run_in, when && !strcmp(when, "tell"));
+            st = fast_run(&run_in, false, handover_read);
+        }
+    } else if (!run_trace) {
         st = fast_run(&run_in, limit != 0, ppmp_host_read);
     } else {
         while ((st = interp_run(&run_in, UINT64_MAX)) == INTERP_WAIT || st == INTERP_MORE)

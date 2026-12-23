@@ -7,8 +7,8 @@
  * out, because that file is already part of the string.
  *
  * Of the files between -heads and -whole, the functions that start with
- * PPMP_FN, PPMP_RARE or PPMP_LONG get no body. A program that is linked with the
- * runtime needs no more of them.
+ * PPMP_FN, PPMP_RARE or PPMP_LONG get no body, and system files are left out. A
+ * program that is linked with the runtime needs no more of them.
  *
  *   embed -objects DIR/rt_BITS_SIGN.o...  >  out.c
  *
@@ -50,7 +50,8 @@ static int objects(int argc, char **argv) {
             perror(argv[i]);
             return 1;
         }
-        printf("static const char object%d[] =", i);
+        /* src/load.c reads the tables in it where they are. */
+        printf("__attribute__((aligned(8))) static const char object%d[] =", i);
         int c;
         for (long n = 0; (c = getc(f)) != EOF; n++) printf(n % 32 ? "\\%03o" : n ? "\"\n    \"\\%03o" : "\n    \"\\%03o", (unsigned)c);
         printf("\";\n");
@@ -93,7 +94,7 @@ int main(int argc, char **argv) {
                 body = strcmp(line, "}\n") != 0;
                 continue;
             }
-            if (!strncmp(line, "#include \"", 10)) continue;
+            if (!strncmp(line, "#include \"", 10) || (heads && starts(line, "#include <"))) continue;
             head |= heads && is_public(line);
             char *end = head ? strpbrk(line, "{;") : NULL;
             if (end && *end == '{') {

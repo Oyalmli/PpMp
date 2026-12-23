@@ -378,6 +378,15 @@ static void mag_mul_same(Limb *r, const Limb *a, const Limb *b, uint32_t n, Limb
     for (uint32_t i = 3 * lo; c && i < 2 * n; i++) c = __builtin_add_overflow(r[i], c, &r[i]);
 }
 
+/* From these lengths on, of the shorter number and of both together, the method in
+ * ntt.c is faster. */
+#ifndef NTT_LIMBS
+#define NTT_LIMBS 1400
+#endif
+#ifndef NTT_BOTH_LIMBS
+#define NTT_BOTH_LIMBS 5400
+#endif
+
 /* r = a * b. r gets an + bn limbs and must not overlap a or b. */
 static void mag_mul(Limb *r, const Limb *a, uint32_t an, const Limb *b, uint32_t bn) {
     if (an > bn) { /* the long one goes in the inner loop */
@@ -397,6 +406,25 @@ static void mag_mul(Limb *r, const Limb *a, uint32_t an, const Limb *b, uint32_t
     if (an < KARATSUBA_LIMBS) {
         if (an == 0) memset(r, 0, (size_t)bn * 8);
         else mag_mul_rows(r, a, an, b, bn);
+        return;
+    }
+    if (an >= NTT_LIMBS && (uint64_t)an + bn >= NTT_BOTH_LIMBS && ppmp_mem_plenty((size_t)an * 9 * 12 * 8)) {
+        if (bn / 8 <= an) {
+            ntt_mul(r, a, an, b, bn);
+            return;
+        }
+        /* Pieces of b that are 8 times as long as a, and a shorter one at the end. */
+        const uint32_t piece = an * 8;
+        const size_t size = ((size_t)an + piece) * 8;
+        Limb *part = ppmp_alloc(size);
+        ntt_mul(r, a, an, b, piece);
+        for (uint32_t at = piece, n; at < bn; at += n) {
+            n = bn - at < piece ? bn - at : piece;
+            mag_mul(part, a, an, b + at, n);
+            uint64_t c = mag_add(r + at, part, an + n, r + at, an);
+            (void)c; /* the product fits */
+        }
+        ppmp_free(part, size);
         return;
     }
     /* Pieces of b as long as a, and a shorter one at the end. */

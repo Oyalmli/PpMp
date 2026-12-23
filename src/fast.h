@@ -13,4 +13,9 @@
  * ppmp_feed or ppmp_feed_eof. */
 int fast_run(Interp *in, bool limited, void (*need_input)(Rt *rt));
 
+/* For another thread: has fast_run call this function before its next
+ * instruction, whatever that is. The function must not return. Does nothing if
+ * fast_run is not running. */
+void fast_replace(void (*with)(void));
+
 #endif

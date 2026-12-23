@@ -8,8 +8,12 @@
  * other way does not work, as with a compiler for another processor. */
 #include "compile.h"
 
+#include "load.h"
+
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -82,7 +86,7 @@ static bool build_apart(const Program *p, const char *output) {
     char c_path[PATH_SIZE], object_path[PATH_SIZE];
     FILE *c = temporary(c_path);
     if (!c) return false;
-    const RuntimeObject *object = compile_to_c(p, c, true);
+    const RuntimeObject *object = compile_to_c(p, c, C_APART);
     bool good = finish(c) && object;
     FILE *o = good ? temporary(object_path) : NULL;
     if (o) {
@@ -98,6 +102,83 @@ static bool build_apart(const Program *p, const char *output) {
     return good && o;
 }
 
+/* ------------------------------------------------------------------ */
+/* For ppmp run                                                        */
+/* ------------------------------------------------------------------ */
+
+#if CAN_LOAD
+extern char **environ;
+
+/* The compiler itself. /usr/bin/cc only looks for it, which takes 10 ms, and opens a
+ * window that offers to install it if it is not there. */
+static const char *find_clang(void) {
+    static const char *const places[] = {"/var/db/xcode_select_link/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
+                                         "/var/db/xcode_select_link/usr/bin/clang", "/Library/Developer/CommandLineTools/usr/bin/clang",
+                                         "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang"};
+    for (size_t i = 0; i < sizeof places / sizeof *places; i++)
+        if (access(places[i], X_OK) == 0) return places[i];
+    return NULL;
+}
+
+static volatile pid_t working; /* the C compiler, while it runs */
+static void stop_working(void) {
+    if (working) kill(working, SIGTERM);
+}
+
+/* Compiles the C in one file to an object in the other. Neither has a name, so
+ * nothing is left behind if the program ends before this does. */
+static bool compile_object(const char *clang, int c, int object) {
+    char *const argv[] = {"clang", "-O2", "-w", "-x", "c", "-", "-c", "-o", "-", NULL};
+    posix_spawn_file_actions_t files;
+    pid_t pid;
+    int status = -1;
+    if (lseek(c, 0, SEEK_SET) || posix_spawn_file_actions_init(&files)) return false;
+    posix_spawn_file_actions_adddup2(&files, c, 0);
+    posix_spawn_file_actions_adddup2(&files, object, 1);
+    posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    atexit(stop_working);
+    if (posix_spawn(&pid, clang, &files, NULL, argv, environ) == 0) {
+        working = pid;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        working = 0;
+    }
+    posix_spawn_file_actions_destroy(&files);
+    return status == 0;
+}
+
+static char *read_all(int fd, size_t *size) {
+    off_t end = lseek(fd, 0, SEEK_END);
+    char *bytes = end > 0 ? malloc((size_t)end) : NULL;
+    for (*size = 0; bytes && *size < (size_t)end;) {
+        ssize_t k = pread(fd, bytes + *size, (size_t)end - *size, (off_t)*size);
+        if (k > 0) *size += (size_t)k;
+        else if (k == 0 || errno != EINTR) free(bytes), bytes = NULL;
+    }
+    return bytes;
+}
+
+void (*compile_in_memory(const Program *p))(const PpmpTakeover *) {
+    void (*result)(const PpmpTakeover *) = NULL;
+    const char *clang = find_clang();
+    FILE *c = clang ? tmpfile() : NULL, *o = c ? tmpfile() : NULL;
+    if (o) {
+        const RuntimeObject *runtime = compile_to_c(p, c, C_TAKEOVER);
+        ObjectFile files[2] = {{NULL, 0}, {runtime ? runtime->bytes : NULL, runtime ? runtime->size : 0}};
+        if (runtime && fflush(c) == 0 && compile_object(clang, fileno(c), fileno(o))) files[0].bytes = read_all(fileno(o), &files[0].size);
+        if (files[0].bytes) *(void **)&result = load_objects(files, 2, "_ppmp_take_over");
+        free((char *)files[0].bytes);
+        fclose(o);
+    }
+    if (c) fclose(c);
+    return result;
+}
+#else
+void (*compile_in_memory(const Program *p))(const PpmpTakeover *) {
+    (void)p;
+    return NULL;
+}
+#endif
+
 int compile_build(const Program *p, const char *output, const char *keep_c) {
     /* These replace the compiler and its -O2. */
     const char *compiler = getenv("PPMP_CC"), *options = getenv("PPMP_CFLAGS");
@@ -112,7 +193,7 @@ int compile_build(const Program *p, const char *output, const char *keep_c) {
         fprintf(stderr, "ppmp: cannot write %s: %s\n", c_path, strerror(errno));
         return 2;
     }
-    compile_to_c(p, out, false);
+    compile_to_c(p, out, C_WHOLE);
     if (!finish(out)) {
         fprintf(stderr, "ppmp: cannot write %s: %s\n", c_path, strerror(errno));
         if (!keep_c) unlink(c_path);

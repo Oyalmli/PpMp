@@ -681,11 +681,11 @@ static void load_named(Gen *g, Held *h, uint32_t at, uint32_t n) {
     const OwnName own = ranges_name(g->ranges, at);
     g->assumed = true;
     if (own.s[0]) {
-        line(g, at, "if (RARELY(%s != val_of_small(%u))) r_over();", own.s, (unsigned)n);
+        line(g, at, "if (RARELY(%s != val_of_small(%u))) ppmp_start_over();", own.s, (unsigned)n);
         return;
     }
-    if (g->fast && h->cell.known) line(g, at, "if (RARELY(cell != val_of_small(%u))) r_over();", (unsigned)n);
-    else line(g, at, "if (RARELY(tape_get(&R.tape, mp) != val_of_small(%u))) r_over();", (unsigned)n);
+    if (g->fast && h->cell.known) line(g, at, "if (RARELY(cell != val_of_small(%u))) ppmp_start_over();", (unsigned)n);
+    else line(g, at, "if (RARELY(tape_get(&R.tape, mp) != val_of_small(%u))) ppmp_start_over();", (unsigned)n);
     if (g->fast && !h->cell.dirty) line(g, at, "cell = val_of_small(%u);", (unsigned)n);
     h->cell.known = true;
 }
@@ -1155,12 +1155,12 @@ static Way call_any(Gen *g, Held *h, uint32_t at, Item block, bool tail, bool la
     line(g, at, "default: {");
     g->depth++;
     if (all) {
-        line(g, at, "r_over();");
+        line(g, at, "ppmp_start_over();");
     } else {
         Held a = *h;
         char function[48];
         snprintf(function, sizeof function, "class%d[val_small(%s)]", class, which.s);
-        line(g, at, "if (RARELY((uint64_t)val_small(%s) > NBLOCKS || !%s)) r_over();", which.s, function);
+        line(g, at, "if (RARELY((uint64_t)val_small(%s) > NBLOCKS || !%s)) ppmp_start_over();", which.s, function);
         if (e.moves) line(g, at, "R.mp = mp;"); /* for one that does not */
         if (write_call(g, &a, at, function, e, tail, false) != GOES_ON) return LOST;
         meet_at(g, &a, at, &meet, false);
@@ -2866,36 +2866,18 @@ static const char prelude[] =
     "\n"
     "/* ---- the program ---- */\n"
     "\n"
-    "#include <pthread.h>\n"
-    "\n"
-    "static void ppmp_stop(const char *msg) {\n"
-    "    ppmp_flush(&R);\n"
-    "    ppmp_host_error(ppmp_file, ppmp_pos[R.at][0], ppmp_pos[R.at][1], msg);\n"
-    "    exit(1);\n"
-    "}\n"
-    "\n"
-    "static void ppmp_fatal_hook(const char *msg) {\n"
-    "    static bool again;\n"
-    "    if (again) _exit(1);\n"
-    "    again = true;\n"
-    "    ppmp_mem_set_limit(0);\n"
-    "    ppmp_stop(msg);\n"
-    "}\n"
-    "\n"
     "/* Runs one operation and stops the program if it fails. */\n"
     "#define OP(i, call) do { R.at = (i); if (call) ppmp_stop(R.err); } while (0)\n"
-    "static void r_read(void);\n"
     "/* The same for an operation that reads, which may have to wait for input. */\n"
     "#define READ(i, call) do { \\\n"
     "        int st_; \\\n"
     "        R.at = (i); \\\n"
-    "        while ((st_ = (call)) == PPMP_WAIT) r_read(); \\\n"
+    "        while ((st_ = (call)) == PPMP_WAIT) ppmp_read_more(); \\\n"
     "        if (st_) ppmp_stop(R.err); \\\n"
     "    } while (0)\n"
     "\n"
     "/* A block returns the block that its last operation calls, or 0. */\n"
     "typedef uint32_t (*Block)(void);\n"
-    "__attribute__((noreturn, noinline, cold)) static void r_over(void);\n"
     "\n";
 
 static const char run_block[] =
@@ -2911,143 +2893,17 @@ static const char run_block[] =
 
 static const char postlude[] =
     "\n"
-    "#if MAY_START_OVER\n"
-    "/* The functions above count on some things, such as that a cell which gets a\n"
-    " * block still has it when it is called. Where that is wrong, the program\n"
-    " * starts from the beginning with functions that work for everything. It\n"
-    " * reads the same input and draws the same random numbers, so it comes to the\n"
-    " * same place, and what it has already written is not written again. */\n"
-    "#include <setjmp.h>\n"
-    "\n"
-    "static jmp_buf r_start;\n"
-    "static bool r_again;\n"
-    "static uint64_t r_seed;\n"
-    "static size_t r_base;     /* memory in use at the start */\n"
-    "static uint64_t r_written; /* bytes of output, or, the second time, those to leave out */\n"
-    "static struct { uint8_t *p; size_t len, cap, at; } r_input; /* all of it so far */\n"
-    "\n"
-    "static void r_over(void) {\n"
-    "#ifdef PPMP_TELL\n" /* for tests */
-    "    fputs(\"starting over\\n\", stderr);\n"
-    "#endif\n"
-    "    longjmp(r_start, 1);\n"
-    "}\n"
-    "\n"
-    "static void r_write(void *ctx, const uint8_t *p, size_t n) {\n"
-    "    if (!r_again) {\n"
-    "        r_written += n;\n"
-    "    } else {\n"
-    "        size_t k = n < r_written ? n : (size_t)r_written;\n"
-    "        r_written -= k;\n"
-    "        p += k;\n"
-    "        n -= k;\n"
-    "    }\n"
-    "    ppmp_host_write(ctx, p, n);\n"
-    "}\n"
-    "\n"
-    "static void r_read(void) {\n"
-    "    if (r_input.at < r_input.len) {\n"
-    "        size_t n = r_input.len - r_input.at;\n"
-    "        n = n < 65536 ? n : 65536;\n"
-    "        ppmp_feed(&R, r_input.p + r_input.at, n);\n"
-    "        r_input.at += n;\n"
-    "        return;\n"
-    "    }\n"
-    "    static uint8_t buf[65536];\n"
-    "    ssize_t k;\n"
-    "    ppmp_flush(&R);\n"
-    "    do k = read(0, buf, sizeof buf);\n"
-    "    while (k < 0 && errno == EINTR);\n"
-    "    if (k <= 0) {\n"
-    "        ppmp_feed_eof(&R);\n"
-    "        return;\n"
-    "    }\n"
-    "    ppmp_feed(&R, buf, (size_t)k);\n"
-    "    if (r_again) return;\n"
-    "    if (r_input.cap - r_input.len < (size_t)k) {\n"
-    "        r_input.cap = r_input.cap * 2 + sizeof buf;\n"
-    "        r_input.p = realloc(r_input.p, r_input.cap);\n"
-    "        if (!r_input.p) ppmp_fatal(\"out of memory\");\n"
-    "    }\n"
-    "    memcpy(r_input.p + r_input.len, buf, (size_t)k);\n"
-    "    r_input.at = r_input.len += (size_t)k;\n"
-    "}\n"
-    "\n"
-    "static void start_program(void) {\n"
-    "    r_seed = R.rng;\n"
-    "    r_base = ppmp_mem_used();\n"
-    "    R.out_fn = r_write;\n"
-    "    if (!setjmp(r_start)) {\n"
-    "        program();\n"
-    "        return;\n"
-    "    }\n"
-    "    /* Large values that were in use are lost, but no longer counted. */\n"
-    "    R.sp = 0;\n"
-    "    ppmp_destroy(&R);\n"
-    "    ppmp_init(&R, r_seed);\n"
-    "    ppmp_mem_count(ppmp_mem_used(), r_base);\n"
-    "    R.out_fn = r_write;\n"
-    "    tape_use_window(&R.tape);\n"
+    "static void fresh(void) {\n"
     "    if (WINDOW) u_open(WINDOW);\n"
     "    own_clear();\n"
-    "    r_again = true;\n"
-    "    r_input.at = 0;\n"
-    "    xprogram();\n"
     "}\n"
+    "static const PpmpProgram all = {&R, ppmp_file, ppmp_pos, literals, fresh, program, PLAIN, NBLOCKS > 0, USES_RANDOM};\n"
+    "\n"
+    "#if TAKES_OVER\n"
+    "void ppmp_take_over(const PpmpTakeover *from) { ppmp_main_from(&all, from); }\n"
     "#else\n"
-    "static void r_over(void) { abort(); }\n"
-    "static void r_read(void) { ppmp_host_read(&R); }\n"
-    "static void start_program(void) { program(); }\n"
-    "#endif\n"
-    "\n"
-    "static void *ppmp_thread(void *arg) {\n"
-    "    (void)arg;\n"
-    "    start_program();\n"
-    "    return NULL;\n"
-    "}\n"
-    "\n"
-    "int main(int argc, char **argv) {\n"
-    "    uint64_t seed = 0;\n"
-    "    bool have_seed = false;\n"
-    "    size_t limit = 0;\n"
-    "    for (int i = 1; i < argc; i++) {\n"
-    "        int known = ppmp_host_option(argc, argv, &i, argv[0], &seed, &have_seed, &limit);\n"
-    "        if (known < 0) return 2;\n"
-    "        if (!known) {\n"
-    "            fprintf(stderr, \"%s: unknown argument %s\\nusage: %s [--seed N] [--max-memory SIZE]\\n\",\n"
-    "                    argv[0], argv[i], argv[0]);\n"
-    "            return 2;\n"
-    "        }\n"
-    "    }\n"
-    "#if USES_RANDOM\n" /* asking the system for a seed takes a while */
-    "    if (!have_seed) seed = ppmp_host_seed();\n"
-    "#endif\n"
-    "    ppmp_set_fatal(ppmp_fatal_hook);\n"
-    "    ppmp_init(&R, seed);\n"
-    "    R.out_fn = ppmp_host_write;\n"
-    "    tape_use_window(&R.tape);\n"
-    "    literals();\n"
-    "    ppmp_mem_set_limit(limit);\n"
-    "    if (WINDOW) u_open(WINDOW);\n"
-    "\n"
-    "#if NBLOCKS == 0\n"
-    "    program();\n"
-    "#else\n"
-    "    /* Nested calls use the C stack, so the program runs on a thread with\n"
-    "     * a stack large enough for PPMP_MAX_DEPTH of them. */\n"
-    "    pthread_attr_t attr;\n"
-    "    pthread_t thread;\n"
-    "    if (pthread_attr_init(&attr) == 0 &&\n"
-    "        pthread_attr_setstacksize(&attr, (size_t)256 << 20) == 0 &&\n"
-    "        pthread_create(&thread, &attr, ppmp_thread, NULL) == 0)\n"
-    "        pthread_join(thread, NULL);\n"
-    "    else\n"
-    "        start_program();\n"
-    "#endif\n"
-    "\n"
-    "    ppmp_flush(&R);\n"
-    "    return 0;\n"
-    "}\n";
+    "int main(int argc, char **argv) { return ppmp_main(&all, argc, argv); }\n"
+    "#endif\n";
 
 /* All functions of the program. */
 static void emit_program(Gen *g, FILE *out) {
@@ -3092,7 +2948,8 @@ static void emit_program(Gen *g, FILE *out) {
     emit_body(g, out, "__attribute__((noinline)) static void program(void)", 0, p->nops);
 }
 
-const RuntimeObject *compile_to_c(const Program *p, FILE *out, bool apart) {
+const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind) {
+    const bool apart = kind != C_WHOLE;
     Gen g = {.p = p, .effect = calloc((size_t)p->nblocks + 1, sizeof(Effect)),
              .places = calloc((size_t)p->nops * 2 + 2, sizeof(Place)),
              .nplaces = (size_t)p->nops * 2 + 2, .places_cap = (size_t)p->nops * 2 + 2,
@@ -3118,7 +2975,7 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, bool apart) {
         fputc(*s == '*' || *s == '/' || (unsigned char)*s < 0x20 ? '_' : *s, out);
     fputs(". */\n", out);
     fputs(apart ? "#define PPMP_APART\n" : "#define PPMP_FN static __attribute__((unused))\n", out);
-    fprintf(out, "#define NBLOCKS %u\n", (unsigned)p->nblocks);
+    fprintf(out, "#define NBLOCKS %u\n#define TAKES_OVER %d\n", (unsigned)p->nblocks, kind == C_TAKEOVER);
     int64_t low, high;
     ranges_cells(g.ranges, &low, &high);
     fprintf(out, "#define PPMP_CELL_BITS %d\n#define PPMP_CELL_SIGN %d\n", ranges_cell_bits(g.ranges), low < 0);
@@ -3128,6 +2985,11 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, bool apart) {
         fprintf(out, " || ((first) <= INT64_C(%lld) && (last) >= INT64_C(%lld))", cell, cell);
     }
     fputs(")\n#endif\n", out);
+    /* These would come with string.h, which takes longer to read than some programs. */
+    if (apart)
+        fputs("#include <stddef.h>\nvoid *memcpy(void *, const void *, size_t);\nvoid *memmove(void *, const void *, size_t);\n"
+              "void *memset(void *, int, size_t);\nvoid *memchr(const void *, int, size_t);\n"
+              "int memcmp(const void *, const void *, size_t);\nsize_t strlen(const char *);\n", out);
     fputs(apart ? ppmp_runtime_heads : ppmp_runtime_source, out);
 
     fputs("\nstatic const char ppmp_file[] = ", out);
@@ -3177,7 +3039,7 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, bool apart) {
     find_names(&g);
     g.assume = true;
     emit_program(&g, out);
-    fprintf(out, "\n#define MAY_START_OVER %d\n", g.assumed);
+    fprintf(out, "\n#define PLAIN %s\n", g.assumed ? "xprogram" : "0");
     if (g.assumed) {
         /* The same without counting on anything, under other names. */
         fputs("#define blocks xblocks\n#define run_block xrun_block\n#define program xprogram\n", out);
