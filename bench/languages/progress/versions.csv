@@ -1,0 +1,14 @@
+commit,change
+52d02d5,First version
+ae05e5f,"Quick paths for small numbers, and values in C variables"
+ed140a4,"Flat memory for the tape, and a fast version of every function"
+ba6bd75,"Many passes of a loop at once, with SIMD"
+53e6d1a,Tuned Game of Life written anew
+4b9be38,"Faster calls and texts, and proofs that leave out tests"
+b28cf93,A better hash table for far cells
+98720bc,"Map commands: G, S and A"
+626a353,Words counted with the map
+0c3eded,Smaller cells where they are enough
+32d5e13,AND and OR
+3d638ac,"Cells in registers, and copies of blocks that call themselves"
+f9eb719,Builds in half the time

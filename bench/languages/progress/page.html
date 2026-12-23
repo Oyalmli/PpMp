@@ -1,0 +1,310 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="freeform">
+<style>
+.gf{max-width:1080px;margin:0 auto;color:var(--color-fg);font-family:var(--font-anthropic-sans);font-size:var(--cds-font-size-body);line-height:1.5;--pp:#ff2e7e}
+.gf p{margin:0}
+.gf-head{display:flex;align-items:center;gap:20px;margin-bottom:24px}
+.gf-logo{width:88px;height:88px;flex:none}
+.gf-h1{font-family:var(--font-anthropic-serif);font-weight:400;font-size:clamp(30px,5vw,46px);line-height:1.08;letter-spacing:-.01em;margin:0 0 6px;text-wrap:balance}
+.gf-sub{color:var(--cds-text-secondary);max-width:62ch}
+.gf-card{background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-lg)}
+.gf-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;justify-content:space-between}
+.gf-pick{display:flex;align-items:center;gap:8px;min-width:0}
+.gf-pick .dash-select{font-size:17px;font-weight:var(--cds-font-weight-medium);height:44px;min-width:0;width:15.5em;max-width:100%}
+.gf-step{all:unset;box-sizing:border-box;cursor:pointer;width:44px;height:44px;flex:none;display:grid;place-items:center;border:1px solid var(--color-border-line);border-radius:50%;color:var(--color-fg)}
+.gf-step svg{width:18px;height:18px;display:block}
+.gf-step:hover{border-color:var(--color-fg)}
+.gf-step:focus-visible,.gf-seg button:focus-visible{outline:2px solid var(--color-fg);outline-offset:2px}
+.gf-count{color:var(--cds-text-secondary);font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.gf-seg{display:inline-flex;border:1px solid var(--color-border-line);border-radius:999px;padding:3px}
+.gf-seg button{all:unset;box-sizing:border-box;cursor:pointer;padding:0 14px;min-height:36px;display:flex;align-items:center;border-radius:999px;font-size:14px;color:var(--cds-text-secondary)}
+.gf-seg button[aria-pressed=true]{background:var(--color-fg);color:var(--color-bg)}
+.gf-seg button:disabled{opacity:.4;cursor:default}
+.gf-about{margin-top:16px!important;min-height:1.5em}
+.gf-stats{display:flex;flex-wrap:wrap;gap:14px 40px;margin:16px 0 4px}
+.gf-stats>div{min-width:0}
+.gf-stats span{display:block;font-size:14px;color:var(--cds-text-secondary)}
+.gf-stats strong{font-family:var(--font-anthropic-serif);font-weight:400;font-size:28px;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
+.gf-stats strong b{font-weight:400}
+.gf-stats .gf-big{color:var(--pp)}
+.gf-chart{position:relative;margin-top:12px;min-height:440px;touch-action:pan-y}
+.gf-chart svg{display:block;overflow:visible}
+.gf-chart text{font-family:var(--font-anthropic-sans);fill:var(--cds-text-secondary);font-size:13px;font-variant-numeric:tabular-nums}
+.gf-chart .gf-name{fill:var(--color-fg);font-size:14px}
+.gf-chart .gf-me text{fill:var(--color-fg);font-weight:600}
+.gf-chart .gf-lang{cursor:default;transition:opacity .15s}
+.gf-chart .gf-still{stroke:var(--cds-chart-axis);stroke-width:1.5;fill:none}
+.gf-chart .gf-dim .gf-lang:not(.gf-on){opacity:.25}
+.gf-chart .gf-on .gf-still{stroke:var(--color-fg);stroke-width:2}
+.gf-chart .gf-line{stroke:var(--pp);stroke-width:3.5;fill:none;stroke-linejoin:round;stroke-linecap:round}
+.gf-chart .gf-dot{fill:var(--pp);stroke:var(--color-panel);stroke-width:2}
+.gf-chart .gf-new{fill:var(--color-panel);stroke:var(--pp);stroke-width:2.5}
+.gf-chart .gf-no circle{fill:var(--color-panel);stroke:var(--pp);stroke-width:1.5}
+.gf-chart .gf-no text{fill:var(--color-fg);font-weight:600;font-size:12px}
+.gf-chart .gf-guide{stroke:var(--cds-chart-reference);stroke-width:1}
+.gf-tip{position:absolute;z-index:5;pointer-events:none;background:var(--cds-surface-popover);border:1px solid var(--cds-border);box-shadow:var(--cds-shadow-popover);border-radius:8px;padding:8px 11px;font-size:13px;line-height:1.45;width:max-content;max-width:min(250px,80%)}
+.gf-tip div+div{color:var(--cds-text-secondary)}
+.gf-key{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:8px;font-size:14px;color:var(--cds-text-secondary)}
+.gf-key span{display:inline-flex;align-items:center;gap:7px}
+.gf-key i{width:11px;height:11px;border-radius:50%;box-sizing:border-box;background:var(--pp)}
+.gf-key i.gf-ring{background:none;border:2.5px solid var(--pp)}
+.gf-h3{font-size:var(--cds-font-size-heading);font-weight:var(--cds-font-weight-medium);line-height:1.3;margin:28px 0 4px}
+.gf-steps{list-style:none;margin:0;padding:0}
+.gf-steps li{display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:4px 12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--color-border-line)}
+.gf-steps li:first-child{border-top:0}
+.gf-steps i{font-style:normal;font-size:13px;font-weight:600;width:24px;height:24px;border-radius:50%;border:1.5px solid var(--pp);display:grid;place-items:center;box-sizing:border-box;align-self:center}
+.gf-steps small{display:block;font-size:14px;color:var(--cds-text-secondary)}
+.gf-steps b{font-weight:var(--cds-font-weight-medium);font-variant-numeric:tabular-nums;white-space:nowrap}
+.gf details{margin-top:16px}
+.gf summary{cursor:pointer;font-weight:var(--cds-font-weight-medium);line-height:44px;display:list-item}
+.gf-scroll{overflow-x:auto}
+.gf table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+.gf th,.gf td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--color-border-line)}
+.gf th{font-weight:var(--cds-font-weight-medium)}
+.gf th:nth-child(1),.gf td:nth-child(1),.gf th:nth-child(n+4),.gf td:nth-child(n+4){text-align:right;white-space:nowrap}
+.gf-list{margin:4px 0 0;padding-left:1.2em;max-width:72ch}.gf-list li{margin:5px 0}
+@media(max-width:560px){.gf-logo{width:60px;height:60px}.gf-head{gap:14px;align-items:flex-start}.gf-pick{width:100%}.gf-pick .dash-select{flex:1;width:auto}.gf-stats{gap:12px 26px}.gf-stats strong{font-size:23px}.gf-count{display:none}.gf-about{min-height:4.5em}}
+</style>
+<div class="gf">
+  <header class="gf-head">
+    <svg class="gf-logo" viewBox="0 0 64 64" role="img" aria-label="PPMP">{{LOGO}}</svg>
+    <div>
+      <h1 class="gf-h1" id="title">How PPMP got faster</h1>
+      <p class="gf-sub">Each graph follows PPMP from its first version on {{FIRST}} to the latest on {{LAST}}. The other languages did not change, so they are level lines.</p>
+    </div>
+  </header>
+
+  <section class="gf-card" id="progress" data-embeddable>
+    <div class="gf-bar">
+      <div class="gf-pick">
+        <button type="button" class="gf-step" value="-1" aria-label="Previous program"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3.5 5.5 9l5.5 5.5"/></svg></button>
+        <select class="dash-select gf-program" id="program" aria-label="Program">
+{{OPTIONS}}
+        </select>
+        <button type="button" class="gf-step" value="1" aria-label="Next program"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5 12.5 9 7 14.5"/></svg></button>
+        <span class="gf-count" data-draw="count">—</span>
+      </div>
+      <div class="gf-seg" role="group" aria-label="Version of the program"><button type="button" class="gf-style" value="idiomatic" id="ordinary" aria-pressed="true">Ordinary code</button><button type="button" class="gf-style" value="optimized" id="tuned" aria-pressed="false">Tuned for speed</button></div>
+    </div>
+{{ABOUT}}
+    <div class="gf-stats">
+      <div><span>First version</span><strong><b data-draw="first">—</b> ms</strong></div>
+      <div><span>Now</span><strong><b data-draw="now">—</b> ms</strong></div>
+      <div><span>Speedup</span><strong class="gf-big"><b data-draw="times">—</b>x</strong></div>
+      <div><span>Place among the languages</span><strong><b data-draw="place">—</b> of <b data-draw="of">—</b></strong></div>
+    </div>
+    <div class="gf-chart" data-draw="chart" data-source="ppmp versions languages"></div>
+    <div class="gf-key"><span>Time for one run on a log scale, so lower is faster</span><span><i></i>Version of PPMP</span><span><i class="gf-ring"></i>The program was rewritten too</span></div>
+    <h2 class="gf-h3" id="steps">What helped most here</h2>
+    <ol class="gf-steps" data-draw="steps" data-source="steps"></ol>
+    <details id="numbers"><summary>All versions in numbers</summary>
+      <div class="gf-scroll"><table data-source="history" data-row-key="program,style,n"><thead><tr><th data-field="n">Version</th><th data-field="when">When</th><th data-field="change">What changed in PPMP</th><th data-field="ms">Time in ms</th><th data-field="times">Times as fast as the one before</th></tr></thead><tbody data-draw="table"></tbody></table></div>
+    </details>
+  </section>
+
+  <details id="method"><summary>How this was measured</summary>
+    <ul class="gf-list">
+      <li>Every version was built again from its commit. All of them were then timed in one go on the same Apple M3 Pro, on {{MEASURED}}. Each time is the best of {{ROUNDS}} runs, or of two for programs that take more than 0.4 seconds, and includes starting up. PPMP and C both start in 2 to 3 ms, PPMP about half a millisecond faster, which counts for the quickest programs.</li>
+      <li>Each version runs the program as it was written at that time. The eight programs with a tuned form were first written on the evening of 22 December 2026, so the versions before that run this first form.</li>
+      <li>Where the program was rewritten, the step does not come from PPMP alone.</li>
+      <li>The other languages were timed the same day, with one thread and only what comes with the language. All programs give the same answers.</li>
+      <li>Ordinary code is how one would normally write it. Tuned code is written for speed. Recursion and very long numbers only have ordinary code.</li>
+      <li>One author wrote all the programs, so an expert in one of the languages could make some of them faster.</li>
+      <li>The language logos are adapted from the icon set vscode-icons (CC BY-SA 4.0) and are trademarks of their owners.</li>
+    </ul>
+  </details>
+</div>
+<script>
+const LOGOS = {{LOGOS}};
+const NS = 'http://www.w3.org/2000/svg';
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const select = document.querySelectorAll('.gf-program'), styles = document.querySelectorAll('.gf-style'), abouts = document.querySelectorAll('.gf-about');
+const programs = [...select].flatMap((s) => [...s.options].map((o) => o.value));
+const ONE_FORM = ['fib', 'long'];
+let program = programs[0], wanted = 'idiomatic', played = '';
+const style = () => ONE_FORM.includes(program) ? 'idiomatic' : wanted;
+
+dash.calc('history', {
+  inputs: ['ppmp', 'versions'], title: 'Each version, step by step', description: 'The time of each program with each version of PPMP, and how many times as fast it is as with the version before.',
+  fn: (ppmp, versions) => {
+    const about = new Map(versions.map((v) => [v.n, v])), before = new Map();
+    return ppmp.map((r) => {
+      const k = r.program + r.style, last = before.get(k), v = about.get(r.n);
+      before.set(k, +r.ms);
+      return {program: r.program, style: r.style, n: +r.n, when: v.day + ' ' + v.time, change: v.change, ms: +(+r.ms).toFixed(1), times: last ? +(last / r.ms).toFixed(2) : null, rewritten: +r.rewritten};
+    });
+  },
+});
+dash.calc('progress', {
+  inputs: ['ppmp', 'languages'], title: 'First version and now', description: 'The first and the latest time of each program, how many times as fast it is now, and its place among the languages.',
+  fn: (ppmp, languages) => {
+    const round = (n, from) => n >= from ? Math.round(n) : +n.toFixed(1), rows = new Map();
+    for (const r of ppmp) {
+      const k = r.program + ' ' + r.style;
+      if (!rows.has(k)) rows.set(k, {program: r.program, style: r.style, first: +r.ms});
+      rows.get(k).now = +r.ms;
+    }
+    return [...rows.values()].map((r) => {
+      const others = languages.filter((l) => l.program === r.program && l.style === r.style);
+      return {program: r.program, style: r.style, first: round(r.first, 100), now: round(r.now, 100), times: round(r.first / r.now, 10), place: 1 + others.filter((l) => +l.ms < r.now).length, of: 1 + others.length};
+    });
+  },
+});
+dash.calc('steps', {
+  inputs: ['history'], title: 'The largest steps', description: 'The three versions that made each program faster by the largest factor, if at least 1.15 times.',
+  fn: (history) => {
+    const groups = new Map();
+    for (const r of history) { const k = r.program + r.style; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+    return [...groups.values()].flatMap((rows) => rows.filter((r) => r.times >= 1.15).toSorted((a, b) => b.times - a.times).slice(0, 3).map((r, i) => ({rank: i + 1, ...r})));
+  },
+});
+
+const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const draw = (tag, attrs, ...inside) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.append(...inside); return e; };
+const ms = (n) => (n >= 100 ? Math.round(n).toLocaleString('en') : n.toFixed(1)) + ' ms';
+const times = (n) => (n >= 10 ? Math.round(n) : n.toFixed(n < 2 ? 2 : 1)) + 'x';
+const tick = (n) => n >= 1000 ? n / 1000 + ' s' : n + ' ms';
+const mine = (rows) => rows.filter((r) => r.program === program && r.style === style());
+function logo(language, x, y, size) {
+  const g = draw('svg', {viewBox: language === 'PPMP' ? '0 0 64 64' : '0 0 32 32', x: x - size / 2, y: y - size / 2, width: size, height: size, 'aria-hidden': 'true'});
+  g.innerHTML = LOGOS[language];  // drawings written above, not data
+  return g;
+}
+/** Rows for a drawing. While there are none it says why. */
+function read(el, id) {
+  const got = dash.data(id);
+  el.classList.toggle('dash-skeleton', got.status === 'loading');
+  if (got.status === 'ok') return got.data;
+  el.replaceChildren(...(got.status === 'error' ? [make(el.tagName === 'OL' ? 'li' : 'p', 'gf-sub', 'These numbers could not be loaded.')] : []));
+  return null;
+}
+/** Moves labels apart that would lie on each other, and as little as possible. */
+function spread(rows, gap, top, bottom) {
+  const groups = [];
+  for (const r of rows.toSorted((a, b) => a.y - b.y)) {
+    groups.push({rows: [r], y: r.y});
+    for (;;) {
+      const b = groups.at(-1), a = groups.at(-2), half = (g) => (g.rows.length - 1) * gap / 2;
+      for (const g of a ? [a, b] : [b]) g.y = Math.min(Math.max(g.y, top + half(g)), bottom - half(g));
+      if (!a || b.y - half(b) - (a.y + half(a)) >= gap) break;
+      const all = [...a.rows, ...b.rows];
+      groups.splice(-2, 2, {rows: all, y: all.reduce((s, q, i) => s + q.y - (i - (all.length - 1) / 2) * gap, 0) / all.length});
+    }
+  }
+  for (const g of groups) g.rows.forEach((r, i) => { r.at = g.y + (i - (g.rows.length - 1) / 2) * gap; });
+}
+
+for (const field of ['first', 'now', 'times', 'place', 'of']) dash.draw(field, (el) => {
+  const got = dash.data('progress'), row = got.status === 'ok' && mine(got.data)[0];
+  if (!row) { el.replaceChildren('—'); return; }
+  const b = make('b', '', row[field].toLocaleString('en'));
+  Object.assign(b.dataset, {source: 'progress', field, where: `program=${program}&style=${style()}`});
+  el.replaceChildren(b);
+});
+dash.draw('count', (el) => { el.replaceChildren(`${programs.indexOf(program) + 1} of ${programs.length}`); });
+
+dash.draw('chart', (el) => {
+  const history = read(el, 'history'), versions = read(el, 'versions'), languages = read(el, 'languages');
+  if (!history || !versions || !languages) return;
+  const line = mine(history), still = mine(languages).map((r) => ({language: r.language, ms: +r.ms})), steps = mine(dash.data('steps').data ?? []);
+  const W = el.clientWidth, small = W < 560, H = small ? 420 : 470, left = 50, side = small ? 118 : 196, top = 18, bottom = H - 50, right = W - side;
+  const values = [...line.map((r) => r.ms), ...still.map((r) => r.ms)], low = Math.min(...values) / 1.25, high = Math.max(...values) * 1.2;
+  const x = (n) => left + 14 + (right - left - 14) * (n - 1) / (versions.length - 1), y = (v) => bottom - (bottom - top) * Math.log(v / low) / Math.log(high / low);
+  const now = line.at(-1), size = small ? 20 : 22, svg = draw('svg', {width: W, height: H, role: 'img', 'aria-label': `PPMP went from ${ms(line[0].ms)} with its first version to ${ms(now.ms)} now. The other languages: ${still.toSorted((a, b) => a.ms - b.ms).map((r) => `${r.language} ${ms(r.ms)}`).join(', ')}.`});
+  const marks = [1, 10, 100, 1000, 10000].flatMap((v) => high / low < 60 ? [v, 2 * v, 5 * v] : [v]).filter((v) => v > low && v < high);
+  for (const v of marks) svg.append(draw('line', {x1: left, x2: right, y1: y(v), y2: y(v), style: 'stroke:var(--cds-chart-grid)'}), draw('text', {x: left - 8, y: y(v) + 4, 'text-anchor': 'end'}, tick(v)));
+  const skip = (right - left) / versions.length < 24 ? 2 : 1;
+  let day = '';
+  svg.append(draw('text', {x: left - 8, y: bottom + 20, 'text-anchor': 'end'}, 'Version'));
+  for (const v of versions) {
+    const n = +v.n;
+    if ((versions.length - n) % skip === 0) svg.append(draw('text', {x: x(n), y: bottom + 20, 'text-anchor': 'middle'}, String(n)));
+    if (v.day !== day) svg.append(draw('text', {x: x(n) - 5, y: bottom + 40}, v.day.replace(/ \d+$/, '')));
+    day = v.day;
+  }
+  const rows = [...still, {language: 'PPMP', ms: now.ms}].map((r) => ({...r, y: y(r.ms)}));
+  spread(rows, small ? 25 : 27, top, bottom);
+  const all = draw('g', {});
+  for (const r of rows.toSorted((a, b) => (a.language === 'PPMP') - (b.language === 'PPMP'))) {
+    const own = r.language === 'PPMP', x0 = right + 22, from = own ? right : left;
+    const g = draw('g', {class: 'gf-lang' + (own ? ' gf-me' : '')},
+      draw('path', {class: own ? 'gf-line' : 'gf-still', style: own ? 'stroke-width:2' : '', d: `M${from} ${r.y}H${right}C${right + 11} ${r.y} ${right + 7} ${r.at} ${x0} ${r.at}`}),
+      draw('rect', {x: right, y: r.at - 13, width: side, height: 26, fill: 'transparent'}),
+      logo(r.language, x0 + 4 + size / 2, r.at, own ? size + 8 : size),
+      draw('text', {class: 'gf-name', x: x0 + size + (own ? 18 : 13), y: r.at + 5}, r.language));
+    if (!small) g.append(draw('text', {x: W, y: r.at + 5, 'text-anchor': 'end'}, ms(r.ms)));
+    if (!own) {
+      g.onpointerenter = () => { all.setAttribute('class', 'gf-dim'); g.classList.add('gf-on'); };
+      g.onpointerleave = () => { all.removeAttribute('class'); g.classList.remove('gf-on'); };
+    }
+    all.append(g);
+  }
+  svg.append(all);
+  const path = draw('path', {class: 'gf-line', d: 'M' + line.map((r) => `${x(r.n)} ${y(r.ms)}`).join('L')}), guide = draw('line', {class: 'gf-guide', y1: top, y2: bottom, visibility: 'hidden'});
+  svg.append(guide, path);
+  for (const r of line) svg.append(draw('circle', {class: r.rewritten ? 'gf-new' : 'gf-dot', cx: x(r.n), cy: y(r.ms), r: small ? 3.8 : r.rewritten ? 4.5 : 5}));
+  for (const s of steps) svg.append(draw('g', {class: 'gf-no'}, draw('circle', {cx: x(s.n) + 11, cy: y(s.ms) - 17, r: 9.5}), draw('text', {x: x(s.n) + 11, y: y(s.ms) - 12.8, 'text-anchor': 'middle'}, String(s.rank))));
+  el.replaceChildren(svg);
+
+  const hide = () => { guide.setAttribute('visibility', 'hidden'); el.querySelector('.gf-tip')?.remove(); };
+  svg.onpointermove = svg.onpointerdown = (e) => {
+    const px = e.clientX - svg.getBoundingClientRect().left;
+    if (px < left || px > right + 8) { hide(); return; }
+    const r = line.reduce((a, b) => Math.abs(x(b.n) - px) < Math.abs(x(a.n) - px) ? b : a);
+    guide.setAttribute('x1', x(r.n)); guide.setAttribute('x2', x(r.n)); guide.setAttribute('visibility', 'visible');
+    el.querySelector('.gf-tip')?.remove();
+    const box = make('div', 'gf-tip');
+    box.append(make('div', '', r.change), make('div', '', `Version ${r.n}, ${r.when}`), make('div', '', `${ms(r.ms)}${r.times >= 1.05 ? `, ${times(r.times)} as fast as before` : ''}`));
+    if (r.rewritten) box.append(make('div', '', 'The program was rewritten too.'));
+    el.append(box);
+    const beside = x(r.n) + 16 + box.offsetWidth > W ? x(r.n) - 16 - box.offsetWidth : x(r.n) + 16;
+    box.style.left = Math.max(0, beside) + 'px';
+    box.style.top = Math.max(0, Math.min(y(r.ms) - box.offsetHeight - 30, H - box.offsetHeight)) + 'px';
+  };
+  svg.onpointerleave = hide;
+
+  const shown = program + style();
+  if (played !== shown && !calm.matches && path.animate) {
+    const length = path.getTotalLength(), rider = logo('PPMP', 0, 0, 34), g = draw('g', {opacity: 0, 'pointer-events': 'none'}, rider), time = {duration: 1100, easing: 'cubic-bezier(.45,.05,.3,1)'};
+    svg.append(g);
+    const falls = path.animate([{strokeDasharray: `${length} ${length}`, strokeDashoffset: length}, {strokeDasharray: `${length} ${length}`, strokeDashoffset: 0}], time);
+    const rides = g.animate(Array.from({length: 41}, (_, i) => { const p = path.getPointAtLength(length * i / 40); return {transform: `translate(${p.x}px, ${p.y}px) rotate(${i * 18}deg)`, opacity: i === 40 ? 0 : 1}; }), time);
+    rides.onfinish = () => g.remove();
+    setTimeout(() => { falls.finish(); rides.finish(); }, 1300);  // a page in the background stands still
+  }
+  played = shown;
+});
+dash.draw('steps', (el) => {
+  const rows = read(el, 'steps');
+  if (!rows) return;
+  el.replaceChildren(...mine(rows).map((r) => {
+    const li = make('li'), text = make('div', '', r.change), n = make('b', '', times(r.times));
+    text.append(make('small', '', `Version ${r.n}, ${r.when}${r.rewritten ? '. The program was rewritten too' : ''}`));
+    li.append(make('i', '', r.rank), text, n);
+    return li;
+  }));
+});
+dash.draw('table', (el) => {
+  const got = dash.data('history');
+  el.replaceChildren(...(got.status === 'ok' ? mine(got.data) : []).map((r) => {
+    const tr = make('tr');
+    tr.dataset.key = [r.program, r.style, r.n].map(encodeURIComponent).join(',');
+    tr.append(...[r.n, r.when, r.change, r.ms.toFixed(1), r.times === null ? '' : r.times.toFixed(2)].map((v) => make('td', '', v)));
+    return tr;
+  }));
+});
+
+/** Shows what is picked: everything here only switches parts on and off. */
+function show() {
+  for (const s of select) s.value = program;
+  for (const p of abouts) p.hidden = p.id !== program;
+  for (const b of styles) { b.setAttribute('aria-pressed', String(b.value === style())); b.disabled = ONE_FORM.includes(program) && b.value === 'optimized'; }
+  for (const d of ['count', 'first', 'now', 'times', 'place', 'of', 'chart', 'steps', 'table']) dash.draw(d);
+}
+function pick(p) { program = p; dash.setLink(p); show(); }
+for (const s of select) s.addEventListener('change', () => pick(s.value));
+for (const b of document.querySelectorAll('.gf-step')) b.addEventListener('click', () => pick(programs[(programs.indexOf(program) + +b.value + programs.length) % programs.length]));
+for (const b of styles) b.addEventListener('click', () => { wanted = b.value; show(); });
+if (programs.includes(location.hash.slice(1))) program = location.hash.slice(1);
+show();
+</script>

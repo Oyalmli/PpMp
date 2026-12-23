@@ -201,12 +201,19 @@ python3 bench/bench.py --run old=../old/ppmp new=./ppmp   # ppmp run
 python3 bench/bench.py --dir bench/more new=./ppmp        # more; also bench/tape and bench/calls
 python3 bench/against_c.py new=./ppmp                     # the same programs in C
 python3 bench/languages/compare.py                        # seven other languages
+python3 bench/languages/progress.py                       # every version of PPMP so far
 ```
 
 `bench/languages/` has eight programs in PPMP, C, Rust, Haskell, Java, C#,
 JavaScript and Python. Each is there twice: in `idiomatic/` as one would normally write it, and
 in `optimized/` written for speed. The script builds them, checks that all
 answers agree and times them, in a few minutes.
+
+`progress.py` shows how PPMP got faster. It builds each version in
+`progress/versions.csv` from its commit and times these programs with it, and
+two more in `extra/`, beside the other languages. `build/progress/progress.html`
+then has a graph for each program. For a new version, commit it and add a line
+to `versions.csv`.
 
 ## Memory analysis
 
