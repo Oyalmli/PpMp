@@ -304,7 +304,7 @@ dash.draw('chart', (el) => {
     const length = path.getTotalLength(), rider = logo('PPMP', 0, 0, 34), g = draw('g', {opacity: 0, 'pointer-events': 'none'}, rider), time = {duration: 1100, easing: 'cubic-bezier(.45,.05,.3,1)'};
     svg.append(g);
     const falls = path.animate([{strokeDasharray: `${length} ${length}`, strokeDashoffset: length}, {strokeDasharray: `${length} ${length}`, strokeDashoffset: 0}], time);
-    const rides = g.animate(Array.from({length: 41}, (_, i) => { const p = path.getPointAtLength(length * i / 40); return {transform: `translate(${p.x}px, ${p.y}px) rotate(${i * 18}deg)`, opacity: i === 40 ? 0 : 1}; }), time);
+    const rides = g.animate(Array.from({length: 41}, (_, i) => { const p = path.getPointAtLength(length * i / 40); return {transform: `translate(${p.x}px, ${p.y}px)`, opacity: i === 40 ? 0 : 1}; }), time);
     rides.onfinish = () => g.remove();
     setTimeout(() => { falls.finish(); rides.finish(); }, 1300);  // a page in the background stands still
   }
