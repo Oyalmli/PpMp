@@ -104,7 +104,7 @@
 
   <details id="method"><summary>How this was measured</summary>
     <ul class="gf-list">
-      <li>Every version was built again from its commit. All of them were then timed in one go on the same Apple M3 Pro, on {{MEASURED}}. Each time is the best of {{ROUNDS}} runs, or of two for programs that take more than 0.4 seconds, and includes starting up. PPMP and C both start in 2 to 3 ms, PPMP about half a millisecond faster, which counts for the quickest programs.</li>
+      <li>Every version was built again from its commit. All of them were then timed in one go on the same Apple M3 Pro, on {{MEASURED}}. Each time is the best of {{ROUNDS}} runs, or of two for programs that take more than 0.4 seconds, and includes starting up. The runs are in a new order each time. C, Rust and PPMP all start in about 2.5 ms, which is much of the time of the quickest programs.</li>
       <li>Each version runs the program as it was written at that time. The eight programs with a tuned form were first written on the evening of 22 December 2026, so the versions before that run this first form.</li>
       <li>Where the program was rewritten, the step does not come from PPMP alone.</li>
       <li>The other languages were timed the same day, with one thread and only what comes with the language. All programs give the same answers.</li>
@@ -243,7 +243,10 @@ dash.draw('chart', (el) => {
   const path = draw('path', {class: 'gf-line', d: 'M' + line.map((r) => `${x(r.n)} ${y(r.ms)}`).join('L')}), guide = draw('line', {class: 'gf-guide', y1: top, y2: bottom, visibility: 'hidden'});
   svg.append(guide, path);
   for (const r of line) svg.append(draw('circle', {class: r.rewritten ? 'gf-new' : 'gf-dot', cx: x(r.n), cy: y(r.ms), r: small ? 3.8 : r.rewritten ? 4.5 : 5}));
-  for (const s of steps) svg.append(draw('g', {class: 'gf-no'}, draw('circle', {cx: x(s.n) + 11, cy: y(s.ms) - 17, r: 9.5}), draw('text', {x: x(s.n) + 11, y: y(s.ms) - 12.8, 'text-anchor': 'middle'}, String(s.rank))));
+  for (const s of steps) {
+    const last = s.n === now.n, cx = x(s.n) + (last ? 0 : 11), cy = y(s.ms) - (last ? 21 : 17);  // the logos are close to the last one
+    svg.append(draw('g', {class: 'gf-no'}, draw('circle', {cx, cy, r: 9.5}), draw('text', {x: cx, y: cy + 4.2, 'text-anchor': 'middle'}, String(s.rank))));
+  }
   el.replaceChildren(svg);
 
   const hide = () => { guide.setAttribute('visibility', 'hidden'); el.querySelector('.gf-tip')?.remove(); };

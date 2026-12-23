@@ -10,7 +10,8 @@ only what comes with the language. Languages that are not installed are left out
 
 Times are those of the whole process, startup included, the best of all runs.
 Every version runs at least twice, and the quick ones again in turns until
---seconds have passed (default 60). All answers must agree.
+--seconds have passed (default 60). Each round has another order, since a quick
+program takes longer right after a slow one. All answers must agree.
 """
 import argparse
 import concurrent.futures
@@ -155,7 +156,7 @@ def main():
             runs = {job: [] for job in jobs}
             start, rounds = time.monotonic(), 0
             while rounds < 2 or time.monotonic() - start < args.seconds:
-                for job in jobs:
+                for job in random.sample(jobs, len(jobs)):
                     if rounds < 2 or answers[job][0] < 500:
                         runs[job].append(once(job)[0])
                 rounds += 1

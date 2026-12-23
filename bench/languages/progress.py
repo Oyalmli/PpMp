@@ -22,6 +22,7 @@ import datetime
 import fcntl
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -42,11 +43,11 @@ PROGRAMS = {
     "life": ("Game of Life", "Plays 400 rounds on a board of 128 by 128, where each cell looks at its eight neighbours."),
     "lcs": ("Common subsequence", "Finds the longest series that two lists of 3,000 numbers share. Each step needs the result of the one before."),
     "sieve": ("Primes", "Adds up the primes below 10 million by crossing out numbers in one long row."),
-    "sort": ("Sorting", "Sorts 3 million numbers. Ordinary PPMP has a quicksort written by hand, while the other languages call their library."),
+    "sort": ("Sorting", "Sorts 3 million numbers. Ordinary PPMP has a quicksort written by hand, while the other languages call their library. Tuned, PPMP counts each value, and C sorts by digits."),
     "fib": ("Recursion", "Works out the 40th Fibonacci number with a function that calls itself, about 330 million times in all."),
     "queens": ("12 queens", "Counts the ways to place 12 queens on a board so that none attacks another."),
     "words": ("Counting words", "Counts how often each word occurs in a text of a million words."),
-    "collatz": ("Collatz", "Finds the longest Collatz chain from a start below 600,000. It looks up numbers that lie far apart."),
+    "collatz": ("Collatz", "Finds the longest Collatz chain from a start below 600,000. Ordinary PPMP now keeps only the lengths below that, like C. Most of the others keep the length of every number they meet."),
     "long": ("Very long numbers", "Does 100,000 additions that build a number of about 20,900 digits. C and Rust have no such numbers built in, so they are left out."),
 }
 
@@ -135,7 +136,7 @@ def measure(commands, words, seconds):
                 sys.exit(f"OTHER ANSWER THAN THE FIRST: {' '.join(command)}: {answers[command]}, not {right[program]}")
         best, rounds, start = {}, 0, time.monotonic()
         while rounds < 2 or time.monotonic() - start < seconds:
-            for command in commands:
+            for command in random.sample(list(commands), len(commands)):
                 if rounds < 2 or best[command] < SLOW:
                     best[command] = min(best.get(command, float("inf")), once(command)[0])
             rounds += 1

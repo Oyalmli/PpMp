@@ -12,3 +12,5 @@ b28cf93,A better hash table for far cells
 32d5e13,AND and OR
 3d638ac,"Cells in registers, and copies of blocks that call themselves"
 f9eb719,Builds in half the time
+d858237,"Compiled code takes over during ppmp run, and quicker products of very long numbers"
+fd91f3c,Collatz and tuned sort written anew
