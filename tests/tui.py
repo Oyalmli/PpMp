@@ -135,7 +135,7 @@ def test_preview_changes_nothing():
     t = View()
     t.enter("5 4s")
     for text, want in [("g*", "20"), ("9s 1", "1"), ("$", "empty stack"), ("$$", "too few values on the stack"),
-                       ("1[1]", "still running"), ("\"ab\"[:&:]", "uses much memory"), ("c", "reads input"), ("q", "unknown character 'q'"),
+                       ("1[1]", "still running"), ("\"ab\"[:,:]", "uses much memory"), ("c", "reads input"), ("q", "unknown character 'q'"),
                        ("\"abc\"l", "3"), ("1 0/", "division by zero"), ("3[:*:]", "still running")]:
         t.send(text)
         t.until("preview: " + want)

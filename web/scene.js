@@ -724,7 +724,7 @@ export class Scene extends View {
     };
 
     switch (ch) {
-    case "+": case "-": case "*": case "/": case "%": case "~": case "=": case "<": case ">":
+    case "+": case "-": case "*": case "/": case "%": case "&": case "|": case "~": case "=": case "<": case ">":
       merge(added[0]);
       break;
     case "_": turn("x", 0.5, added[0], 0.05, DONE); break;
@@ -802,8 +802,8 @@ export class Scene extends View {
       break;
     }
     case "]": liftOff(box(0), 0.05, 0.7); break;
-    case "&": case "a":
-      if (box(1)) ch === "&" ? join(box(1), box(0), added[0]) : join(box(0), box(1), added[0]);
+    case ",": case "a":
+      if (box(1)) ch === "," ? join(box(1), box(0), added[0]) : join(box(0), box(1), added[0]);
       break;
     case "l": {
       // A ruler runs along the box, which then turns into its length.

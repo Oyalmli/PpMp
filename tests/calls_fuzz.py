@@ -42,7 +42,7 @@ def body(rng, takes, leaves, depth=1):
     text = level(rng, max(takes, 1), depth) if rng.random() < 0.3 and takes else ""
     n = takes
     while n > leaves:
-        text += rng.choice(["+", "-", "*1000003%", "+", "$", "o>+", "z-", "~", "A"])
+        text += rng.choice(["+", "-", "*1000003%", "+", "$", "o>+", "z-", "~", "&", "|", "A"])
         n -= 1
     while n < leaves:
         text += rng.choice([":", ":1+", "1 ", "g", "m"] if n else ["1 ", "g"])

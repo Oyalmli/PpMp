@@ -26,10 +26,10 @@ t.ppmp:1:2: warning: memory grows on every pass
    ^ multiplies a value on the stack by itself, doubling its length
 --- norun
 ### warn-joined-to-itself
-"ab"[:&:]
+"ab"[:,:]
 --- warn
 t.ppmp:1:5: warning: memory grows on every pass
-  "ab"[:&:]
+  "ab"[:,:]
       ^ joins a text on the stack to itself, doubling its length
 --- norun
 ### warn-cell-multiplied-by-itself

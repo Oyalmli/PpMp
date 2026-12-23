@@ -9,7 +9,7 @@ typedef enum {
     OP_PUSH, /* a number or text; arg is the index of the literal */
 
     OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_NEG,
-    OP_XOR,
+    OP_AND, OP_OR, OP_XOR,
     OP_EQ, OP_LT, OP_GT, OP_NOT,
     OP_RAND,
 

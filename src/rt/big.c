@@ -904,15 +904,17 @@ PPMP_FN Val val_neg(Val a) {
     return big_finish(b);
 }
 
-/* Xor on two's complement numbers whose sign bit repeats without end. A
- * negative x has the bits of not(|x| - 1), and not(p) xor q = not(p xor q),
- * so the work is done on |x| - 1 and the result is negated back if exactly
- * one operand was negative. */
-PPMP_FN Val val_xor(Val a, Val b) {
-    if (val_is_small(a) && val_is_small(b)) return val_of_small(val_small(a) ^ val_small(b));
+/* And, or and xor on two's complement numbers whose sign bit repeats without
+ * end. A negative x has the bits of not(|x| - 1), and so does the result. */
+PPMP_HOT uint64_t two_bits(uint64_t a, uint64_t b, int op) { return op == BITS_AND ? a & b : op == BITS_OR ? a | b : a ^ b; }
+PPMP_FN Val val_bits(Val a, Val b, int op) {
+    if (val_is_small(a) && val_is_small(b)) return val_of_small((int64_t)two_bits((uint64_t)val_small(a), (uint64_t)val_small(b), op));
     uint64_t ta, tb;
     Num na = num_of(a, &ta), nb = num_of(b, &tb);
-    if (na.len <= 2 && nb.len <= 2 && !na.neg && !nb.neg) return from_two(num_two(na) ^ num_two(nb), false, a, b);
+    if (na.len <= 2 && nb.len <= 2 && !na.neg && !nb.neg) {
+        const U128 x = num_two(na), y = num_two(nb);
+        return from_two(op == BITS_AND ? x & y : op == BITS_OR ? x | y : x ^ y, false, a, b);
+    }
     if (na.len < nb.len) {
         Num tn = na;
         na = nb;
@@ -926,20 +928,22 @@ PPMP_FN Val val_xor(Val a, Val b) {
     Big *r = here ? big_room(val_big(a), (uint64_t)n + 1) : big_new((uint64_t)n + 1);
     if (here) na.d = big_limbs(r);
     Limb *d = big_limbs(r);
+    r->neg = (uint32_t)two_bits(na.neg, nb.neg, op);
     if (!na.neg && !nb.neg) {
-        for (; i < nb.len; i++) d[i] = na.d[i] ^ nb.d[i];
-        if (!here && i < n) memcpy(d + i, na.d + i, (size_t)(n - i) * 8);
+        for (; i < nb.len; i++) d[i] = two_bits(na.d[i], nb.d[i], op);
+        if (op == BITS_AND) n = nb.len;
+        else if (!here && i < n) memcpy(d + i, na.d + i, (size_t)(n - i) * 8);
     } else {
+        const uint64_t flip_a = 0 - (uint64_t)na.neg, flip_b = 0 - (uint64_t)nb.neg, flip = 0 - (uint64_t)r->neg;
         uint64_t borrow_a = na.neg, borrow_b = nb.neg;
         for (; i < n; i++) {
             uint64_t x = na.d[i], y = i < nb.len ? nb.d[i] : 0;
-            d[i] = (x - borrow_a) ^ (y - borrow_b);
+            d[i] = two_bits((x - borrow_a) ^ flip_a, (y - borrow_b) ^ flip_b, op) ^ flip;
             borrow_a &= x == 0;
             borrow_b &= y == 0;
         }
     }
     r->len = n;
-    r->neg = na.neg != nb.neg;
     if (r->neg) {
         for (i = 0; i < n && ++d[i] == 0;) i++;
         if (i == n) d[r->len++] = 1;
@@ -948,6 +952,10 @@ PPMP_FN Val val_xor(Val a, Val b) {
     val_drop(b);
     return big_finish(r);
 }
+
+PPMP_FN Val val_and(Val a, Val b) { return val_bits(a, b, BITS_AND); }
+PPMP_FN Val val_or(Val a, Val b) { return val_bits(a, b, BITS_OR); }
+PPMP_FN Val val_xor(Val a, Val b) { return val_bits(a, b, BITS_XOR); }
 
 PPMP_FN int val_cmp(Val a, Val b) {
     if (val_is_small(a) && val_is_small(b)) {

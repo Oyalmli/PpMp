@@ -34,7 +34,7 @@ def body(rng, depth, height):
             out.append(" ")
             height += 1
         elif pick < 0.32 and height >= 2:
-            out.append(rng.choice("+-*~=<>&"))
+            out.append(rng.choice("+-*&|~=<>,"))
             height -= 1
         elif pick < 0.36 and height >= 2:
             out.append(rng.choice("/%"))

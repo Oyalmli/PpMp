@@ -12,6 +12,8 @@ const OpInfo op_info[OP_KINDS] = {
     [OP_DIV]       = {'/', 2, 1, "a b -> a/b",       "Divide, rounding down"},
     [OP_MOD]       = {'%', 2, 1, "a b -> a mod b",   "Remainder, with the same sign as b"},
     [OP_NEG]       = {'_', 1, 1, "a -> -a",          "Flip the sign"},
+    [OP_AND]       = {'&', 2, 1, "a b -> a and b",   "1 in every bit where both a and b have one"},
+    [OP_OR]        = {'|', 2, 1, "a b -> a or b",    "1 in every bit where a or b has one, or both"},
     [OP_XOR]       = {'~', 2, 1, "a b -> a xor b",   "1 in every bit where a and b differ"},
     [OP_EQ]        = {'=', 2, 1, "a b -> f",         "1 if a equals b, else 0"},
     [OP_LT]        = {'<', 2, 1, "a b -> f",         "1 if a is less than b, else 0"},
@@ -49,7 +51,7 @@ const OpInfo op_info[OP_KINDS] = {
     [OP_MLOOP]     = {'(', 0, 0, "-",                "Start of a memory loop"},
     [OP_MLOOP_END] = {')', 0, 0, "-",                "Go back to the matching ( if the cell is not 0"},
 
-    [OP_JOIN]      = {'&', 2, 1, "t u -> tu",        "Join two texts, with u after t"},
+    [OP_JOIN]      = {',', 2, 1, "t u -> tu",        "Join two texts, with u after t"},
     [OP_LENGTH]    = {'l', 1, 1, "t -> n",           "Length of t in bytes"},
     [OP_TO_INT]    = {'i', 1, 2, "t -> n ok",        "Read t as a whole number. ok is 1 if it was one, else 0"},
     [OP_SPLIT]     = {'k', 2, 2, "t c -> rest first", "Split t at the first byte c"},
@@ -397,7 +399,7 @@ bool cell_is_replaced(const Program *p, uint32_t at) {
             if (!home || ops[i - 1].kind != OP_PUSH || !val_eq(p->lits[ops[i - 1].arg], *home)) return false;
             break;
         case OP_PUSH: case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
-        case OP_NEG: case OP_XOR: case OP_EQ: case OP_LT: case OP_GT: case OP_NOT:
+        case OP_NEG: case OP_AND: case OP_OR: case OP_XOR: case OP_EQ: case OP_LT: case OP_GT: case OP_NOT:
         case OP_RAND: case OP_DUP: case OP_DROP: case OP_SWAP: case OP_OVER: case OP_ROT:
         case OP_WHERE: case OP_JOIN: case OP_LENGTH: case OP_TO_INT: case OP_SPLIT:
         case OP_CUT: case OP_FIRST: case OP_PREPEND: case OP_WRITE: case OP_PRINT:

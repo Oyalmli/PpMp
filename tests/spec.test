@@ -99,7 +99,7 @@ FizzBuzz
 --- out
 olleH\c
 ### join-and-count
-"Hello ""World"&:wlp
+"Hello ""World",:wlp
 --- out
 Hello World11\c
 ### dice --seed 42
@@ -133,6 +133,14 @@ Hello World11\c
 "Hi"p 32w "A"p 32w "Hi"256%p 32w "Hi"256/p
 --- out
 26952 65 72 105\c
+### and
+12 10&p
+--- out
+8\c
+### or
+12 10|p
+--- out
+14\c
 ### xor
 5 3~p 32w 1_5~p
 --- out

@@ -20,7 +20,8 @@ extern const char ppmp_runtime_source[]; /* made by tools/embed.c */
 static const char *const op_fn[OP_KINDS] = {
     [OP_ADD] = "ppmp_add", [OP_SUB] = "ppmp_sub", [OP_MUL] = "ppmp_mul",
     [OP_DIV] = "ppmp_div", [OP_MOD] = "ppmp_mod", [OP_NEG] = "ppmp_negate",
-    [OP_XOR] = "ppmp_xor", [OP_EQ] = "ppmp_equal", [OP_LT] = "ppmp_less",
+    [OP_AND] = "ppmp_and", [OP_OR] = "ppmp_or", [OP_XOR] = "ppmp_xor",
+    [OP_EQ] = "ppmp_equal", [OP_LT] = "ppmp_less",
     [OP_GT] = "ppmp_greater", [OP_NOT] = "ppmp_not", [OP_RAND] = "ppmp_random",
     [OP_DUP] = "ppmp_dup", [OP_DROP] = "ppmp_drop", [OP_SWAP] = "ppmp_swap",
     [OP_OVER] = "ppmp_over", [OP_ROT] = "ppmp_rot",
@@ -58,10 +59,12 @@ static bool is_math(uint8_t kind) {
     return (kind >= OP_ADD && kind <= OP_MOD) || kind == OP_EQ || kind == OP_LT || kind == OP_GT;
 }
 
+static bool is_bits(uint8_t kind) { return kind >= OP_AND && kind <= OP_XOR; }
+
 /* These have a function in src/rt/regs.h for small numbers and short texts. It
  * has the name in op_fn, with f_ instead of ppmp_. */
 static bool has_fast(uint8_t kind) {
-    return is_math(kind) || kind == OP_NEG || kind == OP_NOT || kind == OP_XOR || kind == OP_JOIN ||
+    return is_math(kind) || kind == OP_NEG || kind == OP_NOT || is_bits(kind) || kind == OP_JOIN ||
            kind == OP_LENGTH || kind == OP_FIRST || kind == OP_PREPEND || kind == OP_WRITE || kind == OP_PRINT ||
            kind == OP_WHERE || uses_map(kind);
 }
@@ -2265,7 +2268,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             line(g, i, "%s = u_%s(%s, %s);", expr(got[0]).s, name, expr(in[0]).s, expr(in[1]).s);
         } else if (g->fast && op->kind == OP_NEG && in[0].kind != LITERAL && sure(g, i, NO_OVERFLOW)) {
             line(g, i, "%s = u_negate(%s);", expr(got[0]).s, expr(in[0]).s);
-        } else if (g->fast && (op->kind == OP_EQ || op->kind == OP_LT || op->kind == OP_GT || op->kind == OP_XOR) &&
+        } else if (g->fast && (op->kind == OP_EQ || op->kind == OP_LT || op->kind == OP_GT || is_bits(op->kind)) &&
                    in[0].kind != LITERAL && in[1].kind != LITERAL) {
             line(g, i, "f_%s(%s, %s, &%s);", name, expr(in[0]).s, expr(in[1]).s, expr(got[0]).s);
         } else if (g->fast && op->kind == OP_NOT && in[0].kind != LITERAL) {

@@ -75,9 +75,9 @@ def fixed(a, d):
 def case(rng):
     """One line of program and the text it must print."""
     a, b = number(rng), number(rng)
-    op = rng.choice("+-*/%~=<>_&lkhbaf")
-    if op in "+-*~=<>":
-        r = {"+": a + b, "-": a - b, "*": a * b, "~": a ^ b,
+    op = rng.choice("+-*/%&|~~=<>_,lkhbaf")
+    if op in "+-*&|~=<>":
+        r = {"+": a + b, "-": a - b, "*": a * b, "&": a & b, "|": a | b, "~": a ^ b,
              "=": int(a == b), "<": int(a < b), ">": int(a > b)}[op]
         return f"{lit(a)} {lit(b)}{op}p", str(r)
     if op in "/%":
@@ -89,8 +89,8 @@ def case(rng):
 
     # The rest are text operations, which take numbers from 0 up.
     t, u = abs(a), abs(b)
-    if op == "&":
-        return f"{t} {u}&p", str(t + (u << (8 * text_len(t))))
+    if op == ",":
+        return f"{t} {u},p", str(t + (u << (8 * text_len(t))))
     if op == "l":
         return f"{t}lp", str(text_len(t))
     if op == "k":
@@ -161,9 +161,9 @@ def chain(rng):
         elif op == "G":  # a cell that is changed where it is
             c = rng.randrange(2)
             n = abs(number(rng))
-            how = rng.choice([":", "o"] + (["&", "a"] if texts else ["+", "*"]))
+            how = rng.choice([":", "o"] + ([",", "a"] if texts else ["+", "*"]))
             x = cells[c]
-            if x.bit_length() > 60000 and how in "&*":
+            if x.bit_length() > 60000 and how in ",*":
                 how = ":"
             if how in ":o":  # the stack still holds it
                 st.append(x if how == ":" else b)
@@ -171,7 +171,7 @@ def chain(rng):
                 if how == "o":
                     cells[c] = x
             else:
-                cells[c] = {"&": lambda: x + (n << (8 * text_len(x))), "a": lambda: x * 256 + 7,
+                cells[c] = {",": lambda: x + (n << (8 * text_len(x))), "a": lambda: x * 256 + 7,
                             "+": lambda: x + n, "*": lambda: x * n}[how]()
                 op = f"{spot[c]}tg{lit(n) if how != 'a' else 7}{how}{rng.choice(['', f'{spot[c]}t'])}s"
         elif op == "_":
@@ -196,14 +196,14 @@ def chain(rng):
             n = rng.randrange(text_len(b) + 2)
             st[-1:] = b >> (8 * n), b & ((1 << (8 * n)) - 1)
             op = f"{n}h"
-        elif long and op in "*&":
+        elif long and op in "*,":
             continue
         elif op in "/%" and b == 0:
             continue
         else:
             st[-2:] = [{"+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b,
-                        "/": lambda: a // b, "%": lambda: a % b, "~": lambda: a ^ b,
-                        "&": lambda: a + (b << (8 * text_len(a)))}[op]()]
+                        "/": lambda: a // b, "%": lambda: a % b, "~": lambda: a ^ b, "&": lambda: a & b, "|": lambda: a | b,
+                        ",": lambda: a + (b << (8 * text_len(a)))}[op]()]
             if len(st) < 3:
                 n = number(rng)
                 st.append(abs(n) if texts else n)

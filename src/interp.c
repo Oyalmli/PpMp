@@ -272,6 +272,8 @@ int interp_run(Interp *in, uint64_t max_steps) {
         case OP_DIV: st = ppmp_div(rt); break;
         case OP_MOD: st = ppmp_mod(rt); break;
         case OP_NEG: st = ppmp_negate(rt); break;
+        case OP_AND: st = ppmp_and(rt); break;
+        case OP_OR: st = ppmp_or(rt); break;
         case OP_XOR: st = ppmp_xor(rt); break;
         case OP_EQ: st = ppmp_equal(rt); break;
         case OP_LT: st = ppmp_less(rt); break;

@@ -11,7 +11,7 @@ The map: G S A.
 ### map-texts-as-keys
 3 "apple"S 4 "a much longer name than fits"S 5 ""S
 "apple"Gp 32w "a much longer name than fits"Gp 32w 0Gp 32w
-"a much ""longer name than fits"&Gp 32w "appl""e"&Gp 32w "a much longer name that fits"Gp
+"a much ""longer name than fits",Gp 32w "appl""e",Gp 32w "a much longer name that fits"Gp
 --- out
 3 4 5 4 3 0\c
 ### map-equal-numbers-are-one-key

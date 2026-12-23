@@ -673,7 +673,7 @@ typedef int (*PureFn)(Rt *);
 static const PureFn pure_fn[OP_KINDS] = {
     [OP_ADD] = ppmp_add, [OP_SUB] = ppmp_sub, [OP_MUL] = ppmp_mul,
     [OP_DIV] = ppmp_div, [OP_MOD] = ppmp_mod, [OP_NEG] = ppmp_negate,
-    [OP_XOR] = ppmp_xor, [OP_EQ] = ppmp_equal, [OP_LT] = ppmp_less,
+    [OP_AND] = ppmp_and, [OP_OR] = ppmp_or, [OP_XOR] = ppmp_xor, [OP_EQ] = ppmp_equal, [OP_LT] = ppmp_less,
     [OP_GT] = ppmp_greater, [OP_NOT] = ppmp_not,
     [OP_JOIN] = ppmp_join, [OP_LENGTH] = ppmp_length, [OP_TO_INT] = ppmp_to_int,
     [OP_SPLIT] = ppmp_split, [OP_CUT] = ppmp_cut, [OP_FIRST] = ppmp_first,
@@ -844,6 +844,8 @@ static G grow(An *an, AV v, const Node *target) {
             r.deg = b.deg ? 1 : 0;
             r.slow = b.slow;
             break;
+        case OP_AND: /* with a negative number it can be as long as the other */
+        case OP_OR:
         case OP_XOR:
             r.deg = a.deg || b.deg ? 1 : 0;
             r.slow = a.slow || b.slow;
@@ -1735,7 +1737,7 @@ static void run(An *an, State *S, uint32_t from, uint32_t to) {
         }
 
         case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
-        case OP_NEG: case OP_XOR: case OP_EQ: case OP_LT: case OP_GT:
+        case OP_NEG: case OP_AND: case OP_OR: case OP_XOR: case OP_EQ: case OP_LT: case OP_GT:
         case OP_NOT: case OP_JOIN: case OP_LENGTH: case OP_TO_INT:
         case OP_SPLIT: case OP_CUT: case OP_FIRST: case OP_PREPEND:
             pure(an, S, op->kind);

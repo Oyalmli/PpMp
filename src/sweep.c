@@ -39,7 +39,8 @@ typedef enum {
     CONST,  /* the number n */
     STATE,  /* what state n is when a pass begins */
     LOAD,   /* what the cells at place n hold when a pass begins */
-    ADD, SUB, MUL, XOR,
+    ADD, SUB, MUL,
+    AND, OR, XOR, /* of their bits */
     DIV, MOD, /* a by the number n, which is above 0 */
     READ,       /* what event n loads, in a sweep that goes in order */
     QUOT, REST, /* a by b, which a sweep in order makes sure is above 0 */
@@ -156,6 +157,7 @@ typedef struct {
     bool printed[MAX_NODES];
     int bits; /* all values that are read are from -2^bits to 2^bits */
     double range[MAX_NODES]; /* the largest that each can be then */
+    uint8_t sign[MAX_NODES]; /* what not_negative() has found */
 
     /* With cells that are smaller than a Val, passes that go together compute
      * with numbers of `lane` bits if all of them fit, so that one instruction
@@ -556,9 +558,11 @@ static void run(Sweep *s, Pass *pass, uint32_t from, uint32_t to) {
         case OP_MUL: b = POP(), a = POP(); PUSH(mul(s, a, b)); break;
         case OP_DIV: b = POP(), a = POP(); PUSH(by_number(s, DIV, a, b)); break;
         case OP_MOD: b = POP(), a = POP(); PUSH(by_number(s, MOD, a, b)); break;
+        case OP_AND:
+        case OP_OR:
         case OP_XOR:
             b = POP(), a = POP();
-            PUSH(add_node(s, (Node){XOR, a < b ? a : b, a < b ? b : a, -1, 0}));
+            PUSH(add_node(s, (Node){op->kind == OP_AND ? AND : op->kind == OP_OR ? OR : XOR, a < b ? a : b, a < b ? b : a, -1, 0}));
             break;
         case OP_LT: b = POP(), a = POP(); PUSH(less(s, a, b)); break;
         case OP_GT: b = POP(), a = POP(); PUSH(less(s, b, a)); break;
@@ -1057,8 +1061,29 @@ static bool wastes(Sweep *s) {
     return count > (waits ? MOST_LEFT_OUT / 3 : MOST_LEFT_OUT);
 }
 
+/* Is node a sure to be 0 or more? */
+static bool not_negative(Sweep *s, int a) {
+    enum { NOT_YET, YES, NO };
+    if (s->sign[a]) return s->sign[a] == YES;
+    const Node *n = &s->nodes[a];
+    int64_t low, high;
+    bool r = false;
+    switch (n->kind) {
+    case CONST: r = n->n >= 0; break;
+    case LOAD: case READ: r = small_cells() && (ranges_cells(known_ranges, &low, &high), low >= 0); break;
+    case MOD: case REST: case LESS: case EQUAL: r = true; break;
+    case AND: r = not_negative(s, n->a) || not_negative(s, n->b); break;
+    case ADD: case MUL: case OR: case XOR: r = not_negative(s, n->a) && not_negative(s, n->b); break;
+    case DIV: case QUOT: r = not_negative(s, n->a); break;
+    case SELECT: r = not_negative(s, n->b) && not_negative(s, n->c); break;
+    case STATE: case SUB: break;
+    }
+    s->sign[a] = r ? YES : NO;
+    return r;
+}
+
 /* The largest that node a can be, below or above 0. */
-static double largest(const Sweep *s, double *known, int a) {
+static double largest(Sweep *s, double *known, int a) {
     if (known[a] >= 0) return known[a];
     const Node *n = &s->nodes[a];
     double r = 0, x = n->a < 0 ? 0 : largest(s, known, n->a), y = n->b < 0 ? 0 : largest(s, known, n->b);
@@ -1068,9 +1093,14 @@ static double largest(const Sweep *s, double *known, int a) {
     case LOAD: case READ: r = small_cells() ? largest_cell() : (double)(INT64_C(1) << s->bits); break;
     case ADD: case SUB: r = x + y; break;
     case MUL: r = x * y; break;
-    case XOR:
+    case AND: case OR: case XOR: {
+        const bool up = not_negative(s, n->a), up_too = not_negative(s, n->b);
         for (r = 1; r <= x || r <= y;) r *= 2;
+        if (up && up_too) r--;
+        if (n->kind == AND && up) r = r < x ? r : x;
+        if (n->kind == AND && up_too) r = r < y ? r : y;
         break;
+    }
     case DIV: case QUOT: r = x + 1; break;
     case REST: r = y; break;
     case MOD: r = (double)(n->n - 1); break;
@@ -1226,6 +1256,8 @@ static Name compute(Sweep *s, int depth, char part, int a) {
         case ADD: snprintf(value, sizeof value, "(WLane)%s + %s", x.s, y.s); break;
         case SUB: snprintf(value, sizeof value, "(WLane)%s - %s", x.s, y.s); break;
         case MUL: snprintf(value, sizeof value, "(WLane)%s * (%s >> 1)", x.s, y.s); break;
+        case AND: snprintf(value, sizeof value, "%s & %s", x.s, y.s); break;
+        case OR: snprintf(value, sizeof value, "%s | %s", x.s, y.s); break;
         case XOR: snprintf(value, sizeof value, "%s ^ %s", x.s, y.s); break;
         case DIV: snprintf(value, sizeof value, "%s >> %d & ~1", x.s, __builtin_ctzll((uint64_t)n.n)); break;
         case MOD: snprintf(value, sizeof value, "%s & %lld", x.s, (long long)(2 * n.n - 1)); break;
@@ -1245,6 +1277,8 @@ static Name compute(Sweep *s, int depth, char part, int a) {
         line(s, depth, "const int64_t %s = %s(%s, %s);", r.s, is_short ? "w_mul_short" : "w_mul", x.s, y.s);
         break;
     }
+    case AND: line(s, depth, "const int64_t %s = %s & %s;", r.s, x.s, y.s); break;
+    case OR: line(s, depth, "const int64_t %s = %s | %s;", r.s, x.s, y.s); break;
     case XOR: line(s, depth, "const int64_t %s = %s ^ %s;", r.s, x.s, y.s); break;
     case QUOT: line(s, depth, "const int64_t %s = w_div(%s, %s);", r.s, x.s, y.s); break;
     case REST: line(s, depth, "const int64_t %s = w_mod(%s, %s);", r.s, x.s, y.s); break;

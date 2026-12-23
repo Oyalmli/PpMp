@@ -94,7 +94,7 @@ class Loop:
         rng = self.rng
         out = self.leaf(":")
         for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
-            out += self.leaf("o") + rng.choice("+++--*<>=~")
+            out += self.leaf("o") + rng.choice("+++--*<>=~&|")
             if self.wilder and rng.random() < 0.15:
                 out += self.leaf("o") + rng.choice(["100%:*1+"] * 6 + ["7%:3<{_1-}{1+};"] * 3 + ["100%99-"]) + rng.choice("/%")
         for _ in range(rng.choice([0, 0, 0, 1, 2])):
@@ -110,7 +110,7 @@ class Loop:
         if pick < 0.38:
             return self.value() + "o" + self.place() + "s"
         if pick < 0.55:
-            return self.value() + rng.choice(["r+z", "r+z", "r+z", "rz-z", "r~z", "roo<{$}{z$};z", "roo>{$}{z$};z", "rz$z"])
+            return self.value() + rng.choice(["r+z", "r+z", "r+z", "rz-z", "r~z", "r&z", "r|z", "roo<{$}{z$};z", "roo>{$}{z$};z", "rz$z"])
         if pick < 0.63:
             return self.value() + self.num(rng.choice(self.cells)) + rng.choice(["tg+s", "tg+s", "ts", "tgoo<{z}?$s", "t{gs}?"])
         if pick < 0.66:

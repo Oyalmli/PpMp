@@ -61,7 +61,7 @@ class Maker:
         if depth and pick < 0.45:
             a = self.value(h, depth - 1)
             b = self.value(h + 1, depth - 1)
-            return a + b + r.choice("+++---**~=<>")
+            return a + b + r.choice("+++---**&|~=<>")
         if depth and pick < 0.6:
             a = self.value(h, depth - 1)
             return a + r.choice(["2/", "7%", "3%", "16%", "1000003%", "2147483648%", "10/", "_", "!", "1+", "1-", "256%b$",

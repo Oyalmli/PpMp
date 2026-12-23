@@ -102,6 +102,8 @@ R_MATH(mod, val_is_zero(b) ? r_slow2(at, a, b, ppmp_mod_any) : r_large(at, a, b,
 R_MATH(add, r_large(at, a, b, val_add))
 R_MATH(sub, r_large(at, a, b, val_sub))
 R_MATH(mul, r_large(at, a, b, val_mul))
+R_MATH(and, r_large(at, a, b, val_and))
+R_MATH(or, r_large(at, a, b, val_or))
 R_MATH(xor, r_large(at, a, b, val_xor))
 R_MATH(equal, r_compare(a, b, 0))
 R_MATH(less, r_compare(a, b, -1))
@@ -325,6 +327,14 @@ PPMP_HOT bool f_where(int64_t mp, Val *out) {
 }
 
 /* Text. Up to 7 bytes are always small, and no negative number is a text. */
+PPMP_HOT bool f_and(Val a, Val b, Val *out) {
+    *out = a & b;
+    return true;
+}
+PPMP_HOT bool f_or(Val a, Val b, Val *out) {
+    *out = a | b;
+    return true;
+}
 PPMP_HOT bool f_xor(Val a, Val b, Val *out) {
     *out = a ^ b;
     return true;

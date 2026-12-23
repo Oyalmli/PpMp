@@ -146,6 +146,15 @@ static Range range_mod(Range x, Range y) {
     if (above(x, -1) && above(y, 0)) r.hi = least(r.hi, x.hi);
     return r;
 }
+/* No more than either of them that is not negative. */
+static Range range_and(Range x, Range y) {
+    if (!above(x, -1) && !above(y, -1))
+        return is_small(x) && is_small(y) ? from_to(-LARGE, LARGE - 1) : anything;
+    Range r = {none, number(0), true, 0, 0};
+    r.hi = !above(x, -1) ? y.hi : !above(y, -1) ? x.hi : least(x.hi, y.hi);
+    return r;
+}
+/* For or and xor. */
 static Range range_xor(Range x, Range y) {
     if (!above(x, -1) || !above(y, -1))
         return is_small(x) && is_small(y) ? from_to(-LARGE, LARGE - 1) : anything;
@@ -1061,8 +1070,11 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
         case OP_SUB: add(r, s, i, true); break;
         case OP_MUL:
         case OP_DIV:
+        case OP_AND:
+        case OP_OR:
         case OP_XOR: {
-            Range z = op->kind == OP_MUL ? range_mul(x, y) : op->kind == OP_DIV ? range_div(x, y) : range_xor(x, y);
+            Range z = op->kind == OP_MUL ? range_mul(x, y) : op->kind == OP_DIV ? range_div(x, y)
+                      : op->kind == OP_AND ? range_and(x, y) : range_xor(x, y);
             note(r, i, FACT_RESULT, is_small(z));
             if (op->kind == OP_DIV) note(r, i, FACT_ABOVE, above(y, 0)), note(r, i, FACT_NATURAL, above(x, -1));
             int v = new_var(r, s);

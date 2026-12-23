@@ -107,7 +107,7 @@ if (!pattern) {
   check("and can go back", engine.view().step, step - 2);
 
   // Running out of memory is an error like any other.
-  engine.load('"0123456789abcdef"[:&1]');
+  engine.load('"0123456789abcdef"[:,1]');
   check("runs out of memory", [engine.goFor(20000), engine.error()], [ERROR, "over the memory limit"]);
   engine.load("1 2+p");
   check("and works after that", [engine.go(10), latin(engine.output())], [END, "3"]);

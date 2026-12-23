@@ -23,35 +23,35 @@ QUOTES = ['"a"', '"ab"', '"the "', '", "', '"seven77"', '"eight888"', '"eight88z
 NUMBERS = ["0 ", "1 ", "2 ", "3 ", "5 ", "9 ", "17 ", "32 ", "44 ", "97 ", "120 ", "255 ", "256 ", "1_", "l", "300 "]
 # What is on top, bottom first; T a text, N a number, C a byte: (code, takes, leaves)
 STEPS = [
-    ("b", "T", "TC"), ("b", "T", "TC"), ("b", "T", "TC"), ("b$", "T", "T"), ("a", "TC", "T"), ("a", "TC", "T"), ("&", "TT", "T"), ("&", "TT", "T"),
-    ("z&", "TT", "T"), (':"xy"&', "T", "TT"), (':98a', "T", "TT"), (':"long enough"z&', "T", "TT"), (':"xy"&"z"&', "T", "TT"), ("32k", "T", "TT"), ("44k", "T", "TT"), ("120k", "T", "TT"), ("0k", "T", "TT"), ("k", "TC", "TT"),
+    ("b", "T", "TC"), ("b", "T", "TC"), ("b", "T", "TC"), ("b$", "T", "T"), ("a", "TC", "T"), ("a", "TC", "T"), (",", "TT", "T"), (",", "TT", "T"),
+    ("z,", "TT", "T"), (':"xy",', "T", "TT"), (':98a', "T", "TT"), (':"long enough"z,', "T", "TT"), (':"xy","z",', "T", "TT"), ("32k", "T", "TT"), ("44k", "T", "TT"), ("120k", "T", "TT"), ("0k", "T", "TT"), ("k", "TC", "TT"),
     ("h", "TN", "TT"), ("3h", "T", "TT"), ("8h", "T", "TT"), ("9h", "T", "TT"), ("20h", "T", "TT"), ("l", "T", "N"), (":l", "T", "TN"),
     ("i", "T", "NC"), ("i$", "T", "N"), ("w", "T", ""), (":w", "T", "T"), ("w", "C", ""), ("p32w", "N", ""), (":p32w", "C", "C"),
     ("=", "TT", "N"), ("<", "TT", "N"), (">", "TT", "N"), ('"the "=', "T", "N"), ('"a longer text, of 28 bytes"=', "T", "N"),
     # The same Big twice, after it has grown or got shorter where it is.
-    (":98a:4ts4tg=", "T", "N"), (':"long enough"&:4ts', "T", "T"), ("b$b$97a:4ts:4tg=", "T", "N"), ('"0123456789abcdefg"&b$b$b$b$97a:4ts:4tg', "T", "TT"),
+    (":98a:4ts4tg=", "T", "N"), (':"long enough",:4ts', "T", "T"), ("b$b$97a:4ts:4tg=", "T", "N"), ('"0123456789abcdefg",b$b$b$b$97a:4ts:4tg', "T", "TT"),
     (':"ab"=', "T", "TN"), ("97=", "C", "N"), ("o=", "TT", "TN"), ("!", "T", "N"), ("!", "N", "N"),
     (":", "T", "TT"), (":", "T", "TT"), (":", "N", "NN"), ("$", "T", ""), ("$", "N", ""), ("z", "TT", "TT"), ("o", "TT", "TTT"),
     ("z", "TN", "NT"), ("z", "NT", "TN"), ("o", "TN", "TNT"), ("r", "TTT", "TTT"), ("r", "NTT", "TTN"), ("r", "TNN", "NNT"),
     ("+", "NN", "N"), ("+", "NC", "N"), ("-", "NN", "N"), ("*", "NN", "N"), ("1+", "N", "N"), ("1000003%", "N", "N"), ("256%", "N", "C"),
-    ("48+", "N", "N"), ("~", "NC", "N"), ("31*+1000003%", "NC", "N"), ("z31*+", "NC", "N"),
+    ("48+", "N", "N"), ("~", "NC", "N"), ("&", "NC", "N"), ("|", "NC", "N"), ("31*+1000003%", "NC", "N"), ("z31*+", "NC", "N"),
     ("1ts", "T", ""), ("2ts", "T", ""), ("3ts", "N", ""), ("1tg", "", "T"), ("2tg", "", "T"), ("3tg", "", "N"), ("1tgbzs", "", "C"),
-    ('2tg"xy"&s', "", ""), ("2tgo&s", "T", "T"), ("1tg32kzs", "", "T"), ("2tW", "", ""), ("3tP", "", ""), ("1tgl", "", "N"),
+    ('2tg"xy",s', "", ""), ("2tgo,s", "T", "T"), ("1tg32kzs", "", "T"), ("2tW", "", ""), ("3tP", "", ""), ("1tgl", "", "N"),
     ("c", "", "T"), ("c10kz$", "", "T"), ("n", "", "N"), ("1tC", "", ""), ("3tN", "", ""), ("10w", "", ""), ("4ts4tg", "T", "T"),
-    ("0z-", "N", "T"), ("4tso$4tg", "TN", "N"), ("tg1+s", "C", ""), ("tg", "C", "N"), ("~", "TT", "N"), ("+", "TN", "N"), ("2*", "T", "N"), ("256*", "T", "T"), ("256/", "T", "T"),
+    ("0z-", "N", "T"), ("4tso$4tg", "TN", "N"), ("tg1+s", "C", ""), ("tg", "C", "N"), ("~", "TT", "N"), ("&", "TT", "N"), ("|", "TT", "N"), ("+", "TN", "N"), ("2*", "T", "N"), ("256*", "T", "T"), ("256/", "T", "T"),
     # The map, with numbers for texts and texts for numbers.
     ("1zA", "T", "N"), (":1zA$", "T", "T"), ("G", "T", "N"), ("oG", "TN", "TNT"), ("G", "N", "T"), ("S", "NT", ""), ("A", "NT", "N"), ("S", "TN", ""),
     ("7S", "T", ""), ("7G", "", "T"), ("o7S", "TT", "TT"), ('"a longer text, of 28 bytes"G', "", "N"), ("5zS", "T", ""), ("0zS", "T", ""), ("S", "TT", ""),
-    ("1tgG", "", "N"), ("1 1tgA", "", "N"), ("7Gl", "", "N"), ("o7S7G=", "TT", "TN"), (':"xy"&1zA', "T", "TN"), (":G!", "T", "TN"),
+    ("1tgG", "", "N"), ("1 1tgA", "", "N"), ("7Gl", "", "N"), ("o7S7G=", "TT", "TN"), (':"xy",1zA', "T", "TN"), (":G!", "T", "TN"),
 ]
 
 # The same for numbers that pass 63, 64 and 127 bits and mostly come back.
 LARGE = ["18446744073709551616", "18446744073709551557", "9223372036854775808", "4611686018427387904", "4611686018427387903", "281474976710656",
          "6364136223846793005", "1099511628211", "1000000007", "2305843009213693951", "13787848793156543929", "340282366920938463463374607431768211456",
          "170141183460469231731687303715884105727", "170141183460469231731687303715884105728", "85070591730234615865843651857942052864", "3", "8", "1"]
-WIDE = [(n + " " + op, "N", "N") for n in LARGE for op in "*%%%/+-~<>="] + [(n + " " + op, "NN", "NN") for n in LARGE[:12] for op in ("z", "$z")]
+WIDE = [(n + " " + op, "N", "N") for n in LARGE for op in "*%%%/+-&|~<>="] + [(n + " " + op, "NN", "NN") for n in LARGE[:12] for op in ("z", "$z")]
 WIDE += [("*" + n + "%", "NN", "N") for n in LARGE] + [("*" + n + "/", "NN", "N") for n in LARGE] + [("*o" + op, "NNN", "NN") for op in "%/"]
-WIDE += [("_", "N", "N"), ("_", "N", "N"), ("!", "N", "N"), ("-", "NN", "N"), ("-", "NN", "N"), ("~", "NN", "N"), ("*", "NN", "N"), ("*+", "NNN", "N"),
+WIDE += [("_", "N", "N"), ("_", "N", "N"), ("!", "N", "N"), ("-", "NN", "N"), ("-", "NN", "N"), ("&", "NN", "N"), ("|", "NN", "N"), ("~", "NN", "N"), ("*", "NN", "N"), ("*+", "NNN", "N"),
          ("6364136223846793005*1442695040888963407+18446744073709551616%", "N", "N"), ("25214903917*11+281474976710656%", "N", "N"),
          ("3tg*7+18446744073709551616%:3ts", "N", "N"), ("3tg6364136223846793005*12345+18446744073709551616%3ts", "", ""),
          ("*o-1000000007%", "NNN", "NN"), ("*z-4294967296%", "NNN", "N"), (":p32w", "N", "N"), (":p32w", "N", "N"), ("o~18446744073709551616%", "NN", "NN"),
@@ -153,7 +153,7 @@ class Maker:
             return "".join(out) + "0%s[%s:]$[%s:]" % (
                 rng.choice(['"a few words, then more"', "c10kz$", "c10kz$1ts1tg"]),
                 rng.choice(["32kz", "bz", "2hz", '32k"x"&z', "32kz", ":32kz$z b$"]),
-                rng.choice(["w32w", ":lpw", "bp$", "&", ":w10wl+", "3h$w"]))
+                rng.choice(["w32w", ":lpw", "bp$", ",", ":w10wl+", "3h$w"]))
         if rng.random() < 0.5:
             start = "".join(rng.choice("TN") for _ in range(rng.randint(0, 2)))
             inner, now = self.body(start + "T", 3, rng.randint(2, 9))
@@ -201,10 +201,10 @@ def sums(rng):
                 out.append(rng.choice(["_", ":!+", ":", ":0<+"]))
                 depth += out[-1] == ":"
             elif depth > 1 and kind < 7:
-                out.append(rng.choice(["*", "*", "+", "-", "~", "z-", "<", ">", "="]))
+                out.append(rng.choice(["*", "*", "+", "-", "&", "|", "~", "z-", "<", ">", "="]))
                 depth -= 1
             else:
-                out.append(rng.choice([constant(), constant(), constant(), "3tg"]) + rng.choice("***%%%%//+-~<>="))
+                out.append(rng.choice([constant(), constant(), constant(), "3tg"]) + rng.choice("***%%%%//+-&|~<>="))
         out += [rng.choice("+-*~") for _ in range(depth - 1)] + ["p10w"]
     out.append("1tg%s+1ts2tg%s-2ts4tg_4ts1-:]$" % (constant(), constant()))
     return "".join(out)

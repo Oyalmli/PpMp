@@ -96,7 +96,7 @@ t.ppmp:1:2: error: too few values on the stack
 --- out
 2535\c
 ### calls-keep-lines-that-wait
-{c0[1+:3<]$}200ts{cc&0[1+:3<]$}201ts"a"0 60_ts[c60_tg2%200+tg@&60_tg1+:60_ts4<]wwwww
+{c0[1+:3<]$}200ts{cc,0[1+:3<]$}201ts"a"0 60_ts[c60_tg2%200+tg@,60_tg1+:60_ts4<]wwwww
 --- in
 one line
 and two

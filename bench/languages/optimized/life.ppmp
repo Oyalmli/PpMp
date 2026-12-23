@@ -1,12 +1,15 @@
-# Tape cell 129 + w holds the board's cells w, w + 2048, w + 4096 and so on, 7 bits for each,
-# so all neighbours of eight cells are in nearby tape cells and one addition counts for eight.
-# Each round copies the edges, adds up three in a row at 4000, and then stores the next board.
-# Twice the sum of the 3 by 3 square, less the cell itself, is 5, 6 or 7 where the next cell lives.
-# Adding 11 sets bit 16 from 5 up, and adding 8 sets it from 8 up.
-42 0[z1103515245*12345+2147483648%zo1000/3%!o2048%129+tg128*+s1+:16384<]$$
+# Tape cell 129 + w holds the board's cells w, w + 1171, w + 2342 and so on, one bit for each of the 14,
+# the first in the highest bit, so & | and ~ work on 14 cells at once and all neighbours are in nearby tape cells.
+# The last bit has only 1161 cells of its own; the 10 after them are the first ones of the board again.
+# Each round copies the edges, adds up three in a row to two bits, at 4000 and at 8000, and then adds up three
+# of these sums to o + 2 t + 4 f. The next cell lives if that is 3, or 4 with the cell itself.
+42 0[z1103515245*12345+2147483648%zo1000/3%!o1171%129+tg2*+16383&s1+:16384<]$$
+1290[:tg2*16383&s1+:1300<]$
 400[
-0[:2048+tg:128/z128%562949953421312*+ots:129+tg:562949953421312/z562949953421312%128*+o2177+ts1+:129<]$
-1[:1-tg^g+^g+o4000+ts1+:2305<]$
-129[:3872+tgo4000+tg+o4128+tg+:+otg-:6241208932418955+z4539061041759240+~:9078122083518480+z9078122083518480~-32/ots1+:2177<]$
+0[:129+tg8192/o1290+tg16382&|o1290+ts1+:10<]$
+0[:1171+tg2/o1161+tg1&8192*|ots:129+tg8191&2*o139+tg8192/|o1300+ts1+:129<]$
+1[:1-tg^goo&rr~^goo&rr~3999js|4000js1+:1428<]$
+129[:3872+tg128jgoo&rr~128jgoo&rr~rr|3744jg128jgoo&rr~128jgoo&rr~rr|rroo&rr~rr~zo~rro~r&zr:tgr|r&s1+:1300<]$
 1-:]$
-0 129[:tg127%r+z1+:2177<]$p10w
+1290[:tg16382&s1+:1300<]$
+0 129[:tg:2/5461&-:13107&z4/13107&+:16/+3855&255%r+z1+:1300<]$p10w

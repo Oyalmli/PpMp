@@ -86,7 +86,7 @@ enum { /* flags */
 };
 
 /* What math and tests do. A jump takes the kinds from LT on. */
-#define KINDS(X) X(ADD) X(SUB) X(MUL) X(DIV) X(MOD) X(XOR) X(NEG) X(MODP) X(DIVP) \
+#define KINDS(X) X(ADD) X(SUB) X(MUL) X(DIV) X(MOD) X(AND) X(OR) X(XOR) X(NEG) X(MODP) X(DIVP) \
                  X(LT) X(GE) X(GT) X(LE) X(EQ) X(NE)
 #define TESTS(X, ...) X(LT, __VA_ARGS__) X(GE, __VA_ARGS__) X(GT, __VA_ARGS__) \
                       X(LE, __VA_ARGS__) X(EQ, __VA_ARGS__) X(NE, __VA_ARGS__)
@@ -109,7 +109,8 @@ enum { AT_0, AT_D, AT_S, AT_A, AT_C };
     X(k, A, S, 1) X(k, A, C, 0) X(k, A, C, 1) X(k, S, A, 0) X(k, S, A, 1)
 #define ALL_MATH(X)                                                         \
     MATH_MODES(X, ADD) MATH_MODES(X, SUB) MATH_MODES(X, MUL)                \
-    MATH_MODES(X, DIV) MATH_MODES(X, MOD) MATH_MODES(X, XOR)                \
+    MATH_MODES(X, DIV) MATH_MODES(X, MOD) MATH_MODES(X, AND)                \
+    MATH_MODES(X, OR) MATH_MODES(X, XOR)                                    \
     MATH_MODES(X, NEG) MATH_MODES(X, MODP) MATH_MODES(X, DIVP)              \
     MATH_MODES(X, LT) MATH_MODES(X, GE) MATH_MODES(X, GT)                   \
     MATH_MODES(X, LE) MATH_MODES(X, EQ) MATH_MODES(X, NE)
@@ -295,7 +296,7 @@ static __attribute__((noinline)) bool by_runtime(Fast *f, const Ins *ip, Val *sp
     static int (*const fn[K_COUNT])(Rt *) = {
         [K_ADD] = ppmp_add_any, [K_SUB] = ppmp_sub_any, [K_MUL] = ppmp_mul_any,
         [K_DIV] = ppmp_div_any, [K_DIVP] = ppmp_div_any, [K_MOD] = ppmp_mod_any,
-        [K_MODP] = ppmp_mod_any, [K_XOR] = ppmp_xor_any, [K_NEG] = ppmp_negate,
+        [K_MODP] = ppmp_mod_any, [K_AND] = ppmp_and_any, [K_OR] = ppmp_or_any, [K_XOR] = ppmp_xor_any, [K_NEG] = ppmp_negate,
         [K_LT] = ppmp_less_any, [K_GE] = ppmp_less_any, [K_GT] = ppmp_greater_any,
         [K_LE] = ppmp_greater_any, [K_EQ] = ppmp_equal_any, [K_NE] = ppmp_equal_any,
     };
@@ -522,6 +523,8 @@ SLOW_WAYS(X)
 #define MUL_V(a, b, r) val_small_mul(a, b, r)
 #define DIV_V(a, b, r) val_small_div(a, b, r)
 #define MOD_V(a, b, r) val_small_mod(a, b, r)
+#define AND_V(a, b, r) val_small_and(a, b, r)
+#define OR_V(a, b, r) val_small_or(a, b, r)
 #define XOR_V(a, b, r) val_small_xor(a, b, r)
 #define NEG_V(a, b, r) (val_is_small(a) && !__builtin_sub_overflow((int64_t)0, (int64_t)(a), (int64_t *)(r)))
 #define ADD_C(a, c, r) (val_is_small(a) && !__builtin_add_overflow((int64_t)(a), (int64_t)(c), (int64_t *)(r)))
@@ -538,6 +541,8 @@ PPMP_HOT bool MOD_C(Val a, Val c, Val *r) {
     *r = (Val)(m != 0 && (m ^ b) < 0 ? m + b : m);
     return val_is_small(a);
 }
+#define AND_C(a, c, r) (*(r) = (a) & (c), val_is_small(a))
+#define OR_C(a, c, r) (*(r) = (a) | (c), val_is_small(a))
 #define XOR_C(a, c, r) (*(r) = (a) ^ (c), val_is_small(a))
 #define NEG_C NEG_V
 /* By a power of two: the word of n is 2n, so both work on it directly. */
@@ -1441,7 +1446,7 @@ static uint8_t turned(uint8_t kind) {
     }
 }
 static bool can_turn(uint8_t kind) {
-    return kind >= K_LT || kind == K_ADD || kind == K_MUL || kind == K_XOR;
+    return kind >= K_LT || kind == K_ADD || kind == K_MUL || kind == K_AND || kind == K_OR || kind == K_XOR;
 }
 static uint8_t opposite(uint8_t kind) { return (uint8_t)(((kind - K_LT) ^ 1) + K_LT); }
 
@@ -1892,7 +1897,7 @@ static int (*const rt_fn[OP_KINDS])(Rt *) = {
 static void translate_op(Trans *t, const Op *op, uint32_t pc) {
     static const uint8_t math[OP_KINDS] = {
         [OP_ADD] = K_ADD, [OP_SUB] = K_SUB, [OP_MUL] = K_MUL, [OP_DIV] = K_DIV,
-        [OP_MOD] = K_MOD, [OP_XOR] = K_XOR, [OP_EQ] = K_EQ, [OP_LT] = K_LT, [OP_GT] = K_GT,
+        [OP_MOD] = K_MOD, [OP_AND] = K_AND, [OP_OR] = K_OR, [OP_XOR] = K_XOR, [OP_EQ] = K_EQ, [OP_LT] = K_LT, [OP_GT] = K_GT,
     };
     static const uint8_t at_of[] = {[FROM_S] = AT_S, [FROM_C] = AT_C, [FROM_A] = AT_A};
     int a, b, c;
@@ -1900,7 +1905,7 @@ static void translate_op(Trans *t, const Op *op, uint32_t pc) {
     t->steps++;
     switch (op->kind) {
     case OP_PUSH: push_const(t, t->p->lits[op->arg]); break;
-    case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD: case OP_XOR:
+    case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD: case OP_AND: case OP_OR: case OP_XOR:
     case OP_EQ: case OP_LT: case OP_GT:
         flush_mp(t);
         b = pop(t);

@@ -134,7 +134,11 @@ __attribute__((noinline)) PPMP_FN Val val_mul(Val a, Val b);
 __attribute__((noinline)) PPMP_FN Val val_div(Val a, Val b); /* floor division; b must not be 0 */
 __attribute__((noinline)) PPMP_FN Val val_mod(Val a, Val b);
 PPMP_FN Val val_neg(Val a);
-__attribute__((noinline)) PPMP_FN Val val_xor(Val a, Val b);
+enum { BITS_AND, BITS_OR, BITS_XOR };
+__attribute__((noinline)) PPMP_FN Val val_bits(Val a, Val b, int op);
+PPMP_FN Val val_and(Val a, Val b);
+PPMP_FN Val val_or(Val a, Val b);
+PPMP_FN Val val_xor(Val a, Val b);
 /* a * b modulo m for small values, where m is not 0. With `const`, which says
  * that it touches no memory, a C compiler can keep more in registers. */
 __attribute__((noinline, cold, const)) PPMP_FN Val val_small_mul_mod(Val a, Val b, Val m);
@@ -545,6 +549,8 @@ PPMP_SMALL_MATH(val_small_mul, __builtin_mul_overflow(a, b >> 1, &r))
 PPMP_SMALL_MATH(val_small_equal, (r = (a == b) * 2, 0))
 PPMP_SMALL_MATH(val_small_less, (r = (a < b) * 2, 0))
 PPMP_SMALL_MATH(val_small_greater, (r = (a > b) * 2, 0))
+PPMP_SMALL_MATH(val_small_and, (r = a & b, 0))
+PPMP_SMALL_MATH(val_small_or, (r = a | b, 0))
 PPMP_SMALL_MATH(val_small_xor, (r = a ^ b, 0))
 #undef PPMP_SMALL_MATH
 
@@ -587,6 +593,8 @@ PPMP_MATH_OP(mod)     /* % */
 PPMP_MATH_OP(equal)   /* = */
 PPMP_MATH_OP(less)    /* < */
 PPMP_MATH_OP(greater) /* > */
+PPMP_MATH_OP(and)     /* & */
+PPMP_MATH_OP(or)      /* | */
 PPMP_MATH_OP(xor)     /* ~ */
 #undef PPMP_MATH_OP
 

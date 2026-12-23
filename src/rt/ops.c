@@ -99,6 +99,16 @@ PPMP_FN int ppmp_negate(Rt *rt) {
     return PPMP_OK;
 }
 
+PPMP_FN int ppmp_and_any(Rt *rt) {
+    NEED(2);
+    return binary_result(rt, val_and(TOP(1), TOP(0)));
+}
+
+PPMP_FN int ppmp_or_any(Rt *rt) {
+    NEED(2);
+    return binary_result(rt, val_or(TOP(1), TOP(0)));
+}
+
 PPMP_FN int ppmp_xor_any(Rt *rt) {
     NEED(2);
     return binary_result(rt, val_xor(TOP(1), TOP(0)));

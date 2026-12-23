@@ -103,9 +103,9 @@ static void check(const char *what) {
 static void code(FILE *f, int depth) {
     static const char *const simple[] = {
         "1", "2", "3", "7", "0", "12345678901234567890", "\"ab\"", ":", ":", ":", "$",
-        "z", "o", "r", "+", "-", "*", "*", "_", "~", "=", "<", "!", "9u", "g", "s", "1s",
+        "z", "o", "r", "+", "-", "*", "*", "_", "&", "|", "~", "=", "<", "!", "9u", "g", "s", "1s",
         "2s", "\"text that is long\"s", "3x", "5_x", "m", "^", "v", "^", "2j", "3_j",
-        "600j", "G", "S", "A", "1S", "2 3A", "7G", "\"a key that is long\"A", ":S", "0 3S", "l", "p", "w", "\"x\"w", "c", "n", "C", "&", "/", "%", "1@", "2@"};
+        "600j", "G", "S", "A", "1S", "2 3A", "7G", "\"a key that is long\"A", ":S", "0 3S", "l", "p", "w", "\"x\"w", "c", "n", "C", ",", "/", "%", "1@", "2@"};
     int n = (int)rnd(8) + 1;
     for (int i = 0; i < n; i++) {
         uint32_t k = rnd(30);

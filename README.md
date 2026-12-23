@@ -266,6 +266,9 @@ steps and never the other way round, so a pause takes effect at once.
 
 ## Choices the specification leaves open
 
+- **`&` is AND and `|` is OR**, next to `~` for XOR. They are not in the
+  specification, where `&` joins two texts: that is `,` here. All three see a
+  negative number as having ones without end in front, so `1_ 255&` is 255.
 - **Calls in last place do not nest.** A call that is the last operation of
   its block replaces that block, so a block can call itself there any number
   of times. All other calls count towards the limit of 100,000 nested calls.
