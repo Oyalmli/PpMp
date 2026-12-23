@@ -56,6 +56,8 @@ PPMP_FN void ppmp_fatal(const char *msg) {
 
 static volatile int stop_asked;
 PPMP_FN void ppmp_interrupt(bool on) { stop_asked = on; }
+static uint64_t polls_left;
+PPMP_FN void ppmp_poll_most(uint64_t n) { polls_left = n; }
 PPMP_FN void ppmp_poll(void) {
 #ifdef __wasm__
     /* Nothing can interrupt WebAssembly, so it asks now and then. */
@@ -63,7 +65,7 @@ PPMP_FN void ppmp_poll(void) {
     static uint32_t polls;
     if (++polls % 1024 == 0 && js_late()) ppmp_fatal("stopped");
 #endif
-    if (stop_asked) ppmp_fatal("stopped");
+    if (stop_asked || (polls_left && !--polls_left)) ppmp_fatal("stopped");
 }
 
 PPMP_FN size_t ppmp_mem_used(void) { return mem.used; }

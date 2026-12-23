@@ -28,6 +28,17 @@ ALL = ('"text"G$7 5S5Gp10w2 5A5Gpp10w' "99999999999999999999:*:p10w1234567890123
        "7 1000000000000ts 1000000000005t8s1000000000000tgp1000000000005tgP10w1000000000000t9xgp10w"
        'c:l"!",p10ww10wnp10w"abc""abd"<p"x5"b1+pi$p"12"ip$"a-b"45kww10w"long enough to be large"5hw10ww')
 
+# What --precompute does with a program, and part of what it says about it.
+EARLY = [
+    ("all of it", "0[1+:1000<]p", "1M", "ran all of it"),
+    ("not enough steps", "0[1+:9999999<]p", "1000", "ran the start of it"),
+    ("input after a while", "0[::*1+z100+ts1+:300<]$250tgp32w,p", "1M", "ran the start of it"),
+    ("input at once", ",p", "1M", "could not run any of it"),
+    ("an error", '"before "w 1 0/p', "1M", "ran the start of it"),
+    ("output before the input", '"a question? "w ,p32w "and an answer"w', "1M", "ran the start of it"),
+    ("random numbers", "3 4+p10w 10r10<p", "1M", "ran the start of it"),
+]
+
 
 def main():
     failed = 0
@@ -91,6 +102,17 @@ def main():
         out, calls, said = build(ALL, "good")
         check("a bit of everything", (out, calls, said) == (r.stdout + r.stderr, ["apart"], ""), (r.stdout + r.stderr, out, calls, said))
         check("a bit of everything has no error", not r.returncode, r.stderr)
+
+        for about, text, steps, said_part in EARLY:
+            with open(source, "w") as f:
+                f.write(text)
+            r = subprocess.run([PPMP, "run", source], capture_output=True, text=True, input="a line\n12\n")
+            out, _, said = build(text, "good", "--precompute", steps)
+            check(f"--precompute {steps}, {about}", out == r.stdout + r.stderr, (r.stdout + r.stderr, out))
+            check(f"--precompute {steps}, {about}: what it says", said_part in said, said)
+        for bad in ("", "x", "-1", "3x"):
+            r = subprocess.run([PPMP, "build", source, "-o", exe, "--precompute", bad], capture_output=True, text=True)
+            check(f"--precompute '{bad}'", r.returncode and "needs a number of steps" in r.stderr, r.stderr)
         left = [x for x in os.listdir(tmp) if x.startswith("ppmp-build")]
         check("temporary files", not left, left)
     print("build test: " + (f"{failed} failed" if failed else "all passed"))

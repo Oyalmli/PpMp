@@ -142,3 +142,37 @@ t.ppmp:1:14: error: call to 0, which is not a block
 --- err
 t.ppmp:1:49: error: too few values on the stack
 --- exit 1
+### frames-near-cell-0
+{sg2<{g}{g1-3j1@3_j^svg2-3j1@3_j^g+v};}$
+0 0t15 1@+131066t15 1@+16380_t15 1@+100t15 1@+p
+--- out
+2440\c
+### frames-far-away
+{sg2<{g}{g1-3j1@3_j^svg2-3j1@3_j^g+v};}$
+0 200000t15 1@+2097140t15 1@+5000000t15 1@+20000_t15 1@+123456789012t15 1@+p
+--- out
+3050\c
+### frames-in-a-window-that-gets-smaller
+# The function uses the cells at MP and above it, before and after an x.
+{^sg1+vsg:p32w}$200000t3 1@$ 0t400000x 200000t7 1@$100000t9 1@$200001tgp32w100001tgp
+--- out
+4 8 10 7 9\c
+### ifs-around-ifs
+0 0[:3={:5<{z1+z}?}?:4%!{:8={z10+z}?}?:5>{:7<{z100+z}?}?:2%{:9<!{z1000+z}?}?:3%!{99999999999999999999o>{z10000+z}?}?1+:10<]$p
+--- out
+41111\c
+### ifs-around-ifs-count-as-calls
+{:3>{:5>{1+1@0p}?}?}$9 1@
+--- err
+t.ppmp:1:13: error: too many nested calls
+--- exit 1
+### ifs-around-ifs-not-at-the-end
+# These calls are not the last thing in a block, so each if counts as one deeper.
+{:3>{:5>{1+1@0p}?}?0$}$9 1@
+--- err
+t.ppmp:2:13: error: too many nested calls
+--- exit 1
+### ifs-around-ifs-deep-but-not-too-deep
+{:0>{:1>{1-1@1+}?}?0$}$4000 1@p
+--- out
+4000\c

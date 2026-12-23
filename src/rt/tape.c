@@ -11,7 +11,6 @@ PPMP_FN void tape_init(Tape *t) { memset(t, 0, sizeof *t); }
 /* ------------------------------------------------------------------ */
 
 /* Sizes are in cells. The window is PPMP_BELOW and a power of two long. */
-#define WINDOW_FREE (1u << 17) /* cells above 0 that may always be in it */
 #define WINDOW_MIN 512
 #define WINDOW_MAX (1u << (sizeof(size_t) > 4 ? 30 : 24)) /* 8 GB, or 128 MB */
 #define SAMPLES 64
@@ -20,7 +19,7 @@ PPMP_FN void tape_init(Tape *t) { memset(t, 0, sizeof *t); }
 PPMP_FN void tape_use_window(Tape *t) { t->nmax = PPMP_BELOW + WINDOW_MAX; }
 
 static bool window_open(Tape *t) {
-    for (; t->nmax > PPMP_BELOW + WINDOW_FREE; t->nmax = PPMP_BELOW + (t->nmax - PPMP_BELOW) / 2) {
+    for (; t->nmax > PPMP_BELOW + PPMP_ABOVE; t->nmax = PPMP_BELOW + (t->nmax - PPMP_BELOW) / 2) {
         Near *p = ppmp_reserve(t->nmax * sizeof *p);
         if (!p) continue;
         t->cell0 = p + PPMP_BELOW;
@@ -87,12 +86,12 @@ static bool window_is_dense(const Tape *t) {
 static bool tape_reach(Tape *t, int64_t pos) {
     uint64_t k = (uint64_t)pos + PPMP_BELOW;
     if (k >= t->nmax || (!t->cell0 && !window_open(t))) return false;
-    if (k < PPMP_BELOW + WINDOW_FREE) return window_grow(t, window_size(k + 1));
+    if (k < PPMP_BELOW + PPMP_ABOVE) return window_grow(t, window_size(k + 1));
 
     /* The next cells of a row that grows upwards. A program that uses cells
      * for a while and sets them to 0 again gets a no each time, so ask less
      * and less often. */
-    uint32_t next = t->nnear < PPMP_BELOW + WINDOW_FREE ? 0 : t->nnear * 2 - PPMP_BELOW;
+    uint32_t next = t->nnear < PPMP_BELOW + PPMP_ABOVE ? 0 : t->nnear * 2 - PPMP_BELOW;
     if (k < next && next <= t->nmax && t->tries++ >= t->wait) {
         t->tries = 0;
         if (window_is_dense(t) && window_grow(t, next)) {
@@ -148,7 +147,7 @@ static void window_clear(Tape *t, int64_t first, int64_t last) {
         if (t->cell0[i]) return;
     t->nnear = window_size((uint64_t)first + PPMP_BELOW);
     if (t->nnear < t->nleast) t->nnear = t->nleast;
-    uint32_t keep = t->nnear > PPMP_BELOW + WINDOW_FREE ? t->nnear : PPMP_BELOW + WINDOW_FREE;
+    uint32_t keep = t->nnear > PPMP_BELOW + PPMP_ABOVE ? t->nnear : PPMP_BELOW + PPMP_ABOVE;
     if (t->nheld > keep) {
         size_t size = (size_t)(t->nheld - keep) * sizeof(Near);
         ppmp_reserve_reset(t->cell0 - PPMP_BELOW + keep, size);

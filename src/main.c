@@ -18,8 +18,8 @@ enum { EXIT_RUNTIME = 1, EXIT_COMPILE = 2 };
 static const char usage[] =
     "usage: ppmp [FILE] [--seed N] [--max-memory SIZE]\n"
     "       ppmp run FILE [--seed N] [--max-memory SIZE] [--trace FILE]\n"
-    "       ppmp build FILE [-o NAME] [--emit-c FILE] [--explain-memory]\n"
-    "                       [--no-memory-warnings]\n"
+    "       ppmp build FILE [-o NAME] [--precompute N] [--emit-c FILE]\n"
+    "                       [--explain-memory] [--no-memory-warnings]\n"
     "\n"
     "  Without run or build, it opens the terminal view, on FILE if there is one.\n"
     "  run     runs a program in the interpreter\n"
@@ -29,6 +29,8 @@ static const char usage[] =
     "  --seed N            sets the random seed, from 0 to 2^64 - 1\n"
     "  --max-memory SIZE   stops the program if it uses more, as in 512M\n"
     "  --trace FILE        writes one line of JSON to FILE for every step\n"
+    "  --precompute N      runs the start of the program while building, for up to N\n"
+    "                      steps, as in 100M, so that the result goes on from there\n"
     "  --emit-c FILE       also keeps the generated C source in FILE\n"
     "  --explain-memory    shows the memory analysis for every loop and block\n"
     "  --no-memory-warnings  hides memory warnings\n";
@@ -209,6 +211,7 @@ static char *default_output(const char *file) {
 static int cmd_build(int argc, char **argv) {
     const char *file = NULL, *output = NULL, *emit_c = NULL;
     bool warnings = true, explain = false;
+    size_t steps = 0;
 
     for (int i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "-o")) {
@@ -217,6 +220,9 @@ static int cmd_build(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--emit-c")) {
             if (++i >= argc) return bad_usage("--emit-c needs a file name", NULL);
             emit_c = argv[i];
+        } else if (!strcmp(argv[i], "--precompute")) {
+            if (++i >= argc || !ppmp_host_parse_size(argv[i], &steps))
+                return bad_usage("--precompute needs a number of steps such as 100M", NULL);
         } else if (!strcmp(argv[i], "--explain-memory")) {
             explain = true;
         } else if (!strcmp(argv[i], "--no-memory-warnings")) {
@@ -237,7 +243,18 @@ static int cmd_build(int argc, char **argv) {
     /* Warnings do not stop the build. */
     if (warnings || explain) memory_check(&prog, stderr, warnings, explain);
     char *fallback = output ? NULL : default_output(file);
-    code = compile_build(&prog, output ? output : fallback, emit_c);
+    Start start;
+    const bool begun = steps && precompute(&prog, steps, &start);
+    ppmp_set_fatal(fatal_plain);
+    if (begun && start.at == prog.nops)
+        fprintf(stderr, "ppmp: ran all of it while building, %llu steps\n", (unsigned long long)start.steps);
+    else if (begun)
+        fprintf(stderr, "ppmp: ran the start of it while building, %llu steps, up to %u:%u\n", (unsigned long long)start.steps,
+                (unsigned)prog.ops[start.at].line, (unsigned)prog.ops[start.at].col);
+    else if (steps)
+        fprintf(stderr, "ppmp: could not run any of it while building\n");
+    code = compile_build(&prog, output ? output : fallback, emit_c, begun ? &start : NULL);
+    if (begun) precompute_free(&start);
     free(fallback);
     program_free(&prog);
     return code;

@@ -218,8 +218,9 @@ typedef struct {
          * finds a small number to replace, so does storing it later on. */
         uint32_t first;
     } cell;
-    struct { /* where MP is, if that is known already now */
-        bool known;
+    struct { /* where MP is, see src/emit_mp.h */
+        bool known;  /* at cell `pos`, */
+        bool framed; /* or `pos` cells from where it was when the function began */
         int64_t pos;
     } mp;
     struct { /* cells that hold a block for sure, since it was just put there */
@@ -288,6 +289,7 @@ typedef struct {
 
 typedef struct {
     const Program *p;
+    const Start *start; /* where the program begins, or NULL */
     Effect *effect; /* of block n at effect[n] */
     FILE *out;      /* NULL while probing */
     int depth;      /* of indentation */
@@ -363,6 +365,13 @@ typedef struct {
     bool wide; /* the function counts on a window with all that `sure` says */
     bool opens; /* some function does */
 
+    /* How MP moves, see src/emit_mp.h. */
+    struct Shift *shift; /* what block n does to it */
+    uint8_t *stays;      /* 1 if it is in the same place for each pass of the loop at i */
+    bool frames;         /* functions can count on a frame. This one does if `framed` is */
+    bool framed;         /* set, with the cells from frame_low to frame_high */
+    int64_t frame_low, frame_high;
+
     uint32_t (*tails)[2]; /* if set, collects which rN ends in a call to which */
     size_t ntails, tails_cap;
 } Gen;
@@ -402,6 +411,9 @@ static void line(Gen *g, uint32_t at, const char *fmt, ...) {
     va_end(args);
     fprintf(g->out, " /* %u:%u */\n", (unsigned)g->p->ops[at].line, (unsigned)g->p->ops[at].col);
 }
+
+static bool may_move(const Program *p, uint32_t from, uint32_t to);
+#include "emit_mp.h"
 
 /* An item as a C expression. Taking it from there makes the C code its owner. */
 typedef struct { char s[MAX_VARS * 8]; } Expr;
@@ -492,7 +504,7 @@ static void hold(Gen *g, uint32_t at, const Held *from, const Held *to) {
 /* Stores the cell at MP from the fast version. */
 static void write_cell(Gen *g, const Held *h) {
     uint32_t at = h->cell.at;
-    bool near = sure(g, h->cell.first, IN_WINDOW), small = sure(g, h->cell.first, IS_SMALL);
+    bool near = sure(g, h->cell.first, IN_WINDOW) || in_frame(g, h), small = sure(g, h->cell.first, IS_SMALL);
     if (near) line(g, at, small ? "u_set(cell0, mp, cell);" : "u_replace(cell0, mp, cell);");
     else line(g, at, "R.at = %u; %s(&R.tape, mp, cell);", (unsigned)at, small ? "u_tape_set" : "tape_set");
 }
@@ -568,6 +580,9 @@ static void go_back(Gen *g, const Held *h, uint32_t at, bool after) {
     }
     const Held *to = place->back;
     if (!to) return;
+    Expr frame = {""}; /* from a place that is not known the fast version does not get back to it */
+    if (g->framed && to->mp.framed)
+        snprintf(frame.s, sizeof frame.s, " && f_frame(mp - INT64_C(%lld), FRAME_LOW, FRAME_HIGH, &cell0)", (long long)to->mp.pos);
     Held small = *h; /* those that must be */
     Expr texts = {""};
     size_t len = 0;
@@ -577,8 +592,8 @@ static void go_back(Gen *g, const Held *h, uint32_t at, bool after) {
         if (h->v[i].kind != IN_VAR || k < 0 || (to->v[k].kind != TEXT && to->v[k].kind != WIDE)) small.v[small.n++] = h->v[i];
         else len += (size_t)snprintf(texts.s + len, sizeof texts.s - len, " && %c_fits(v%d)", letter_of(to->v[k].kind), (int)h->v[i].n);
     }
-    line(g, at, "if (shallow && (%s)%s && r_top_small(%d)%s) {", all_small(small.v, small.n).s, texts.s,
-         to->n > h->n ? to->n - h->n : 0, to->cell.known ? " && f_get(mp, &cell)" : "");
+    line(g, at, "if (shallow && (%s)%s && r_top_small(%d)%s%s) {", all_small(small.v, small.n).s, texts.s,
+         to->n > h->n ? to->n - h->n : 0, to->cell.known ? " && f_get(mp, &cell)" : "", frame.s);
     g->depth++;
     hold(g, at, h, to);
     if (!g->regs) line(g, at, "L_IN();");
@@ -606,7 +621,7 @@ static void leave_cell(Gen *g, Held *h, uint32_t at) {
 /* Gets the cell in `cell`. */
 static void load_cell(Gen *g, Held *h, uint32_t at, bool after) {
     if (!h->cell.known && g->fast) {
-        bool near = !after && sure(g, at, IN_WINDOW);
+        bool near = (!after && sure(g, at, IN_WINDOW)) || in_frame(g, h);
         if (!after && sure(g, at, IS_SMALL)) line(g, at, near ? "cell = u_get(cell0, mp);" : "cell = u_tape_get(mp);");
         else line(g, at, "FAST(cell, %s(%smp, &x_), %s);", near ? "u_get_any" : "f_get", near ? "cell0, " : "", slow(g, h, at, after).s);
     }
@@ -753,7 +768,7 @@ static void stack_in(Gen *g, uint32_t at) {
 /* Goes to the slow version unless there are n values on the stack. */
 static void check_height(Gen *g, const Held *h, uint32_t at, int n) {
     g->stacked |= local(g);
-    line(g, at, local(g) ? "if (RARELY(sp - bot < %d)) goto %s;" : "if (RARELY(R.sp < %d)) goto %s;", n,
+    line(g, at, local(g) ? "if (RARELY(L_LESS(%d))) goto %s;" : "if (RARELY(R.sp < %d)) goto %s;", n,
          slow(g, h, at, false).s);
 }
 
@@ -816,6 +831,7 @@ static bool want(Gen *g, Held *h, uint32_t at, int n) {
 
 #include "emit_text.h"
 #include "emit_wide.h"
+#include "emit_start.h"
 
 /* Puts numbers and literals in variables too, for where two ways meet. Blocks
  * that are the same on both ways stay as they are, see find_fixed. */
@@ -867,7 +883,7 @@ static void enter(Gen *g, uint32_t at) {
 }
 
 /* Writes the call to a C function like rN, which takes and leaves held values. */
-static Way write_call(Gen *g, Held *h, uint32_t at, const char *function, Effect e, bool tail, bool last) {
+static Way write_call(Gen *g, Held *h, uint32_t at, const char *function, Effect e, Shift s, bool tail, bool last) {
     char args[32 + MAX_TAKES * 50];
     if (e.tape || e.moves || last) leave_cell(g, h, at);
     if (!tail) enter(g, at);
@@ -904,7 +920,7 @@ static Way write_call(Gen *g, Held *h, uint32_t at, const char *function, Effect
         line(g, at, "}");
     }
     stack_in(g, at);
-    if (e.moves) line(g, at, "mp = R.mp;"), h->mp.known = false;
+    if (e.moves) mp_after(g, h, at, s);
     if (g->fast) take_kinds(g, h, at, true, base, e.leaves, sure(g, at, ALL_SMALL));
     return GOES_ON;
 }
@@ -959,7 +975,7 @@ static Way call_known(Gen *g, Held *h, uint32_t at, uint32_t n, bool tail, bool 
     if (last && g->regs && n != g->block) add_tail(g, n);
     char function[16];
     snprintf(function, sizeof function, "r%u", (unsigned)n);
-    return write_call(g, h, at, function, e, tail, last);
+    return write_call(g, h, at, function, e, g->shift[n], tail, last);
 }
 
 /* Calls the block in variable `block`, which is most likely block n. */
@@ -977,7 +993,7 @@ static Way call_guessed(Gen *g, Held *h, uint32_t at, Item block, const Held *wa
     line(g, at, "if (RARELY((uint64_t)val_small(%s) > NBLOCKS || !%s)) goto %s;", expr(block).s,
          function, slow(g, was, at, false).s);
     if (g->guess.moves) line(g, at, "R.mp = mp;"); /* for one that does not */
-    return write_call(g, h, at, function, g->guess, tail, false);
+    return write_call(g, h, at, function, g->guess, (Shift){GOES_ANYWHERE, 0}, tail, false);
 }
 
 /* A block can be written right where it is called if it stands there. */
@@ -1130,7 +1146,7 @@ static Way call_any(Gen *g, Held *h, uint32_t at, Item block, bool tail, bool la
         var.from = mark_of(at, FROM_OP, i);
         meet.v[meet.n++] = typed_var(g, var, marked(g, at, FROM_OP, i));
     }
-    if (e.moves) meet.mp.known = false;
+    if (e.moves) mp_lost(&meet);
     if (e.tape) forget_facts(&meet);
     bool all = true;
     for (uint32_t i = 0; i < g->ncands; i++) {
@@ -1162,7 +1178,7 @@ static Way call_any(Gen *g, Held *h, uint32_t at, Item block, bool tail, bool la
         snprintf(function, sizeof function, "class%d[val_small(%s)]", class, which.s);
         line(g, at, "if (RARELY((uint64_t)val_small(%s) > NBLOCKS || !%s)) ppmp_start_over();", which.s, function);
         if (e.moves) line(g, at, "R.mp = mp;"); /* for one that does not */
-        if (write_call(g, &a, at, function, e, tail, false) != GOES_ON) return LOST;
+        if (write_call(g, &a, at, function, e, (Shift){GOES_ANYWHERE, 0}, tail, false) != GOES_ON) return LOST;
         meet_at(g, &a, at, &meet, false);
     }
     g->depth--;
@@ -1263,6 +1279,57 @@ static void meet_at(Gen *g, Held *h, uint32_t at, const Held *meet, bool cell) {
     move_to(g, at, h, meet);
 }
 
+/* Is block n only there for an if around another one, as in f { : 5 < { ... } ? } ?
+ * Then this returns the inner block, and *test is what its if asks. Where the
+ * processor often guesses the first test wrong, but not the two together, one
+ * jump for both is much faster. The second is worked out even if the first says
+ * no, so it only has comparisons of numbers that are in variables. */
+static uint32_t one_inside(const Gen *g, const Held *h, uint32_t n, Expr *test) {
+    const Program *p = g->p;
+    const Block *b = &p->blocks[n - 1];
+    struct { bool flag; char s[40]; } v[4];
+    int nv = 0;
+    if (!g->fast || !stands_here(g, n) || b->close < b->open + 4 || p->ops[b->close - 1].kind != OP_IF) return 0;
+    for (uint32_t i = b->open + 1; i < b->close; i++) {
+        const Op *op = &p->ops[i];
+        if (op->kind == OP_BLOCK) {
+            if (nv != 1 || !v[0].flag || p->blocks[op->arg - 1].close + 2 != b->close) return 0;
+            snprintf(test->s, sizeof test->s, "%s", v[0].s);
+            return op->arg;
+        }
+        const int takes = op->kind == OP_LT || op->kind == OP_GT || op->kind == OP_EQ ? 2 : op->kind == OP_NOT;
+        if (takes) {
+            if (nv < takes) return 0;
+            char s[128];
+            const char *x = v[nv - takes].s, *y = v[nv - 1].s;
+            if (takes == 1) snprintf(s, sizeof s, v[nv - 1].flag ? "!%s" : "(%s == 0)", x);
+            else snprintf(s, sizeof s, "(%s %s %s)", x, op->kind == OP_LT ? "<" : op->kind == OP_GT ? ">" : "==", y);
+            if ((takes == 2 && (v[nv - 1].flag || v[nv - 2].flag)) || strlen(s) >= sizeof v[0].s) return 0;
+            nv -= takes - 1;
+            v[nv - 1].flag = true;
+            memcpy(v[nv - 1].s, s, strlen(s) + 1);
+            continue;
+        }
+        /* The others put a number on top. */
+        if (nv == 4) return 0;
+        Item it = {NUMBER, 0, i, 0};
+        if (op->kind == OP_PUSH && val_is_small(p->lits[op->arg])) {
+            it.n = val_small(p->lits[op->arg]);
+        } else if ((op->kind == OP_DUP || op->kind == OP_OVER) && nv == 0 && h->n > (op->kind == OP_OVER)) {
+            it = h->v[h->n - 1 - (op->kind == OP_OVER)];
+        } else {
+            return 0;
+        }
+        if (it.kind == IN_VAR) snprintf(v[nv].s, sizeof v[nv].s, "(int64_t)v%d", (int)it.n);
+        else if (it.kind == NUMBER && it.n > -(INT64_C(1) << 40) && it.n < INT64_C(1) << 40) snprintf(v[nv].s, sizeof v[nv].s, "%lld", (long long)it.n * 2);
+        else return 0;
+        v[nv++].flag = false;
+    }
+    return 0;
+}
+
+static const Block *block_of(const Gen *g, uint32_t n) { return &g->p->blocks[n - 1]; }
+
 static Way known_if(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
     bool two = g->p->ops[at].kind == OP_IF_ELSE;
     if (!want(g, h, at, two ? 3 : 2)) return LOST;
@@ -1296,10 +1363,35 @@ static Way known_if(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
 
     Held a = *h, b = *h;
     int below = g->below;
-    line(g, at, "if (%s) {", take(g, flag).s);
+    Expr also;
+    const uint32_t inner = two || !known || is_typed(flag) ? 0 : one_inside(g, h, (uint32_t)yes.n, &also);
+    const uint32_t outer = (uint32_t)yes.n, from = g->from, to = g->to;
+    if (inner) {
+        /* As walk_block does it: the slow version writes this block, and both have
+         * to come to the same decisions about what is inside. */
+        g->written[outer] = true;
+        g->log[g->nlog++] = outer;
+        g->from = block_of(g, outer)->open + 1;
+        g->to = block_of(g, outer)->close;
+        g->nest++;
+        yes.n = inner;
+    }
+    line(g, at, inner ? "if (%s & %s) {" : "if (%s) {", take(g, flag).s, also.s);
     g->depth++;
     if (!g->fast && two && no.kind == IN_VAR) line(g, at, "val_drop(%s);", expr(no).s);
-    Way way_a = branch_to(g, &a, at, yes, tail, last);
+    Way way_a;
+    if (inner) {
+        /* The if inside is the last operation there, so only the outer block counts. */
+        if (!tail) enter(g, at);
+        g->inside += !tail;
+        way_a = branch(g, &a, block_of(g, outer)->close - 1, inner, true, last);
+        g->inside -= !tail;
+        g->from = from;
+        g->to = to;
+        g->nest--;
+    } else {
+        way_a = branch_to(g, &a, at, yes, tail, last);
+    }
     if (way_a == LOST) return LOST;
     if (g->below > below) {
         if (b.n + g->below - below > MAX_HELD) return LOST;
@@ -1338,7 +1430,7 @@ static Way known_if(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
             meet.cell.known = stays;
             if (a.cell.dirty) meet.cell = a.cell;
             meet.cell.first = first;
-            if (!a.mp.known || a.mp.pos != h->mp.pos) meet.mp.known = false;
+            if (!same_mp(&a, h)) mp_lost(&meet);
             facts_in_both(&meet, &a);
         }
         *h = meet;
@@ -1365,7 +1457,7 @@ static Way known_if(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
             meet_at(g, &b, at, &meet, stays);
             if (b.cell.dirty) meet.cell = b.cell;
             meet.cell.first = first;
-            if (!b.mp.known || b.mp.pos != a.mp.pos) meet.mp.known = false;
+            if (!same_mp(&b, &a)) mp_lost(&meet);
             facts_in_both(&meet, &b);
         } else {
             meet = b;
@@ -1410,6 +1502,7 @@ static void sweep(Gen *g, const Held *h, uint32_t at) {
         free(names);
         return;
     }
+    g->wide |= sweep_needs_window();
     id = (unsigned)place_of(g, at, false);
     fprintf(g->more_vars, "    int64_t left%u = 0, wait%u = 0;\n", id, id);
     line(g, at, "if (RARELY(left%u-- <= 0) && depth < PPMP_MAX_DEPTH - 16) {", id);
@@ -1457,7 +1550,7 @@ static Way known_loop(Gen *g, Held *h, uint32_t at) {
     } else {
         leave_cell(g, h, at);
     }
-    if (may_move(g->p, at + 1, end)) h->mp.known = false;
+    mp_in_loop(g, h, at);
     find_fixed(g, h, at, 0, false, false);
     all_in_vars(g, h, at);
     for (int i = 0; i < h->n; i++) h->v[i].from = mark_of(at, AT_START, h->n - 1 - i);
@@ -1588,7 +1681,7 @@ static Way uneven_loop(Gen *g, Held *h, uint32_t at, int takes, int change) {
     flush_low(g, h, at, h->n - takes);
     want(g, h, at, takes);
     all_in_vars(g, h, at);
-    if (may_move(g->p, at + 1, end)) h->mp.known = false;
+    mp_in_loop(g, h, at);
     forget_facts(h);
     for (int i = 0; i < h->n; i++) h->v[i].from = mark_of(at, AT_START, h->n - 1 - i);
     Held b = *h;
@@ -1657,7 +1750,7 @@ static int loop_holds(Gen *g, const Held *h, uint32_t at) {
 /* Takes a value from the stack in memory after operation `at`, or goes on in the
  * slow version, which has all of them there. */
 static void take_after(Gen *g, Held *h, uint32_t at) {
-    line(g, at, "if (RARELY(sp - bot < 1)) goto %s;", slow(g, h, at, true).s);
+    line(g, at, "if (RARELY(L_LESS(1))) goto %s;", slow(g, h, at, true).s);
     h->v[0] = (Item){IN_VAR, 0, at, mark_of(at, FROM_OP, 0)};
     h->n = 1;
     if (g->vars < 1) g->vars = 1;
@@ -1742,7 +1835,7 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
         }
         const Held start = *h;
         forget_facts(h);
-        if (may_move(p, at + 1, op->arg)) h->mp.known = false;
+        mp_in_loop(g, h, at);
         line(g, at, op->kind == OP_LOOP ? "for (;;) {" : "do {");
         g->depth++;
         go_back(g, h, at, false);
@@ -1772,9 +1865,9 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
 
     if (op->kind == OP_CALL && h->n && is_block(g, h->v[h->n - 1])) {
         unsigned n = (unsigned)pop(h).n;
-        h->mp.known = false;
-        forget_facts(h);
         leave_cell(g, h, at);
+        mp_lost(h);
+        forget_facts(h);
         flush(g, h, at);
         if (last) {
             stack_out(g, at);
@@ -1844,13 +1937,13 @@ static Way control(Gen *g, Held *h, uint32_t at, bool tail, bool last) {
         }
         line(g, at, "}");
         *h = last ? *h : meet;
-        h->mp.known = false;
+        mp_lost(h);
         return last && parts == 2 ? ENDS : GOES_ON;
     }
 
-    h->mp.known = false;
-    forget_facts(h);
     leave_cell(g, h, at);
+    mp_lost(h);
+    forget_facts(h);
     if (h->n >= (op->kind == OP_CALL ? 1 : parts + 1)) {
         /* The blocks are computed or do something unknown to the stack, but
          * which one it is can still be found without the stack. */
@@ -2118,6 +2211,14 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                 PUSH(((Item){BLOCK, name, i, 0}));
                 continue;
             }
+            int64_t n;
+            if (g->ranges && !g->collect && ranges_always(g->ranges, i, &n)) {
+                /* It is there to give a number a name, so it is as good as the number. */
+                if (own.s[0]) line(g, i, "SURE(%s == val_of_small(INT64_C(%lld)));", own.s, (long long)n);
+                else if (!h->cell.known) line(g, i, "SURE(tape_get(&R.tape, mp) == val_of_small(INT64_C(%lld)));", (long long)n);
+                PUSH(((Item){NUMBER, n, i, 0}));
+                continue;
+            }
             int kind = marked(g, i, FROM_OP, 0);
             if (own.s[0]) {
                 line(g, i, "OWNED(%s, mp);", own.s);
@@ -2187,9 +2288,9 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             Held was = *h;
             Item where = pop(h);
             g->moves = true;
-            if (go) h->mp.pos = 0;
-            if (go) h->mp.known = where.kind == NUMBER;
-            if (where.kind != NUMBER || __builtin_add_overflow(h->mp.pos, where.n, &h->mp.pos)) h->mp.known = false;
+            if (where.kind != NUMBER) mp_lost(h);
+            else if (go) mp_to(h, where.n);
+            else mp_by(h, where.n);
             if (!g->fast) line(g, i, "mp = r_%s(%u, mp, %s);", go ? "goto" : "move", at, expr(where).s);
             else if (where.kind == LITERAL) line(g, i, "goto %s;", slow(g, &was, i, false).s);
             else if (go) line(g, i, "mp = val_small(%s);", expr(where).s);
@@ -2203,7 +2304,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             leave_cell(g, h, i);
             g->moves = true;
             if (!g->fast) {
-                if (__builtin_add_overflow(h->mp.pos, up ? 1 : -1, &h->mp.pos)) h->mp.known = false;
+                mp_by(h, up ? 1 : -1);
                 line(g, i, "mp = r_%s(%u, mp);", up ? "up" : "down", at);
                 continue;
             }
@@ -2212,7 +2313,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             while (i + steps < to && p->ops[i + steps].kind == op->kind) steps++;
             if (sure(g, i, NO_OVERFLOW)) line(g, i, "mp %s= %u;", up ? "+" : "-", steps);
             else line(g, i, "FAST_MOVE(%s%u, %s);", up ? "" : "-", steps, slow(g, h, i, false).s);
-            if (__builtin_add_overflow(h->mp.pos, up ? (int64_t)steps : -(int64_t)steps, &h->mp.pos)) h->mp.known = false;
+            mp_by(h, up ? (int64_t)steps : -(int64_t)steps);
             i += steps - 1;
             continue;
         }
@@ -2239,7 +2340,8 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                 if (sure(g, i, NO_OVERFLOW)) line(g, i, "mp += val_small(cell);");
                 else line(g, i, "FAST_MOVE(val_small(cell), %s);", slow(g, h, i, false).s);
                 g->moves = true;
-                h->cell.known = h->mp.known = false;
+                h->cell.known = false;
+                mp_lost(h);
             } else {
                 line(g, i, "if (RARELY(!f_%s(cell))) goto %s;", op->kind == OP_WRITE_CELL ? "write" : "print",
                      slow(g, h, i, false).s);
@@ -2264,7 +2366,6 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         bool uses_cell = uses_mp(op->kind);
         if (g->collect && h->mp.known && (op->kind == OP_LINE_CELL || op->kind == OP_NUMBER_CELL))
             add_name(g, h->mp.pos, 0);
-        if (op->kind == OP_MOVE_CELL) h->mp.known = false;
         if (op->kind == OP_CLEAR || op->kind == OP_LINE_CELL || op->kind == OP_NUMBER_CELL) forget_facts(h);
         WANT(info->pops);
         if (op->kind == OP_WHERE && h->n == MAX_HELD && !g->sure) flush(g, h, i);
@@ -2281,6 +2382,15 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         Held was = *h;
         h->n -= info->pops;
         const Item *in = was.v + h->n;
+        /* A number that is always the same is as good as one that stands here. */
+        Item better[2];
+        int64_t n;
+        if (g->fast && g->ranges && info->pops == 2 && in[1].kind == IN_VAR && ranges_always_with(g->ranges, i, &n)) {
+            line(g, i, "SURE(%s == val_of_small(INT64_C(%lld)));", expr(in[1]).s, (long long)n);
+            better[0] = in[0];
+            better[1] = (Item){NUMBER, n, in[1].at, 0};
+            in = better;
+        }
         if (op->kind == OP_NEG && in[0].kind == NUMBER && in[0].n != VAL_SMALL_MIN) {
             PUSH(((Item){NUMBER, -in[0].n, i, 0}));
             continue;
@@ -2297,7 +2407,9 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                      ? p->lits[op[1].arg] : VAL_ZERO;
         if (val_is_small(by) && val_small(by) > 0 && !(g->fast && (in[0].kind == LITERAL || in[1].kind == LITERAL))) {
             char first[32] = "f_mul_mod(";
-            if (g->fast && sure(g, i, NO_OVERFLOW)) strcpy(first, "u_mul_mod(");
+            if (g->fast && sure(g, i, NO_OVERFLOW))
+                strcpy(first, ranges_fact(g->ranges, i + 2, FACT_NATURAL) && (val_small(by) & (val_small(by) - 1))
+                                  ? "u_mul_mod_natural(" : "u_mul_mod(");
             if (!g->fast) snprintf(first, sizeof first, "r_mul_mod(%u, ", at);
             line(g, i, "%s = %s%s, %s, INT64_C(%lld));", expr(got[0]).s, first, expr(in[0]).s, expr(in[1]).s,
                  (long long)val_small(by));
@@ -2356,7 +2468,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             for (int j = 0; j < info->pops; j++) line(g, i, "r_push(%u, %s);", at, expr(in[j]).s);
             if (uses_cell) line(g, i, "R.mp = mp;");
             line(g, i, "%s(%u, %s(&R));", reads_input(op->kind) ? "READ" : "OP", at, op_fn[op->kind]);
-            if (op->kind == OP_MOVE_CELL) line(g, i, "mp = R.mp;");
+            if (op->kind == OP_MOVE_CELL) line(g, i, "mp = R.mp;"), mp_lost(h);
             for (int j = info->pushes; j-- > 0;) line(g, i, "%s = r_pop();", expr(got[j]).s);
         }
         for (int j = 0; j < info->pushes; j++) PUSH(got[j]);
@@ -2459,7 +2571,7 @@ static void find_ranges(Gen *g) {
             effect[b] = (BlockEffect){e.kind == KNOWN, e.takes, e.leaves, e.moves, e.tape};
         }
         if (g->ranges) ranges_free(g->ranges);
-        g->ranges = ranges_find(p, effect);
+        g->ranges = ranges_find(p, effect, g->start);
         bool more = false;
         for (uint32_t i = 1; i < p->nops && turn < 4; i++) {
             if (p->ops[i].kind != OP_CALL || g->target[i] || !ranges_target(g->ranges, i)) continue;
@@ -2700,12 +2812,18 @@ static void emit_guesses(const Gen *g, FILE *out, Effect guess, const char *name
 /* Writes the operations from..to-1 in the fast or the slow version. */
 static void emit_version(Gen *g, bool fast, uint32_t from, uint32_t to) {
     Effect e = g->regs ? g->effect[g->block] : (Effect){KNOWN, 0, 0, true, true, true};
-    Held h = {.n = e.takes};
+    Held h = {.n = e.takes, .mp = {.framed = g->block != 0}};
     g->fast = fast;
     g->copied = 0;
     for (int i = 0; i < e.takes; i++) {
         h.v[i] = (Item){IN_VAR, i, from - 1, mark_of(from - 1, AT_START, i)};
         h.v[i] = typed_var(g, h.v[i], marked(g, from - 1, AT_START, i));
+    }
+    if (!g->block && g->start) {
+        /* What restore() leaves out: the C compiler does more with numbers it sees. */
+        const Rt *rt = &g->start->in.rt;
+        for (size_t i = start_on_stack(g->start); i < rt->sp; i++) h.v[h.n++] = (Item){NUMBER, val_small(rt->stack[i]), from, 0};
+        mp_to(&h, rt->mp);
     }
     g->inside = g->nest = 0;
     g->sure = g->regs;
@@ -2757,10 +2875,10 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
         g->vars = takes;
         g->deepest = 0;
         g->text_vars = g->wide_vars = 0;
-        g->wide = false;
+        g->wide = g->framed = false;
         if (to - from <= MAX_TWICE) {
             learn_texts(g, from, to);
-            g->stacked = g->wide = false;
+            g->stacked = g->wide = g->framed = false;
             emit_version(g, true, from, to);
         }
         fputs("\n    /* The same for all values. */\nslow:;\n", g->out);
@@ -2790,7 +2908,8 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
     /* The fast version has no tests for too many nested calls. */
     /* A window that was made larger at the start stays where it is. */
     g->opens |= g->wide;
-    if (g->wide) fputs("    Near *const cell0 = R.tape.cell0;\n", out);
+    if (g->wide || g->framed) fprintf(out, "    Near *%scell0 = R.tape.cell0;\n", g->framed ? "" : "const ");
+    if (g->framed) fprintf(out, "    enum { FRAME_LOW = %lld, FRAME_HIGH = %lld };\n", (long long)g->frame_low, (long long)g->frame_high);
     if (g->wide) fprintf(out, "    const bool shallow = depth + %d < u_deepest;\n", g->deepest);
     else fprintf(out, "    const bool shallow = depth <= PPMP_MAX_DEPTH - %d;\n", g->deepest);
     if (!g->regs) fprintf(out, "    enum { STACKED = %d };\n    Val *sp, *bot, *lim;\n", g->stacked);
@@ -2804,11 +2923,21 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
     }
     if (g->block && sure(g, g->p->blocks[g->block - 1].open, ALL_SMALL)) small = 0;
     fprintf(out, " && (%s)))) goto slow;\n", all_small(params, small).s);
+    Item params_as[MAX_TAKES];
     for (int i = 0; i < takes; i++) {
         int kind = marked(g, from - 1, AT_START, i);
+        params_as[i] = (Item){kind, i, from, 0};
         if (kind != IN_VAR) fprintf(out, "    %c%d = %c_of(v%d);\n", letter_of(kind), i, letter_of(kind), i);
     }
     fputs("fast:;\n", out);
+    if (g->framed) {
+        fputs("    if (RARELY(!f_frame(mp, FRAME_LOW, FRAME_HIGH, &cell0))) {\n", out);
+        for (int i = 0; i < takes; i++) {
+            Item it = params_as[i];
+            if (it.kind != IN_VAR) fprintf(out, "        v%d = %s;\n", i, expr(it).s);
+        }
+        fputs("        goto slow;\n    }\n", out);
+    }
     if (!g->regs) fputs("    L_IN();\n", out);
     from -= from > 0;
     memset(g->marks + (size_t)from * MARKS * 2, 0, (size_t)(to - from) * MARKS * 2 * sizeof *g->marks);
@@ -2896,6 +3025,7 @@ static const char postlude[] =
     "static void fresh(void) {\n"
     "    if (WINDOW) u_open(WINDOW);\n"
     "    own_clear();\n"
+    "    restore();\n"
     "}\n"
     "static const PpmpProgram all = {&R, ppmp_file, ppmp_pos, literals, fresh, program, PLAIN, NBLOCKS > 0, USES_RANDOM};\n"
     "\n"
@@ -2906,7 +3036,7 @@ static const char postlude[] =
     "#endif\n";
 
 /* All functions of the program. */
-static void emit_program(Gen *g, FILE *out) {
+static void emit_program(Gen *g, FILE *out, uint32_t from) {
     const Program *p = g->p;
     g->sure = g->regs = true;
     find_effects(g);
@@ -2945,12 +3075,13 @@ static void emit_program(Gen *g, FILE *out) {
     fputc('\n', out);
     g->block = 0;
     g->regs = false;
-    emit_body(g, out, "__attribute__((noinline)) static void program(void)", 0, p->nops);
+    emit_body(g, out, "__attribute__((noinline)) static void program(void)", from, p->nops);
 }
 
-const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind) {
+const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const Start *start) {
+    const uint32_t from = start ? start->at : 0;
     const bool apart = kind != C_WHOLE;
-    Gen g = {.p = p, .effect = calloc((size_t)p->nblocks + 1, sizeof(Effect)),
+    Gen g = {.p = p, .start = start, .effect = calloc((size_t)p->nblocks + 1, sizeof(Effect)),
              .places = calloc((size_t)p->nops * 2 + 2, sizeof(Place)),
              .nplaces = (size_t)p->nops * 2 + 2, .places_cap = (size_t)p->nops * 2 + 2,
              .written = calloc((size_t)p->nblocks + 1, sizeof(bool)),
@@ -2959,16 +3090,18 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind) {
              .cands = calloc((size_t)p->nblocks + 1, sizeof(uint32_t)),
              .computes = calloc((size_t)p->nblocks + 1, sizeof(bool)), .sites = calloc((size_t)p->nops + 1, sizeof(Site)),
              .target = calloc((size_t)p->nops + 1, sizeof(uint32_t)),
+             .shift = calloc((size_t)p->nblocks + 1, sizeof(Shift)), .stays = calloc((size_t)p->nops + 1, 1),
              .marks = calloc(((size_t)p->nops + 1) * MARKS * 2, sizeof(uint64_t)),
              .quotes = calloc((size_t)p->nlits + 1, sizeof(bool))};
     if (!g.cands || !g.computes || !g.sites || !g.marks || !g.quotes || !g.target) ppmp_fatal("out of memory");
-    if (!g.effect || !g.places || !g.written || !g.log) ppmp_fatal("out of memory");
+    if (!g.effect || !g.places || !g.written || !g.log || !g.shift || !g.stays) ppmp_fatal("out of memory");
     for (uint32_t i = 0; i < p->nops; i++)
         if (p->ops[i].kind == OP_PUSH) g.quotes[p->ops[i].arg] = p->src[p->ops[i].start] == '"';
     /* This counts on nothing, so what it finds holds for both programs below. */
     g.sure = g.regs = true;
     find_effects(&g);
     find_ranges(&g);
+    find_shifts(&g);
 
     fputs("/* Made by ppmp build from ", out);
     for (const char *s = p->file; *s; s++) /* keep the comment closed */
@@ -3038,7 +3171,7 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind) {
     memset(g.effect, 0, ((size_t)p->nblocks + 1) * sizeof *g.effect);
     find_names(&g);
     g.assume = true;
-    emit_program(&g, out);
+    emit_program(&g, out, from);
     fprintf(out, "\n#define PLAIN %s\n", g.assumed ? "xprogram" : "0");
     if (g.assumed) {
         /* The same without counting on anything, under other names. */
@@ -3051,14 +3184,17 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind) {
         g.nnames = 0;
         g.guess = (Effect){0};
         memset(g.effect, 0, ((size_t)p->nblocks + 1) * sizeof *g.effect);
-        emit_program(&g, out);
+        emit_program(&g, out, from);
         fputs("#undef program\n", out);
     }
     fprintf(out, "#define WINDOW %u\n", g.opens ? (unsigned)ranges_window(g.ranges) : 0);
+    emit_start(&g, out);
     const RuntimeObject *object = ppmp_runtime_objects;
     while (object->bits && (object->bits != ranges_cell_bits(g.ranges) || object->sign != (low < 0))) object++;
     ranges_free(g.ranges);
     free(g.target);
+    free(g.shift);
+    free(g.stays);
     free(g.names);
     free(g.cands);
     free(g.computes);

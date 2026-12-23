@@ -82,6 +82,7 @@ typedef struct {
     uint32_t at; /* the first operation that uses it */
     bool checked; /* the pass has looked at a position that has no even steps */
     bool small;   /* and at what the cell held, which is not large */
+    bool inside;  /* src/ranges.c has shown that all passes find it in the window */
 } Place;
 
 /* What a pass does to the tape, for a sweep that goes in order. */
@@ -384,11 +385,18 @@ static int find_place(Sweep *s, int pos, uint32_t at) {
     int64_t own;
     if (ranges_own(known_ranges, at, &own)) pos = number(s, own);
     else if (s->ordered && s->npath && is_loose(s, at)) pos = by_path(s, pos, number(s, NOWHERE));
+    /* An if may not get there, so what is shown for `at` says nothing about the
+     * other passes then. */
+    const uint8_t kind = s->p->ops[at].kind;
+    const bool inside = !s->npath && (kind == OP_GET || kind == OP_SET) && known_ranges && ranges_in_window(known_ranges, at);
     for (int i = 0; i < s->nplaces; i++)
-        if (s->places[i].pos == pos) return i;
+        if (s->places[i].pos == pos) {
+            s->places[i].inside |= inside;
+            return i;
+        }
     if (s->nplaces == MAX_PLACES) return fail(s);
     Place *place = &s->places[s->nplaces];
-    *place = (Place){.pos = pos, .state = -1, .step = -1, .value = -1, .first_set = -1, .last_get = -1, .at = at};
+    *place = (Place){.pos = pos, .state = -1, .step = -1, .value = -1, .first_set = -1, .last_get = -1, .at = at, .inside = inside};
     s->known[s->nplaces] = -1;
     if (is_same(s, pos)) {
         State *state = &s->states[s->nstates];
@@ -431,6 +439,8 @@ static void store(Sweep *s, int i, int value) {
 }
 
 static int get(Sweep *s, Pass *pass, uint32_t at) {
+    int64_t n;
+    if (known_ranges && ranges_always(known_ranges, at, &n)) return number(s, n);
     int i = find_place(s, pass->mp, at);
     if (s->failed) return 0;
     if (s->ordered) return on_path(s, look_at(s, i));
@@ -1377,10 +1387,21 @@ static bool is_free(Sweep *s, int a) {
     return find_free(s, a);
 }
 
+/* Where they are at the start of a chunk. In a short lane they are counted in short
+ * numbers from there on: else the C compiler counts in long ones first. */
+static void write_step_starts(Sweep *s, int depth) {
+    for (int i = 0; i < s->nstates && s->lane < 64; i++)
+        if (s->states[i].class == STEPS) {
+            Name by = name_of(s, 'a', s->states[i].part);
+            line(s, depth, "const WLane j%d = (WLane)w_add(s%d, (int64_t)((uint64_t)at * (uint64_t)%s)), h%d = (WLane)%s;", i, i, by.s, i, by.s);
+        }
+}
 /* The states in a node that go up in steps, as variables in the passes. */
 static void write_steps(Sweep *s, int depth, bool *need) {
     for (int i = 0; i < s->nstates; i++)
-        if (need[i]) {
+        if (need[i] && s->lane < 64) {
+            line(s, depth, "const int%d_t i%d = W_LANE(%d, j%d + (WLane)k * h%d);", s->lane, i, s->lane, i, i);
+        } else if (need[i]) {
             Name by = name_of(s, 'a', s->states[i].part);
             line(s, depth, "const int%d_t i%d = W_LANE(%d, w_add(s%d, (int64_t)((uint64_t)(at + k) * (uint64_t)%s)));", s->lane, i, s->lane, i, by.s);
         }
@@ -1416,6 +1437,9 @@ static OwnName own_cell(const Sweep *s, int i) {
         if (ranges_owned_cell(known_ranges, k) == s->nodes[pos].n) return ranges_cell_name(s->nodes[pos].n);
     return (OwnName){""};
 }
+
+static bool needs_window;
+bool sweep_needs_window(void) { return needs_window; }
 
 /* Everything up to the passes: whether there is anything to do, and how much. */
 static void write_start(Sweep *s, const Until *until) {
@@ -1478,7 +1502,15 @@ static void write_start(Sweep *s, const Until *until) {
         of = compute(s, 1, 'a', place->pos);
         by = compute(s, 1, 'a', place->step);
         line(s, 1, "const int64_t p%d = %s >> 1, d%d = %s >> 1;", i, of.s, i, by.s);
-        line(s, 1, "n = w_inside(p%d, d%d, n);", i, i);
+        /* All of the n passes are ones that the loop does. */
+        if (place->inside && !s->ordered && s->test < 0) {
+            /* One that stands still is no place for a sweep. */
+            if (!is_number(s, place->step) || is_the_number(s, place->step, 0)) line(s, 1, "if (d%d == 0) return w_none(wait);", i);
+            line(s, 1, "SURE(w_inside(p%d, d%d, n) == n);", i, i);
+            needs_window = true;
+        } else {
+            line(s, 1, "n = w_inside(p%d, d%d, n);", i, i);
+        }
     }
     line(s, 1, "if (n < %s) return w_none(wait);", least);
     line(s, 1, "int64_t most = %d;", s->chunk);
@@ -1517,6 +1549,7 @@ static int sum_bits(const Sweep *s, int part) {
 static void write_chunk(Sweep *s) {
     bool need[MAX_STATES] = {false};
     bool first = false, temp[MAX_PLACES];
+    write_step_starts(s, 2);
     for (int i = 0; i < s->nplaces; i++) {
         const Place *place = &s->places[i];
         temp[i] = place->value >= 0 && !is_free(s, place->value);
@@ -1999,6 +2032,7 @@ static bool is_plain(const Program *p, uint32_t at) {
 }
 
 bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char *name, bool *changes) {
+    needs_window = false;
     if (held > SWEEP_HELD || p->ops[at].arg - at > MAX_OPS) return false;
     Until until = {0};
     /* tests/sweep_fuzz.py sets this, to test the harder kind with all loops. */

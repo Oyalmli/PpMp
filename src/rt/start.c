@@ -93,6 +93,25 @@ PPMP_FN void ppmp_read_more(void) {
     start_at = start_input.len += (size_t)k;
 }
 
+PPMP_FN void ppmp_start_stack(Rt *rt, const Val *v, size_t n) {
+    for (size_t i = 0; i < n; i++) ppmp_push(rt, v[i]);
+}
+PPMP_FN void ppmp_start_cells(Rt *rt, int64_t first, const Near *cells, size_t n) {
+    /* In pieces, since the window grows with what is in it. */
+    for (size_t k; n; n -= k, cells += k, first += (int64_t)k) {
+        k = n < 4096 ? n : 4096;
+        tape_put(&rt->tape, first + (int64_t)k - 1, near_val(cells[k - 1]));
+        if (tape_in_window(&rt->tape, first) && tape_in_window(&rt->tape, first + (int64_t)k - 1))
+            memcpy(rt->tape.cell0 + first, cells, k * sizeof *cells);
+        else
+            for (size_t i = 0; i < k; i++) tape_put(&rt->tape, first + (int64_t)i, near_val(cells[i]));
+    }
+}
+PPMP_FN void ppmp_start_key(Rt *rt, Val key, Val v) {
+    map_set_any(&rt->map, key, v);
+    val_drop(key);
+}
+
 static void *start_thread(void *arg) {
     const PpmpProgram *p = program_of;
     Rt *rt = p->rt;
@@ -101,8 +120,6 @@ static void *start_thread(void *arg) {
         p->program();
         return NULL;
     }
-    start_seed = rt->rng;
-    start_base = ppmp_mem_used();
     if (!setjmp(start_again)) {
         p->program();
         return NULL;
@@ -114,10 +131,10 @@ static void *start_thread(void *arg) {
     ppmp_mem_count(ppmp_mem_used(), start_base);
     rt->out_fn = start_write;
     tape_use_window(&rt->tape);
-    p->fresh();
     start_last = true;
     start_at = 0;
     start_written = 0;
+    p->fresh();
     p->plain();
     return NULL;
 }
@@ -132,6 +149,8 @@ static void start_program(const PpmpProgram *p, uint64_t seed, size_t limit) {
     tape_use_window(&rt->tape);
     p->literals();
     ppmp_mem_set_limit(limit);
+    start_seed = rt->rng;
+    start_base = ppmp_mem_used();
     p->fresh();
 
     /* Nested calls use the C stack, so the program runs on a thread with a stack

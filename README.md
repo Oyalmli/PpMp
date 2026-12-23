@@ -26,6 +26,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `ppmp run`, with `--seed` and `--max-memory` | Done |
 | Execution trace (`ppmp run --trace FILE`) | Done |
 | `ppmp build`, compiling to C with the same runtime | Done |
+| `ppmp build --precompute N`, running the start of a program while building it | Done |
 | Memory analysis: warnings from `ppmp build`, `--explain-memory`, `--no-memory-warnings` | Done |
 | Terminal view (`ppmp`, `ppmp FILE`) | Done |
 | WebAssembly build and the 3D visualizer (`make visualizer`) | Done |
@@ -40,7 +41,8 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
 | `src/handover.c`, `src/load.c` | Compile a program while `ppmp run` runs it, put the result into the same process, and let it take over |
 | `src/emit.c` | PPMP to C. It follows the stack while writing and keeps values in C variables where it can. |
-| `src/emit_text.h`, `src/emit_wide.h` | The parts of it for texts and for numbers of up to 127 bits |
+| `src/emit_text.h`, `src/emit_wide.h`, `src/emit_mp.h` | The parts of it for texts, for numbers of up to 127 bits, and for the cells around MP |
+| `src/precompute.c`, `src/emit_start.h` | `--precompute`: runs the start of a program, and writes what it left into the C |
 | `src/ranges.c` | Which numbers and positions are possible in a program, so that tests can be left out |
 | `src/sweep.c` | Loops along the tape that a compiled program can do many passes of at once |
 | `src/compile.c` | `ppmp build`: runs the C compiler on the result, and links it with the runtime |
@@ -69,6 +71,8 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
 | `tests/calls_fuzz.py` | Does the same for functions in cells, tables of blocks and stacks of unknown height |
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
+| `tests/frames_fuzz.py` | Does the same for functions that use the cells around MP, and for ifs around ifs |
+| `tests/precompute_fuzz.py` | Does the same for `--precompute`, stopping after a different number of steps each time |
 | `tests/ranges_fuzz.py` | Checks the proofs that let compiled programs leave out tests, with values and positions close to the limits |
 | `tests/sweep_fuzz.py` | Does the same for loops along the tape, which compiled programs do many passes of at once |
 | `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
@@ -82,7 +86,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `examples/` | The example programs from the specification, and `words.ppmp`, which uses the map |
 
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
-names another compiler and `PPMP_CFLAGS` replaces `-O2`.
+names another compiler and `PPMP_CFLAGS` replaces `-O2 -falign-loops=32`.
 
 `make` compiles the runtime once for each kind of cell and puts the results into
 `ppmp`. A program is linked with one of them, so the C compiler only has the
@@ -142,6 +146,14 @@ bits, a cell is always small or MP is always near cell 0, the test for it is
 left out. With `PPMP_CFLAGS=-DPPMP_CHECK` a compiled program looks at run time
 whether each of those proofs was right, and stops if not.
 
+A function that moves MP and uses the cells around it, as recursive ones do for
+their own variables, looks once when it is called whether the lowest and the
+highest of these cells are in the plain row of memory near cell 0. After that
+none of them needs a test. A number that is the same every time, such as a
+limit in a cell that is stored once, becomes a constant in the C. And an `if`
+with nothing in it but another `if`, as in `f{:5<{...}?}?`, is one jump, since
+the processor is bad at guessing two of them.
+
 Some cells never get to the tape. If everything that ever uses a cell finds MP at
 that one cell, as in `5tg` and `5ts`, and is a `g`, an `s` or the end of a loop
 on the tape, and only small numbers go in, then the cell is a C variable too. So
@@ -198,6 +210,28 @@ it is not for loops with much to do in an if that is rarely taken, nor for those
 where the next position waits for that choice, as in a binary search. Where
 `src/ranges.c` shows that the ordinary loop needs no tests at all, that one is
 mostly faster and there is no sweep in order.
+
+## Running the start while building
+
+Much of what a program does is the same every time: it makes a table, or puts
+numbers in cells, before it reads anything. With `--precompute N`, `ppmp build` runs
+the program for up to N steps, and the compiled one begins where that stopped:
+
+```
+ppmp build primes.ppmp --precompute 100M
+```
+
+It stops before the first `,`, random number or error, and only between two
+operations that are not inside a loop or a block, so a loop runs as a whole or not
+at all. The stack, the tape, the map, MP and the output so far go into the
+compiled program. What it knows about the cells then holds for the rest of the
+program: a modulus that was computed is as fast as one that is written as a number.
+`ppmp` says how far it got.
+
+This is what `constexpr` does in C++ and `comptime` in Zig, and like there one has to
+ask for it. It makes building slower and the file larger, since a table is then
+in the file. A program without input can run as a whole that way, which leaves only
+its output, so none of the programs in `bench/` are built with it.
 
 ## Speed
 

@@ -119,3 +119,12 @@
 2147483641
 2147483641
 901 2147483705\c
+### sweep-that-stands-still
+# Both cells are the same ones on every pass, and proven to be in the window.
+9 0[oo-:2097100+tv7s:2097080+tg1+s$z1+z1+:33<]$$2097089tgp32w2097108tgp32w2097109tgp
+--- out
+33 7 0\c
+### sweep-with-a-constant-that-is-just-too-large
+4611686018427387904 50ts0[50tg1-o100+ts1+:40<]$139tgp32w50tgp
+--- out
+4611686018427387903 4611686018427387904\c

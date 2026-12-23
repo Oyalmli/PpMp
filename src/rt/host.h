@@ -20,7 +20,8 @@ typedef struct {
     const char *file;
     const uint32_t (*pos)[2]; /* line and column of every operation, for error messages */
     void (*literals)(void);   /* makes the numbers and texts that are too large for one word */
-    void (*fresh)(void);      /* opens the window and clears the cells that are C variables */
+    void (*fresh)(void);      /* opens the window, clears the cells that are C variables, and
+                                 puts back what the program had when it was built */
     void (*program)(void);
     void (*plain)(void);      /* the same without counting on anything, or NULL if it does not */
     bool calls, random;
@@ -33,6 +34,11 @@ __attribute__((noreturn)) PPMP_FN void ppmp_stop(const char *msg);
 __attribute__((noreturn)) PPMP_FN void ppmp_start_over(void);
 /* For an operation that waits for input. */
 PPMP_FN void ppmp_read_more(void);
+
+/* For a program that was run up to some place when it was built. */
+PPMP_FN void ppmp_start_stack(Rt *rt, const Val *v, size_t n);
+PPMP_FN void ppmp_start_cells(Rt *rt, int64_t first, const Near *cells, size_t n);
+PPMP_FN void ppmp_start_key(Rt *rt, Val key, Val v); /* takes both */
 
 PPMP_FN void ppmp_host_write(void *ctx, const uint8_t *p, size_t n);
 PPMP_FN void ppmp_host_read(Rt *rt);

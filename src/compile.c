@@ -48,6 +48,11 @@ static bool finish(FILE *f) {
     return fclose(f) == 0 && good;
 }
 
+/* A small loop can be a third slower if it begins at an unlucky address, and
+ * where it does changes with everything before it. So all of them begin at a good one. */
+#define ALIGN_LOOPS "-falign-loops=32"
+#define OPTIONS "-O2 " ALIGN_LOOPS
+
 /* Compiles c_path, and links it with an object if there is one. */
 static int run_compiler(const char *compiler, const char *options, const char *c_path, const char *object, const char *output) {
     char *argv[40], copy[512];
@@ -82,11 +87,11 @@ static const char *const compilers[] = {"cc", "clang", "gcc", NULL};
 
 /* Links the program with the runtime that ppmp has. False if that did not work,
  * for whatever reason. */
-static bool build_apart(const Program *p, const char *output) {
+static bool build_apart(const Program *p, const char *output, const Start *start) {
     char c_path[PATH_SIZE], object_path[PATH_SIZE];
     FILE *c = temporary(c_path);
     if (!c) return false;
-    const RuntimeObject *object = compile_to_c(p, c, C_APART);
+    const RuntimeObject *object = compile_to_c(p, c, C_APART, start);
     bool good = finish(c) && object;
     FILE *o = good ? temporary(object_path) : NULL;
     if (o) {
@@ -94,7 +99,7 @@ static bool build_apart(const Program *p, const char *output) {
         good = finish(o);
         int code = 127;
         for (int k = 0; good && compilers[k] && code == 127; k++)
-            code = run_compiler(compilers[k], "-O2", c_path, object_path, output);
+            code = run_compiler(compilers[k], OPTIONS, c_path, object_path, output);
         good &= code == 0;
         unlink(object_path);
     }
@@ -128,7 +133,7 @@ static void stop_working(void) {
 /* Compiles the C in one file to an object in the other. Neither has a name, so
  * nothing is left behind if the program ends before this does. */
 static bool compile_object(const char *clang, int c, int object) {
-    char *const argv[] = {"clang", "-O2", "-w", "-x", "c", "-", "-c", "-o", "-", NULL};
+    char *const argv[] = {"clang", "-O2", ALIGN_LOOPS, "-w", "-x", "c", "-", "-c", "-o", "-", NULL};
     posix_spawn_file_actions_t files;
     pid_t pid;
     int status = -1;
@@ -162,7 +167,7 @@ void (*compile_in_memory(const Program *p))(const PpmpTakeover *) {
     const char *clang = find_clang();
     FILE *c = clang ? tmpfile() : NULL, *o = c ? tmpfile() : NULL;
     if (o) {
-        const RuntimeObject *runtime = compile_to_c(p, c, C_TAKEOVER);
+        const RuntimeObject *runtime = compile_to_c(p, c, C_TAKEOVER, NULL);
         ObjectFile files[2] = {{NULL, 0}, {runtime ? runtime->bytes : NULL, runtime ? runtime->size : 0}};
         if (runtime && fflush(c) == 0 && compile_object(clang, fileno(c), fileno(o))) files[0].bytes = read_all(fileno(o), &files[0].size);
         if (files[0].bytes) *(void **)&result = load_objects(files, 2, "_ppmp_take_over");
@@ -179,11 +184,11 @@ void (*compile_in_memory(const Program *p))(const PpmpTakeover *) {
 }
 #endif
 
-int compile_build(const Program *p, const char *output, const char *keep_c) {
+int compile_build(const Program *p, const char *output, const char *keep_c, const Start *start) {
     /* These replace the compiler and its -O2. */
     const char *compiler = getenv("PPMP_CC"), *options = getenv("PPMP_CFLAGS");
     if (compiler && !*compiler) compiler = NULL;
-    if (!keep_c && !compiler && !options && build_apart(p, output)) return 0;
+    if (!keep_c && !compiler && !options && build_apart(p, output, start)) return 0;
 
     /* Write the C source to a temporary file, or to keep_c if asked. */
     char tmp_path[PATH_SIZE];
@@ -193,14 +198,14 @@ int compile_build(const Program *p, const char *output, const char *keep_c) {
         fprintf(stderr, "ppmp: cannot write %s: %s\n", c_path, strerror(errno));
         return 2;
     }
-    compile_to_c(p, out, C_WHOLE);
+    compile_to_c(p, out, C_WHOLE, start);
     if (!finish(out)) {
         fprintf(stderr, "ppmp: cannot write %s: %s\n", c_path, strerror(errno));
         if (!keep_c) unlink(c_path);
         return 2;
     }
 
-    if (!options) options = "-O2";
+    if (!options) options = OPTIONS;
     int code = compiler ? run_compiler(compiler, options, c_path, NULL, output) : 127;
     for (int k = 0; !compiler && compilers[k] && code == 127; k++)
         code = run_compiler(compilers[k], options, c_path, NULL, output);

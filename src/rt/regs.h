@@ -243,6 +243,8 @@ PPMP_FN Val r_map_add(uint32_t at, Val n, Val key) {
  * compiler from storing two values as one pair, as for r_push2. */
 #define L_IN() do { if (STACKED) bot = R.stack, sp = bot + R.sp, lim = bot + R.cap; } while (0)
 #define L_OUT() do { if (STACKED) R.sp = (size_t)(sp - bot); } while (0)
+/* Are there fewer than n values? n is small. */
+#define L_LESS(n) ((uintptr_t)sp < (uintptr_t)(bot + (n)))
 #define L_PUSH(at, v)                                        \
     do {                                                     \
         if (RARELY(sp == lim)) {                             \
@@ -419,6 +421,7 @@ PPMP_HOT Val u_mod_natural(Val a, Val b) {
     return a % b;
 }
 PPMP_HOT Val u_mul_mod(Val a, Val b, int64_t n) { return f_mod_by(u_mul(a, b), n); }
+PPMP_HOT Val u_mul_mod_natural(Val a, Val b, int64_t n) { return u_mod_natural(u_mul(a, b), val_of_small(n)); }
 /* The cell is in the window, */
 PPMP_HOT bool u_get_any(Near *cell0, int64_t mp, Val *out) {
     PPMP_ON_TAPE(mp, mp);
@@ -457,6 +460,18 @@ PPMP_HOT void u_set(Near *cell0, int64_t mp, Val v) {
     PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp) && val_is_small(near_val(cell0[mp])) && near_val(near_of(v)) == v);
     cell0[mp] = near_of(v);
+}
+
+/* Are the cells from MP + low to MP + high in the window? It is made large
+ * enough if they are not too far from cell 0. The cells of a function's frame are looked at once then. */
+__attribute__((noinline, cold)) PPMP_FN bool f_frame_far(uint64_t first, uint64_t last) {
+    return first <= last && last < PPMP_BELOW + PPMP_WORTH && tape_open(&R.tape, (uint32_t)(last < PPMP_BELOW ? 1 : last - PPMP_BELOW + 1));
+}
+PPMP_HOT bool f_frame(int64_t mp, int64_t low, int64_t high, Near **cell0) {
+    uint64_t first = (uint64_t)mp + (uint64_t)low + PPMP_BELOW, last = (uint64_t)mp + (uint64_t)high + PPMP_BELOW;
+    if (RARELY(first > last || last >= R.tape.nnear) && !f_frame_far(first, last)) return false;
+    *cell0 = R.tape.cell0;
+    return true;
 }
 
 /* Fast versions that count on a window of a certain size run with fewer nested

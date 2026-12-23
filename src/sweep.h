@@ -32,5 +32,7 @@ typedef struct {
  * what src/ranges.c found out about the program, or NULL. */
 void sweep_know(SweepName *names, uint32_t count, const uint32_t *held, const Ranges *ranges);
 bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char *name, bool *changes);
+/* Does the last one count on a window with all that ranges_in_window says? */
+bool sweep_needs_window(void);
 
 #endif

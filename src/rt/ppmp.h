@@ -80,6 +80,7 @@ PPMP_FN void ppmp_fatal(const char *msg);
  * to give up by calling the fatal hook. A signal handler can call this. */
 PPMP_FN void ppmp_interrupt(bool on);
 PPMP_FN void ppmp_poll(void); /* the long operations call this as they go */
+PPMP_FN void ppmp_poll_most(uint64_t n); /* and that so often at most, then it is fatal. 0 is no limit */
 
 /* r = a * b, for numbers of an and bn 64-bit limbs, lowest first. It is the fastest
  * way for very long ones, but takes up to 12 times the memory of r. See ntt.c. */
@@ -309,6 +310,11 @@ typedef struct Tape {
     Far far;
 } Tape;
 #define PPMP_BELOW 16384 /* cells below cell 0 that are in the window */
+#define PPMP_ABOVE (1u << 17) /* cells above it that may always be in it */
+/* A compiled program can open a window of up to this many cells without knowing
+ * how many of them it will use. That takes no memory until they are used, but a
+ * page for each cell if they are far apart, so 16 MB in the worst case. */
+#define PPMP_WORTH (1u << 21)
 
 PPMP_FN void tape_init(Tape *t);
 PPMP_FN void tape_free(Tape *t);

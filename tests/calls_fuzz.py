@@ -349,7 +349,7 @@ def run(cmd, some=0):
         return None if child.returncode == -9 else (out.read(), err.read(), child.returncode)
 
 
-def one(seed):
+def one(seed, make=make, options=None):
     rng = random.Random(seed)
     text = make(rng)
     if rng.random() < 0.1:
@@ -364,7 +364,8 @@ def one(seed):
         want = run([PPMP, "run", path] + args)
         if want is None or b"memory" in want[1]:
             return "skipped"
-        built = subprocess.run([PPMP, "build", path, "-o", exe], capture_output=True, env=dict(os.environ, PPMP_CFLAGS=flags))
+        built = subprocess.run([PPMP, "build", path, "-o", exe] + (options(rng) if options else []), capture_output=True,
+                               env=dict(os.environ, PPMP_CFLAGS=flags))
         if built.returncode:
             return "seed %d does not build\n%s\n%s" % (seed, text, built.stderr.decode()[-2000:])
         got = run([exe] + args, rng.choice([2, 3] if "{c0[" in text else [0, 0, 0, 0, 1, 2, 3]))
@@ -377,12 +378,13 @@ def one(seed):
     return ("error" if want[2] else "ok") + (" after starting over" if over else "")
 
 
-def main():
+def main(make=make, options=None):
+    """The other tests call this with programs and options for `ppmp build` of their own."""
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 200
     first = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     counts = {}
     with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 2)) as pool:
-        for result in pool.map(one, range(first, first + rounds)):
+        for result in pool.map(lambda seed: one(seed, make, options), range(first, first + rounds)):
             if result.startswith("seed"):
                 print(result)
                 result = "failed"

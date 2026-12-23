@@ -2,6 +2,7 @@
 #ifndef PPMP_RANGES_H
 #define PPMP_RANGES_H
 
+#include "precompute.h"
 #include "program.h"
 
 /* What a block does to the stack, if that is always the same. */
@@ -25,10 +26,16 @@ typedef enum {
 typedef struct Ranges Ranges;
 
 /* `effect` has an entry for each block, from 1 on. */
-Ranges *ranges_find(const Program *p, const BlockEffect *effect);
+/* If start is not NULL, the program begins there. */
+Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *start);
 void ranges_free(Ranges *r);
 
 bool ranges_fact(const Ranges *r, uint32_t at, Fact fact);
+
+/* The operation computes or reads a number that is always the same, *n. */
+bool ranges_always(const Ranges *r, uint32_t at, int64_t *n);
+/* It takes two, and the one on top is. */
+bool ranges_always_with(const Ranges *r, uint32_t at, int64_t *n);
 
 /* The operation finds MP in the window, if that has ranges_window cells from
  * cell 0 up. That is 0 if there is no need to make it larger. */

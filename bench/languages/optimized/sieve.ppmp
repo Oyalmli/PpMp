@@ -1,16 +1,28 @@
-# Only odd numbers: cell i stands for 2i+1.
+# Only odd numbers: cell i stands for 2i+1. In 80 pieces of 62500 cells, which
+# fit in the cache. Cells from 63000 on have the numbers below 3163, and cell
+# 70000 has where the piece begins.
 
-1[
-  :tg! {                        # 2i+1 is a prime
-    :2*1+
-    o:1+*2*                     # the cell of its square
-    [ :t1s o+ :5000000< ]$$     # cross out its odd multiples from there on
-  }?
-  1+ :1581<
+1[                                       # the small ones first
+  :63000+tg! { :2*1+ o:1+*2* 63000+ [ :t1s o+ :64581< ]$$ }?
+  1+ :28<
 ]$
 
-2 1[                            # add up what is left, and 2
-  :tg! {:2*1+ r+z}?
-  1+ :5000000<
-]$
+2 0 70000ts [
+  0[ :t0s 1+ :62500< ]$
+  1[
+    :63000+tg! {                         # 2i+1 is a prime
+      :2*1+
+      o:1+*2* 70000tg-                   # the cell of its square,
+      :0< { o% }?                        # or its first multiple in this piece
+      :62500< { [ :t1s o+ :62500< ] }? $$
+    }?
+    1+ :1581<
+  ]$
+  70000tg! { 0t1s }?                     # 1 is no prime
+  0[                                     # add up what is left
+    :tg! { :70000tg+ 2*1+ r+z }?
+    1+ :62500<
+  ]$
+  70000tg 62500+ :70000ts 5000000<
+]
 p 10w
