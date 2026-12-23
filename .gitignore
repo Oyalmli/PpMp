@@ -2,3 +2,5 @@ build/
 /ppmp
 node_modules/
 __pycache__/
+bench/languages/*/obj/
+bench/languages/*/bin/
