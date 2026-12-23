@@ -1,3 +1,17 @@
 # The sum of the primes below 10000000.
-2[:tg!{:3163<{::*[:t1so+:10000000<]$}?}?1+:10000000<]$
-0 2[:tg!{:r+z}?1+:10000000<]$p10w
+# Cell n is 1 if n is a multiple of a smaller number.
+
+2[
+  :tg! {                        # n is a prime
+    :3163< {                    # with a square below 10000000
+      ::*[ :t1s o+ :10000000< ]$   # cross out its multiples from there on
+    }?
+  }?
+  1+ :10000000<
+]$
+
+0 2[                            # add up what is left
+  :tg! {:r+z}?
+  1+ :10000000<
+]$
+p 10w

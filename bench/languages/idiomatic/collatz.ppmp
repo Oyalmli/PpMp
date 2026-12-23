@@ -1,3 +1,20 @@
 # The longest Collatz chain below 600000. Cell n keeps the length from n, for the n below 600000.
-1t1s{:600000<{:tg}{0};:{z$}{$:2%{:3*1+}{:2/};1@1+z:600000<{oots}?$};}$
-0 1[:1@roo<{z$}{$};z1+:600000<]$p10w
+
+1t 1s                           # the length from 1 is 1
+
+{                               # block 1: takes n, gives the length of its chain
+  :600000< {:tg} {0};           # what cell n has, if n is below 600000
+  : {z$} {                      # anything but 0 is the length
+    $
+    :2% {:3*1+} {:2/};          # the next number
+    1@ 1+                       # is one step closer to 1
+    z :600000< {oots}? $        # keep the length in cell n
+  };
+}$
+
+0 1[                            # the longest so far, and n
+  :1@
+  roo< {z$} {$};                # the longer of the two
+  z1+ :600000<
+]$
+p 10w

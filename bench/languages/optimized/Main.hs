@@ -50,33 +50,38 @@ countWords = do
           else find i key distinct most ((h + 1) .&. 65535)
     go 0 0 0 0
 
+-- | Counts each value, and stores it 4 times whatever its count is, as few need more.
 sorted :: IO ()
 sorted = do
   let n = 3000000
-  a <- mallocBytes (4 * n) :: IO (Ptr Word32)
-  b <- mallocBytes (4 * n) :: IO (Ptr Word32)
-  lo <- callocBytes (8 * 2048) :: IO (Ptr Int)
-  hi <- callocBytes (8 * 2048) :: IO (Ptr Int)
+      values = 2147484
+  count <- callocBytes values :: IO (Ptr Word8)
+  a <- mallocBytes (4 * (n + 4)) :: IO (Ptr Word32)
   let fill !i !s | i == n = pure ()
                  | otherwise = do
           let s' = rnd s
-              v = fromIntegral s' `quot` 1000 :: Word32
-          pokeElemOff a i v
-          _ <- add lo (low v) 1
-          _ <- add hi (high v) 1
-          fill (i + 1) s'
-      starts c !i !x | i == 2048 = pure ()
-                     | otherwise = do k <- peekElemOff c i; pokeElemOff c i x; starts c (i + 1) (x + k)
-      low v = fromIntegral (v .&. 2047)
-      high v = fromIntegral (v `unsafeShiftR` 11 .&. 2047)
-      total !i !k !t | i == n = print (t :: Int)
-                     | otherwise = do v <- peekElemOff a i; total (i + 1) (if k == 6 then 0 else k + 1) (t + k * fromIntegral v)
+          _ <- add count (fromIntegral (s' `quot` 1000)) 1
+          fill (i + 1 :: Int) s'
+      store !v !at | v == values = pure ()
+                   | otherwise = do
+          c <- fromIntegral <$> peekElemOff count v
+          let x = fromIntegral v :: Word32
+              two = fromIntegral x * 0x100000001 :: Word64
+              to = castPtr (a `plusPtr` (4 * at)) :: Ptr Word64
+          pokeElemOff to 0 two
+          pokeElemOff to 1 two
+          if c > 4 then loop (at + 4) (at + c) $ \i -> pokeElemOff a i x else pure ()
+          store (v + 1) (at + c)
+      get i = fromIntegral <$> peekElemOff a i :: IO Int
+      total !i !t | i + 7 > n = rest i t
+                  | otherwise = do
+          b <- get (i + 1); c <- get (i + 2); d <- get (i + 3); e <- get (i + 4); f <- get (i + 5); g <- get (i + 6)
+          total (i + 7) (t + b + 2 * c + 3 * d + 4 * e + 5 * f + 6 * g)
+      rest !i !t | i == n = print t
+                 | otherwise = do v <- get i; rest (i + 1) (t + (i `rem` 7) * v)
   fill 0 42
-  starts lo 0 0
-  starts hi 0 0
-  loop 0 n $ \i -> do v <- peekElemOff a i; j <- add lo (low v) 1; pokeElemOff b j v
-  loop 0 n $ \i -> do v <- peekElemOff b i; j <- add hi (high v) 1; pokeElemOff a j v
-  total 0 0 0
+  store 0 0
+  total 0 0
 
 queens :: Word -> Word -> Word -> Int
 queens 4095 _ _ = 1
@@ -84,7 +89,8 @@ queens c l r = go (complement (c .|. l .|. r) .&. 4095) 0
   where go 0 !n = n
         go f !n = let b = f .&. negate f in go (f .&. (f - 1)) (n + queens (c .|. b) ((l .|. b) `unsafeShiftL` 1) ((r .|. b) `unsafeShiftR` 1))
 
--- | Four numbers of 16 bits in each word, all below 2^15.
+-- | Four numbers of 16 bits in each word, all below 2^15. It goes by way of 4 towns at once,
+-- after the rows of these 4.
 floyd :: IO ()
 floyd = do
   let n = 400
@@ -92,18 +98,32 @@ floyd = do
       tops = 0x8000800080008000 :: Word64
   d <- mallocBytes (2 * n * n) :: IO (Ptr Int16)
   loop 0 (n * n) $ \i -> pokeElemOff d i (fromIntegral (i * 7919 `rem` 1009 + 1))
-  loop 0 n $ \k -> loop 0 n $ \i -> do
-    x <- peekElemOff d (i * n + k)
-    let !xs = fromIntegral x * ones
-        !to = castPtr (d `plusPtr` (2 * i * n)) :: Ptr Word64
-        !from = castPtr (d `plusPtr` (2 * k * n)) :: Ptr Word64
-    loop 0 (n `quot` 4) $ \j -> do
-      a <- peekElemOff to j
-      b <- peekElemOff from j
-      let s = b + xs
-          m = ((a .|. tops) - s) .&. tops
-          less = m - m `unsafeShiftR` 15
-      pokeElemOff to j (a `xor` ((a `xor` s) .&. less))
+  let row i = castPtr (d `plusPtr` (2 * i * n)) :: Ptr Word64
+      way i k = do x <- peekElemOff d (i * n + k); pure $! fromIntegral x * ones :: IO Word64
+      least a s = let m = ((a .|. tops) - s) .&. tops
+                      less = m - m `unsafeShiftR` 15
+                  in a `xor` ((a `xor` s) .&. less)
+      {-# INLINE least #-}
+      relax i k = do
+        !w <- way i k
+        let !to = row i
+            !from = row k
+        loop 0 (n `quot` 4) $ \j -> do
+          a <- peekElemOff to j
+          b <- peekElemOff from j
+          pokeElemOff to j (least a (b + w))
+      relax4 i k = do
+        !w <- way i k; !x <- way i (k + 1); !y <- way i (k + 2); !z <- way i (k + 3)
+        let !to = row i
+            !from = row k
+        loop 0 (n `quot` 4) $ \j -> do
+          a <- peekElemOff to j
+          p <- peekElemOff from j; q <- peekElemOff from (j + 100); r <- peekElemOff from (j + 200); s <- peekElemOff from (j + 300)
+          pokeElemOff to j (least (least (least (least a (p + w)) (q + x)) (r + y)) (s + z))
+  loop 0 (n `quot` 4) $ \b -> do
+    let k = 4 * b
+    loop k (k + 4) $ \m -> loop k (k + 4) $ \i -> if i /= m then relax i m else pure ()
+    loop 0 n $ \i -> if i `quot` 4 /= b then relax4 i k else pure ()
   let total !i !t | i == n * n = print (t :: Int)
                   | otherwise = do v <- peekElemOff d i; total (i + 1) (t + fromIntegral v)
   total 0 0
@@ -183,11 +203,14 @@ collatz = do
   let n = 600000
   l <- callocBytes (2 * n) :: IO (Ptr Word16)
   pokeElemOff l 1 1
-  let go !i !best | i == n = print best
-                  | otherwise = do
-          k <- if odd i then climb i (fromIntegral i) 0 else (+ 1) <$> peekElemOff l (i `unsafeShiftR` 1)
-          pokeElemOff l i k
-          go (i + 1) (max best k)
+  let go !j !best | j == n `quot` 2 = print best
+                  | otherwise = do -- two numbers at a time: 2j is one step from j
+          even' <- (+ 1) <$> peekElemOff l j
+          pokeElemOff l (2 * j) even'
+          let i = 2 * j + 1
+          odd' <- climb i (fromIntegral i) 0
+          pokeElemOff l i odd'
+          go (j + 1) (max best (max even' odd'))
       climb :: Int -> Word64 -> Word16 -> IO Word16
       climb !i !x !k = do
         let y = 3 * x + 1
@@ -195,7 +218,7 @@ collatz = do
             x' = y `unsafeShiftR` z
             k' = k + fromIntegral z + 1
         if x' < fromIntegral i then (+ k') <$> peekElemOff l (fromIntegral x') else climb i x' k'
-  go 2 1
+  go 1 1
 
 -- | Odd numbers only, a part that fits in the cache at a time. i stands for 2i + 1.
 sieve :: IO ()

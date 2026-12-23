@@ -62,6 +62,19 @@
 .gf th,.gf td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--color-border-line)}
 .gf th{font-weight:var(--cds-font-weight-medium)}
 .gf th:nth-child(1),.gf td:nth-child(1),.gf th:nth-child(n+4),.gf td:nth-child(n+4){text-align:right;white-space:nowrap}
+.gf-h2{font-family:var(--font-anthropic-serif);font-weight:400;font-size:clamp(24px,3.4vw,32px);line-height:1.15;margin:44px 0 6px}
+.gf-h2+.gf-sub{margin-bottom:16px}
+.gf-code{margin:16px 0 0;padding:16px 18px;overflow-x:auto;border:1px solid var(--color-border-line);border-radius:10px;background:var(--color-bg);font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:13px;line-height:1.6;tab-size:2;color:var(--color-fg)}
+.gf-code[hidden]{display:none}
+.gf-code:focus-visible{outline:2px solid var(--color-fg);outline-offset:2px}
+.gf-code code{font:inherit}
+.gf i[class^=pp-]{font-style:normal}
+/* Dark on white and light on black, by the lightness of the text around them. */
+.pp-note{color:oklch(from var(--color-fg) calc(.42 + l*.28) 0 0)}.pp-string{color:oklch(from var(--color-fg) calc(.435 + l*.425) .1 240)}
+.pp-math{color:oklch(from var(--color-fg) calc(.435 + l*.425) .13 78)}.pp-stack{color:oklch(from var(--color-fg) calc(.435 + l*.425) .17 135)}.pp-tape{color:oklch(from var(--color-fg) calc(.435 + l*.425) .12 185)}
+.pp-map{color:oklch(from var(--color-fg) calc(.435 + l*.425) .17 45)}.pp-flow{color:oklch(from var(--color-fg) calc(.435 + l*.425) .22 293)}.pp-text{color:oklch(from var(--color-fg) calc(.435 + l*.425) .21 354)}
+.gf-colors{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:12px;font-size:14px;color:var(--cds-text-secondary)}
+.gf-colors b{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-weight:600;margin-right:6px}
 .gf-list{margin:4px 0 0;padding-left:1.2em;max-width:72ch}.gf-list li{margin:5px 0}
 @media(max-width:560px){.gf-logo{width:60px;height:60px}.gf-head{gap:14px;align-items:flex-start}.gf-pick{width:100%}.gf-pick .dash-select{flex:1;width:auto}.gf-stats{gap:12px 26px}.gf-stats strong{font-size:23px}.gf-count{display:none}.gf-about{min-height:4.5em}}
 </style>
@@ -70,7 +83,7 @@
     <svg class="gf-logo" viewBox="0 0 64 64" role="img" aria-label="PPMP">{{LOGO}}</svg>
     <div>
       <h1 class="gf-h1" id="title">How PPMP got faster</h1>
-      <p class="gf-sub">Each graph follows PPMP from its first version on {{FIRST}} to the latest on {{LAST}}. The other languages did not change, so they are level lines.</p>
+      <p class="gf-sub">Each graph follows PPMP from its first version on {{FIRST}} to the latest on {{LAST}}. The other languages are timed as they are now, so they are level lines.</p>
     </div>
   </header>
 
@@ -108,18 +121,37 @@
       <li>Each version runs the program as it was written at that time. The eight programs with a tuned form were first written on the evening of 22 December 2026, so the versions before that run this first form.</li>
       <li>Where the program was rewritten, the step does not come from PPMP alone.</li>
       <li>The other languages were timed the same day, with one thread and only what comes with the language. All programs give the same answers.</li>
+      <li>Every language gets the methods that PPMP uses. When tuned, all of them sort by counting how often each value occurs, follow two Collatz numbers at a time, and update a table of towns by way of four towns at once. That last one is left out in Java, where it was slower, and in Python, which handles a whole row as one long number.</li>
+      <li>One difference is left in ordinary code: PPMP has no built-in sort, so it has a quicksort written by hand, where the others call their library.</li>
       <li>Ordinary code is how one would normally write it. Tuned code is written for speed. Recursion and very long numbers only have ordinary code.</li>
       <li>One author wrote all the programs, so an expert in one of the languages could make some of them faster.</li>
       <li>The language logos are adapted from the icon set vscode-icons (CC BY-SA 4.0) and are trademarks of their owners.</li>
     </ul>
   </details>
+
+  <h2 class="gf-h2" id="code">The programs in PPMP</h2>
+  <p class="gf-sub">Every character is an operation, apart from numbers, and spaces and line breaks only separate them. What follows a # is a note.</p>
+  <section class="gf-card" aria-labelledby="code">
+    <div class="gf-bar">
+      <div class="gf-pick">
+        <button type="button" class="gf-step" value="-1" aria-label="Previous program"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3.5 5.5 9l5.5 5.5"/></svg></button>
+        <select class="dash-select gf-program" aria-label="Program">
+{{CODE_OPTIONS}}
+        </select>
+        <button type="button" class="gf-step" value="1" aria-label="Next program"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5 12.5 9 7 14.5"/></svg></button>
+      </div>
+      <div class="gf-seg" role="group" aria-label="Version of the program"><button type="button" class="gf-style" value="idiomatic" aria-pressed="true">Ordinary code</button><button type="button" class="gf-style" value="optimized" aria-pressed="false">Tuned for speed</button></div>
+    </div>
+{{CODE}}
+    <div class="gf-colors"><span><b class="pp-math">+</b>Math and logic</span><span><b class="pp-stack">:</b>Stack</span><span><b class="pp-tape">g</b>Tape</span><span><b class="pp-map">A</b>Map</span><span><b class="pp-flow">{</b>Blocks and loops</span><span><b class="pp-text">p</b>Text, input and output</span></div>
+  </section>
 </div>
 <script>
 const LOGOS = {{LOGOS}};
 const NS = 'http://www.w3.org/2000/svg';
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const select = document.querySelectorAll('.gf-program'), styles = document.querySelectorAll('.gf-style'), abouts = document.querySelectorAll('.gf-about');
-const programs = [...select].flatMap((s) => [...s.options].map((o) => o.value));
+const select = document.querySelectorAll('.gf-program'), styles = document.querySelectorAll('.gf-style'), abouts = document.querySelectorAll('.gf-about'), codes = document.querySelectorAll('.gf-code');
+const programs = [...select[0].options].map((o) => o.value);
 const ONE_FORM = ['fib', 'long'];
 let program = programs[0], wanted = 'idiomatic', played = '';
 const style = () => ONE_FORM.includes(program) ? 'idiomatic' : wanted;
@@ -301,6 +333,7 @@ dash.draw('table', (el) => {
 function show() {
   for (const s of select) s.value = program;
   for (const p of abouts) p.hidden = p.id !== program;
+  for (const c of codes) c.hidden = c.dataset.program !== program || c.dataset.style !== style();
   for (const b of styles) { b.setAttribute('aria-pressed', String(b.value === style())); b.disabled = ONE_FORM.includes(program) && b.value === 'optimized'; }
   for (const d of ['count', 'first', 'now', 'times', 'place', 'of', 'chart', 'steps', 'table']) dash.draw(d);
 }

@@ -11,20 +11,23 @@ fn words(){
     }
     println!("{distinct}\n{most}");
 }
-fn sort(){
-    const N:usize=3000000;let mut a=vec![0u32;N];let mut b=vec![0u32;N];let mut lo=[0u32;2048];let mut hi=[0u32;2048];let mut s=42;
-    for x in a.iter_mut(){s=rnd(s);let v=s/1000;*x=v;lo[(v&2047) as usize]+=1;hi[(v>>11&2047) as usize]+=1;}
-    let(mut x,mut y)=(0,0);for i in 0..2048{let c=lo[i];lo[i]=x;x+=c;let c=hi[i];hi[i]=y;y+=c;}
-    for &v in &a{let p=&mut lo[(v&2047) as usize];b[*p as usize]=v;*p+=1;}
-    for &v in &b{let p=&mut hi[(v>>11&2047) as usize];a[*p as usize]=v;*p+=1;}
-    let c=a.chunks_exact(7);let mut t:u64=c.remainder().iter().enumerate().map(|(i,&v)|i as u64*v as u64).sum();
-    for w in c{t+=w[1] as u64+2*w[2] as u64+3*w[3] as u64+4*w[4] as u64+5*w[5] as u64+6*w[6] as u64;}
+fn sort(){ // counts each value, and stores it 4 times whatever its count is, as few need more
+    const N:usize=3000000;let mut count=vec![0u8;2147484];let mut a=vec![0u32;N+4];let(mut s,mut at)=(42,0);
+    for _ in 0..N{s=rnd(s);count[(s/1000) as usize]+=1;}
+    for(v,&n) in count.iter().enumerate(){let n=n as usize;a[at..at+4].fill(v as u32);if n>4{a[at+4..at+n].fill(v as u32);}at+=n;}
+    let w:[u32;56]=std::array::from_fn(|j|j as u32%7);let c=a[..N].chunks_exact(56);
+    let mut t:u64=c.remainder().iter().enumerate().map(|(i,&v)|(i%7) as u64*v as u64).sum();
+    for x in c{t+=x.iter().zip(&w).fold(0u32,|t,(&v,&w)|t.wrapping_add(v.wrapping_mul(w))) as u64;}
     println!("{t}");
 }
 fn go(c:u32,l:u32,r:u32)->u64{if c==4095{return 1;}let mut n=0;let mut f= !(c|l|r)&4095;while f!=0{let b=f&f.wrapping_neg();n+=go(c|b,(l|b)<<1,(r|b)>>1);f&=f-1;}n}
 fn floyd(){
     let mut d:Vec<[i16;400]>=(0..400).map(|i|std::array::from_fn(|j|((i*400+j)*7919%1009+1) as i16)).collect();
-    for k in 0..400{let row=d[k];for r in d.iter_mut(){let x=r[k];for(a,b) in r.iter_mut().zip(&row){*a=(*a).min(x+b);}}}
+    for k in (0..400).step_by(4){ // by way of 4 towns at once, after the rows of these 4
+        for m in k..k+4{let row=d[m];for r in &mut d[k..k+4]{let x=r[m];for(a,b) in r.iter_mut().zip(&row){*a=(*a).min(x+b);}}}
+        let[p,q,r,s]=[d[k],d[k+1],d[k+2],d[k+3]];
+        for a in d.iter_mut(){let(w,x,y,z)=(a[k],a[k+1],a[k+2],a[k+3]);for j in 0..400{a[j]=a[j].min((w+p[j]).min(x+q[j]).min((y+r[j]).min(z+s[j])));}}
+    }
     println!("{}",d.iter().flatten().map(|&x|x as i64).sum::<i64>());
 }
 fn step(w:&[u64;262],o:&mut [u64;262]){
@@ -50,11 +53,12 @@ fn lcs(){
     for _ in 0..3000{s=rnd(s);let mut c=0u64;for(x,m) in v.iter_mut().zip(&m[(s/1000%4) as usize]){let u=*x&m;let(p,c1)=x.overflowing_add(u);let(q,c2)=p.overflowing_add(c);c=(c1|c2) as u64;*x=q|(*x& !u);}}
     println!("{}",v.iter().map(|x|x.count_zeros()).sum::<u32>());
 }
-fn collatz(){
+fn collatz(){ // two numbers at a time: 2j is one step from j
     let mut l=vec![0u16;600000];l[1]=1;let mut best=1;
-    for i in 2..600000usize{
-        let k=if i&1==1{let mut n=i as u64;let mut k=0;loop{n=3*n+1;let z=n.trailing_zeros();n>>=z;k+=z as u16+1;if n<i as u64{break;}}k+l[n as usize]}else{l[i/2]+1};
-        l[i]=k;best=best.max(k);
+    for j in 1..300000usize{
+        let k=l[j]+1;l[2*j]=k;best=best.max(k);
+        let i=2*j+1;let mut n=i as u64;let mut k=0;loop{n=3*n+1;let z=n.trailing_zeros();n>>=z;k+=z as u16+1;if n<i as u64{break;}}
+        let k=k+l[n as usize];l[i]=k;best=best.max(k);
     }
     println!("{best}");
 }

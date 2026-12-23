@@ -1,2 +1,18 @@
 # Counts words in the map. The highest count stays on the stack.
-0[c10kz$:{[32k1zA:1={0tg1+s}?roo<{z}?$z:]$1}{$0};]0tgp10wp10w
+
+0[
+  c 10k z$                      # a line without its end
+  : {
+    [
+      32k                       # split off a word
+      1zA                       # add 1 to its count in the map
+      :1= {0t g1+s}?            # a new word
+      roo< {z}? $               # the higher count
+      z:
+    ]$
+    1
+  } {$0};                       # stop when there is no line
+]
+
+0tg p 10w
+p 10w

@@ -46,28 +46,31 @@ void Floyd()
         for (int j = 0; j < n; j++) d[i, j] = (int)((i * n + j) * 7919L % 1009) + 1;
     for (int k = 0; k < n; k++)
         for (int i = 0; i < n; i++)
-            for (int j = 0; j < n; j++) d[i, j] = Math.Min(d[i, j], d[i, k] + d[k, j]);
+        {
+            int first = d[i, k];
+            for (int j = 0; j < n; j++) d[i, j] = Math.Min(d[i, j], first + d[k, j]);
+        }
     Console.WriteLine(d.Cast<int>().Sum());
 }
 
 void Life()
 {
     const int n = 16384;
-    int[] offsets = [1, 127, 128, 129, n - 1, n - 127, n - 128, n - 129];
-    var a = new bool[n];
-    for (int i = 0; i < n; i++) a[i] = Next() % 3 == 0;
+    var a = new int[n];
+    for (int i = 0; i < n; i++) a[i] = Next() % 3 == 0 ? 1 : 0;
     for (int k = 0; k < 400; k++)
     {
-        var b = new bool[n];
+        var b = new int[n];
         for (int i = 0; i < n; i++)
         {
-            int near = 0;
-            foreach (int d in offsets) if (a[(i + d) % n]) near++;
-            b[i] = near == 3 || near == 2 && a[i];
+            int up = i + n - 128, down = i + 128;
+            int near = a[(up - 1) % n] + a[up % n] + a[(up + 1) % n] + a[(i + n - 1) % n]
+                     + a[(i + 1) % n] + a[(down - 1) % n] + a[down % n] + a[(down + 1) % n];
+            b[i] = near == 3 || near == 2 && a[i] == 1 ? 1 : 0;
         }
         a = b;
     }
-    Console.WriteLine(a.Count(x => x));
+    Console.WriteLine(a.Sum());
 }
 
 void Lcs()
@@ -86,14 +89,17 @@ void Lcs()
 
 void Collatz()
 {
-    var known = new Dictionary<long, int>();
+    const int limit = 600_000;
+    var lengths = new int[limit];
     int Chain(long n)
     {
         if (n == 1) return 1;
-        if (known.TryGetValue(n, out int len)) return len;
-        return known[n] = 1 + Chain(n % 2 == 0 ? n / 2 : 3 * n + 1);
+        if (n < limit && lengths[n] != 0) return lengths[n];
+        int len = 1 + Chain(n % 2 == 0 ? n / 2 : 3 * n + 1);
+        if (n < limit) lengths[n] = len;
+        return len;
     }
-    Console.WriteLine(Enumerable.Range(1, 599_999).Max(i => Chain(i)));
+    Console.WriteLine(Enumerable.Range(1, limit - 1).Max(i => Chain(i)));
 }
 
 void Sieve()

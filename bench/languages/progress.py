@@ -10,7 +10,8 @@ programs are the eight there and the two in extra/, which only have one form.
 
 Writes to build/progress/: the times as CSV files, progress.html to open in a
 browser, and page.html, which is the page alone, for an artifact of the type Data.
-To add a version, commit it and add its commit to progress/versions.csv.
+The programs themselves are shown below the graphs, with the colors that the
+visualizer has. To add a version, commit it and add its commit to progress/versions.csv.
 
 It takes about five minutes: two runs of everything, and more of what is quick
 until --seconds have passed (default 240). All answers must agree.
@@ -20,6 +21,7 @@ import concurrent.futures
 import csv
 import datetime
 import fcntl
+import html
 import json
 import os
 import random
@@ -43,11 +45,11 @@ PROGRAMS = {
     "life": ("Game of Life", "Plays 400 rounds on a board of 128 by 128, where each cell looks at its eight neighbours."),
     "lcs": ("Common subsequence", "Finds the longest series that two lists of 3,000 numbers share. Each step needs the result of the one before."),
     "sieve": ("Primes", "Adds up the primes below 10 million by crossing out numbers in one long row."),
-    "sort": ("Sorting", "Sorts 3 million numbers. Ordinary PPMP has a quicksort written by hand, while the other languages call their library. Tuned, PPMP counts each value, and C sorts by digits."),
+    "sort": ("Sorting", "Sorts 3 million numbers. Ordinary PPMP has a quicksort written by hand, while the other languages call their library. Tuned, all of them count how often each value occurs."),
     "fib": ("Recursion", "Works out the 40th Fibonacci number with a function that calls itself, about 330 million times in all."),
     "queens": ("12 queens", "Counts the ways to place 12 queens on a board so that none attacks another."),
     "words": ("Counting words", "Counts how often each word occurs in a text of a million words."),
-    "collatz": ("Collatz", "Finds the longest Collatz chain from a start below 600,000. Ordinary PPMP now keeps only the lengths below that, like C. Most of the others keep the length of every number they meet."),
+    "collatz": ("Collatz", "Finds the longest Collatz chain from a start below 600,000. Every language keeps the lengths of the chains from there in one row."),
     "long": ("Very long numbers", "Does 100,000 additions that build a number of about 20,900 digits. C and Rust have no such numbers built in, so they are left out."),
 }
 
@@ -150,13 +152,42 @@ def fill(text, **values):
     return text
 
 
+def tokens(text):
+    """What a program is made of. Two that only differ in how they are laid out have the same."""
+    return [t for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|[0-9]+|\S', text) if t[0] != "#"]
+
+
+def highlight(text):
+    """A program as HTML, with the groups of operations from the visualizer."""
+    table = re.search(r"GROUP_OF = \{(.*?)\};", read(ROOT, "web/groups.js"))[1]
+    group = {c: name for name, chars in re.findall(r'(\w+): "(.*?)"', table) for c in chars}
+    parts = []  # neighbours in the same colour are one part
+    for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|[0-9]+|\s+|\S', text):
+        kind = "note" if t[0] == "#" else "string" if t[0] == '"' else group.get(t, "")
+        if parts and parts[-1][0] == kind:
+            parts[-1][1] += t
+        else:
+            parts.append([kind, t])
+    return "".join(f'<i class="pp-{kind}">{html.escape(t)}</i>' if kind else html.escape(t) for kind, t in parts)
+
+
+def write_code(programs):
+    """Every program, of which the page shows one."""
+    for p in programs:
+        for s in styles(p):
+            text = read(HERE, "extra" if p in EXTRA else s, p + ".ppmp").strip()
+            hidden = "" if (p, s) == (programs[0], "idiomatic") else " hidden"
+            yield f'    <pre class="gf-code" data-program="{p}" data-style="{s}" tabindex="0" aria-label="{PROGRAMS[p][0]} in PPMP"{hidden}><code>{highlight(text)}</code></pre>'
+
+
 def write_page(tables, programs, rounds):
     logo = lambda name: re.search(r"<svg[^>]*>(.*)</svg>", read(PARTS, "logos", name + ".svg"), re.S)[1].strip()
     logos = {l: logo(l.lower().replace("#", "sharp")) for l in LANGUAGES}
     versions, today = tables["versions"], datetime.date.today()
+    options = "\n".join(f'          <option value="{p}">{PROGRAMS[p][0]}</option>' for p in programs)
     page = fill(read(PARTS, "page.html"), LOGO=logos["PPMP"], LOGOS=json.dumps(logos), ROUNDS=str(rounds),
                 FIRST=versions[0]["day"], LAST=versions[-1]["day"], MEASURED=f"{today.day} {today:%B %Y}",
-                OPTIONS="\n".join(f'          <option value="{p}">{PROGRAMS[p][0]}</option>' for p in programs),
+                OPTIONS=options, CODE_OPTIONS=options, CODE="\n".join(write_code(programs)),
                 ABOUT="\n".join(f'    <p class="gf-about" id="{p}"{" hidden" if p != programs[0] else ""}>{PROGRAMS[p][1]}</p>' for p in programs))
     with open(os.path.join(OUT, "page.html"), "w") as f:
         f.write(page)
@@ -199,8 +230,8 @@ def main():
             before = None
             for v in versions:
                 exe, text = ours[v["commit"], s, p]
-                tables["ppmp"].append({"n": v["n"], "program": p, "style": s, "ms": f"{best[exe,]:.2f}", "rewritten": str(int(before not in (None, text)))})
-                before = text
+                tables["ppmp"].append({"n": v["n"], "program": p, "style": s, "ms": f"{best[exe,]:.2f}", "rewritten": str(int(before not in (None, tokens(text))))})
+                before = tokens(text)
     for (l, s, p), command in others.items():
         tables["languages"].append({"language": l, "program": p, "style": s, "ms": f"{best[command]:.2f}"})
     for name, rows in tables.items():

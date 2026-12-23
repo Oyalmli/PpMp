@@ -43,19 +43,21 @@ const programs = {
     const n = 400;
     const d = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => (((i * n + j) * 7919) % 1009) + 1));
     for (let k = 0; k < n; k++)
-      for (let i = 0; i < n; i++)
-        for (let j = 0; j < n; j++) d[i][j] = Math.min(d[i][j], d[i][k] + d[k][j]);
+      for (let i = 0; i < n; i++) {
+        const first = d[i][k];
+        for (let j = 0; j < n; j++) d[i][j] = Math.min(d[i][j], first + d[k][j]);
+      }
     console.log(sum(d.map(sum)));
   },
 
   life() {
     const n = 16384;
-    const offsets = [1, 127, 128, 129, n - 1, n - 127, n - 128, n - 129];
     let a = Array.from({ length: n }, () => (next() % 3 === 0 ? 1 : 0));
     for (let k = 0; k < 400; k++) {
       a = a.map((self, i) => {
-        let near = 0;
-        for (const d of offsets) near += a[(i + d) % n];
+        const up = i + n - 128, down = i + 128;
+        const near = a[(up - 1) % n] + a[up % n] + a[(up + 1) % n] + a[(i + n - 1) % n]
+          + a[(i + 1) % n] + a[(down - 1) % n] + a[down % n] + a[(down + 1) % n];
         return near === 3 || (near === 2 && self) ? 1 : 0;
       });
     }
@@ -74,17 +76,16 @@ const programs = {
   },
 
   collatz() {
-    const known = new Map([[1, 1]]);
+    const LIMIT = 600_000, lengths = Array(LIMIT).fill(0);
     function chain(n) {
-      let len = known.get(n);
-      if (len === undefined) {
-        len = 1 + chain(n % 2 === 0 ? n / 2 : 3 * n + 1);
-        known.set(n, len);
-      }
+      if (n === 1) return 1;
+      if (n < LIMIT && lengths[n]) return lengths[n];
+      const len = 1 + chain(n % 2 === 0 ? n / 2 : 3 * n + 1);
+      if (n < LIMIT) lengths[n] = len;
       return len;
     }
     let best = 0;
-    for (let i = 1; i < 600_000; i++) best = Math.max(best, chain(i));
+    for (let i = 1; i < LIMIT; i++) best = Math.max(best, chain(i));
     console.log(best);
   },
 

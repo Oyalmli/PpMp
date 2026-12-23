@@ -44,24 +44,26 @@ impl Board {
 
 fn floyd() {
     let n = 400;
-    let mut d: Vec<Vec<i64>> = (0..n).map(|i| (0..n).map(|j| ((i * n + j) * 7919 % 1009 + 1) as i64).collect()).collect();
+    let mut d: Vec<Vec<i32>> = (0..n).map(|i| (0..n).map(|j| ((i * n + j) * 7919 % 1009 + 1) as i32).collect()).collect();
     for k in 0..n {
         for i in 0..n {
+            let first = d[i][k];
             for j in 0..n {
-                d[i][j] = d[i][j].min(d[i][k] + d[k][j]);
+                d[i][j] = d[i][j].min(first + d[k][j]);
             }
         }
     }
-    println!("{}", d.iter().flatten().sum::<i64>());
+    println!("{}", d.iter().flatten().sum::<i32>());
 }
 
 fn life() {
     let n = 16384;
     let mut a: Vec<bool> = random().take(n).map(|x| x % 3 == 0).collect();
-    let offsets = [1, 127, 128, 129, n - 1, n - 127, n - 128, n - 129];
     for _ in 0..400 {
         a = (0..n).map(|i| {
-            let near = offsets.iter().filter(|&d| a[(i + d) % n]).count();
+            let at = |i: usize| a[i % n] as u8;
+            let (up, down) = (i + n - 128, i + 128);
+            let near = at(up - 1) + at(up) + at(up + 1) + at(i + n - 1) + at(i + 1) + at(down - 1) + at(down) + at(down + 1);
             near == 3 || near == 2 && a[i]
         }).collect();
     }
@@ -69,7 +71,7 @@ fn life() {
 }
 
 fn lcs() {
-    let all: Vec<i64> = random().take(6000).map(|x| x % 4).collect();
+    let all: Vec<i32> = random().take(6000).map(|x| (x % 4) as i32).collect();
     let (x, y) = all.split_at(3000);
     let mut d = vec![vec![0u32; y.len() + 1]; x.len() + 1];
     for (i, a) in x.iter().enumerate() {
@@ -80,11 +82,13 @@ fn lcs() {
     println!("{}", d[x.len()][y.len()]);
 }
 
-fn chain(n: u64, known: &mut HashMap<u64, u32>) -> u32 {
+const LIMIT: usize = 600_000;
+
+fn chain(n: usize, lengths: &mut [u32]) -> u32 {
     if n == 1 { return 1; }
-    if let Some(&len) = known.get(&n) { return len; }
-    let len = 1 + chain(if n % 2 == 0 { n / 2 } else { 3 * n + 1 }, known);
-    known.insert(n, len);
+    if n < LIMIT && lengths[n] != 0 { return lengths[n]; }
+    let len = 1 + chain(if n % 2 == 0 { n / 2 } else { 3 * n + 1 }, lengths);
+    if n < LIMIT { lengths[n] = len; }
     len
 }
 
@@ -108,7 +112,7 @@ fn main() {
         "floyd" => floyd(),
         "life" => life(),
         "lcs" => lcs(),
-        "collatz" => { let mut known = HashMap::new(); println!("{}", (1..600_000).map(|i| chain(i, &mut known)).max().unwrap()); }
+        "collatz" => { let mut lengths = vec![0; LIMIT]; println!("{}", (1..LIMIT).map(|i| chain(i, &mut lengths)).max().unwrap()); }
         "sieve" => sieve(),
         _ => println!("0"),
     }

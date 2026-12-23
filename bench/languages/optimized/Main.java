@@ -11,20 +11,21 @@ public class Main {
     }
     System.out.println(distinct+"\n"+most);
   }
-  static void pass(int[] a,int[] b,int[] at,int shift){for(int v:a)b[at[v>>>shift&2047]++]=v;}
+  // Counts each value, and stores it 4 times whatever its count is, as few need more.
+  static void count(byte[] count,int N){int s=42;for(int i=0;i<N;i++){s=rnd(s);count[s/1000]++;}}
+  static void store(byte[] count,int[] a){
+    for(int v=0,at=0;v<count.length;v++){int n=count[v];a[at]=v;a[at+1]=v;a[at+2]=v;a[at+3]=v;if(n>4)for(int i=at+4;i<at+n;i++)a[i]=v;at+=n;}
+  }
   static void sort(){
-    int N=3000000,s=42;int[] a=new int[N],b=new int[N],lo=new int[2048],hi=new int[2048];
-    for(int i=0;i<N;i++){s=rnd(s);int v=s/1000;a[i]=v;lo[v&2047]++;hi[v>>>11&2047]++;}
-    for(int i=0,x=0,y=0;i<2048;i++){int c=lo[i];lo[i]=x;x+=c;c=hi[i];hi[i]=y;y+=c;}
-    pass(a,b,lo,0);pass(b,a,hi,11);
-    long t=0;int i=0;for(;i+7<=N;i+=7)t+=(long)a[i+1]+2L*a[i+2]+3L*a[i+3]+4L*a[i+4]+5L*a[i+5]+6L*a[i+6];for(;i<N;i++)t+=(long)a[i]*(i%7);
+    int N=3000000;byte[] count=new byte[2147484];int[] a=new int[N+4];count(count,N);store(count,a);
+    long t=0;int i=0;for(;i+7<=N;i+=7)t+=a[i+1]+2*a[i+2]+3*a[i+3]+4*a[i+4]+5*a[i+5]+6*a[i+6];for(;i<N;i++)t+=(long)a[i]*(i%7);
     System.out.println(t);
   }
   static int go(int c,int l,int r){if(c==4095)return 1;int n=0;for(int f=~(c|l|r)&4095;f!=0;f&=f-1){int b=f&-f;n+=go(c|b,(l|b)<<1,(r|b)>>1);}return n;}
   static void relax(int[] a,int[] b,int d){for(int j=0;j<a.length;j++)a[j]=Math.min(a[j],d+b[j]);}
   static void floyd(){
     int[][] d=new int[400][400];for(int i=0;i<160000;i++)d[i/400][i%400]=i*7919%1009+1;
-    for(int k=0;k<400;k++)for(int i=0;i<400;i++)if(i!=k)relax(d[i],d[k],d[i][k]);
+    for(int k=0;k<400;k++)for(int i=0;i<400;i++)if(i!=k)relax(d[i],d[k],d[i][k]); // by way of 4 towns at once takes longer here
     long t=0;for(int[] r:d)for(int x:r)t+=x;System.out.println(t);
   }
   static void step(long[] w,long[] o){
@@ -49,7 +50,7 @@ public class Main {
     int n=0;for(long v:V)n+=Long.bitCount(~v);System.out.println(n);
   }
   static int odd(int i,char[] L){long n=i;int k=0;do{n=3*n+1;int z=Long.numberOfTrailingZeros(n);n>>>=z;k+=z+1;}while(n>=i);return k+L[(int)n];}
-  static void collatz(){char[] L=new char[600000];L[1]=1;int best=1;for(int i=2;i<600000;i++){int k=(i&1)==1?odd(i,L):L[i/2]+1;L[i]=(char)k;if(k>best)best=k;}System.out.println(best);}
+  static void collatz(){char[] L=new char[600000];L[1]=1;int best=1;for(int j=1;j<300000;j++){int k=L[j]+1;L[2*j]=(char)k;if(k>best)best=k;k=odd(2*j+1,L);L[2*j+1]=(char)k;if(k>best)best=k;}System.out.println(best);}
   static int strike(byte[] c,int j,int q,int n){for(;j<n;j+=q)c[j]=1;return j;}
   static void sieve(){
     int N=5000000,S=65536,np=0;byte[] c=new byte[S],small=new byte[1600];int[] p=new int[500],at=new int[500];long t=2;

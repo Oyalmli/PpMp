@@ -13,6 +13,12 @@ function step(w,o){
 }
 function go(c,l,r){if(c===4095)return 1;let n=0;for(let f=~(c|l|r)&4095;f!==0;f&=f-1){const b=f&-f;n+=go(c|b,(l|b)<<1,(r|b)>>1);}return n;}
 function relax(d,a,b,x){for(let j=0;j<400;j++){const c=x+d[b+j]|0;if(c<d[a+j])d[a+j]=c;}}
+function relax4(d,a,b,w,x,y,z){
+  for(let j=0;j<400;j++){
+    let m=d[a+j];const p=w+d[b+j]|0,q=x+d[b+400+j]|0,r=y+d[b+800+j]|0,s=z+d[b+1200+j]|0;
+    if(p<m)m=p;if(q<m)m=q;if(r<m)m=r;if(s<m)m=s;d[a+j]=m;
+  }
+}
 function strike(c,j,q,n){for(;j<n;j+=q)c[j]=1;return j;}
 function odd(i,L){let n=i,k=0;do{
   if(n<715827882){n=3*n+1|0;const z=31-Math.clz32(n&-n);n>>>=z;k+=z+1;}
@@ -30,16 +36,19 @@ const all={
     }
     P(distinct+"\n"+most);
   },
-  sort(){
-    const N=3000000,a=new Int32Array(N),b=new Int32Array(N),lo=new Int32Array(2048),hi=new Int32Array(2048);let s=42,t=0;
-    for(let i=0;i<N;i++){s=rnd(s);const v=s/1000|0;a[i]=v;lo[v&2047]++;hi[v>>>11]++;}
-    for(let i=0,x=0,y=0;i<2048;i++){let c=lo[i];lo[i]=x;x+=c;c=hi[i];hi[i]=y;y+=c;}
-    for(let i=0;i<N;i++){const v=a[i];b[lo[v&2047]++]=v;}
-    for(let i=0;i<N;i++){const v=b[i];a[hi[v>>>11]++]=v;}
-    for(let i=0;i<N;i++)t+=a[i]*(i%7);P(t);
+  sort(){ // counts each value, and stores it 4 times whatever its count is, as few need more
+    const N=3000000,count=new Uint8Array(2147484),a=new Int32Array(N+4);let s=42,at=0,t=0,i=0;
+    for(let i=0;i<N;i++){s=rnd(s);count[s/1000|0]++;}
+    for(let v=0;v<count.length;v++){const n=count[v];a[at]=v;a[at+1]=v;a[at+2]=v;a[at+3]=v;if(n>4)for(let i=at+4;i<at+n;i++)a[i]=v;at=at+n|0;}
+    for(;i+7<=N;i+=7)t+=a[i+1]+2*a[i+2]+3*a[i+3]+4*a[i+4]+5*a[i+5]+6*a[i+6]|0;for(;i<N;i++)t+=a[i]*(i%7);P(t);
   },
   queens(){P(go(0,0,0));},
-  floyd(){const d=new Int32Array(160000);for(let i=0;i<160000;i++)d[i]=i*7919%1009+1;for(let k=0;k<400;k++)for(let i=0;i<400;i++)relax(d,i*400,k*400,d[i*400+k]);let t=0;for(let i=0;i<160000;i++)t+=d[i];P(t);},
+  floyd(){const d=new Int32Array(160000);for(let i=0;i<160000;i++)d[i]=i*7919%1009+1;
+    for(let k=0;k<400;k+=4){ // by way of 4 towns at once, after the rows of these 4
+      for(let m=k;m<k+4;m++)for(let i=k;i<k+4;i++)relax(d,i*400,m*400,d[i*400+m]);
+      for(let i=0;i<400;i++)if(i>>2!==k>>2)relax4(d,i*400,k*400,d[i*400+k],d[i*400+k+1],d[i*400+k+2],d[i*400+k+3]);
+    }
+    let t=0;for(let i=0;i<160000;i++)t+=d[i];P(t);},
   life(){const a=new Int32Array(522),b=new Int32Array(522);let s=42;for(let i=0;i<16384;i++){s=rnd(s);if((s/1000|0)%3===0)a[5+(i>>5)]|=1<<i;}wrap(a);for(let k=0;k<200;k++){step(a,b);step(b,a);}let t=0;for(let i=5;i<517;i++)t+=bits(a[i]);P(t);},
   lcs(){
     const W=94,M=[0,1,2,3].map(()=>new Uint32Array(W)),V=new Uint32Array(W).fill(4294967295);let s=42;
@@ -48,7 +57,7 @@ const all={
     for(let i=0;i<3000;i++){s=rnd(s);row(V,M[(s/1000|0)&3]);}
     let n=0;for(const v of V)n+=bits(~v);P(n);
   },
-  collatz(){const L=new Uint16Array(600000);L[1]=1;let best=1;for(let i=2;i<600000;i++){const k=i&1?odd(i,L):L[i>>1]+1;L[i]=k;if(k>best)best=k;}P(best);},
+  collatz(){const L=new Uint16Array(600000);L[1]=1;let best=1;for(let j=1;j<300000;j++){let k=L[j]+1;L[2*j]=k;if(k>best)best=k;k=odd(2*j+1,L);L[2*j+1]=k;if(k>best)best=k;}P(best);},
   sieve(){
     const N=5000000,S=65536,c=new Uint8Array(S),small=new Uint8Array(1600),p=[],at=[];let t=2;
     for(let i=1;i<1581;i++)if(!small[i]){p.push(2*i+1);at.push(2*i*(i+1));strike(small,2*i*(i+1),2*i+1,1600);}

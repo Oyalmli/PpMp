@@ -6,7 +6,9 @@
 
 Every program is written twice in each language: in idiomatic/ the way one
 would normally write it, and in optimized/ for speed. All use one thread and
-only what comes with the language. Languages that are not installed are left out.
+only what comes with the language. A method that makes one language faster goes
+into the others too, unless it makes them slower. Languages that are not
+installed are left out.
 
 Times are those of the whole process, startup included, the best of all runs.
 Every version runs at least twice, and the quick ones again in turns until

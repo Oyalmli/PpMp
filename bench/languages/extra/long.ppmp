@@ -1,2 +1,7 @@
 # Adds very long numbers: the length in bytes of the 100000th Fibonacci number.
-0 1 100000[rr:r+r1-:]$$lp10w
+
+0 1 100000[                     # two numbers, and how many steps to go
+  rr :r+                        # a b becomes b a+b
+  r1-:
+]$$
+l p 10w

@@ -26,16 +26,18 @@ static void words(void) {
     }
     printf("%ld\n%ld\n", distinct, most);
 }
-static void sort(void) { /* two passes of 11 bits */
-    enum { N = 3000000 };
-    u32 *a = malloc(N * 4), *b = malloc(N * 4), s = 42; static u32 lo[2048], hi[2048];
-    for (int i = 0; i < N; i++) { s = rnd(s); u32 v = s / 1000; a[i] = v; lo[v & 2047]++; hi[v >> 11]++; }
-    u32 x = 0, y = 0;
-    for (int i = 0; i < 2048; i++) { u32 c = lo[i]; lo[i] = x; x += c; c = hi[i]; hi[i] = y; y += c; }
-    for (int i = 0; i < N; i++) b[lo[a[i] & 2047]++] = a[i];
-    for (int i = 0; i < N; i++) a[hi[b[i] >> 11]++] = b[i];
+static void sort(void) { /* counts each value, and stores it 4 times whatever its count is, as few need more */
+    enum { N = 3000000, VALUES = 2147484 };
+    static unsigned char count[VALUES]; u32 *a = malloc((N + 4) * 4), *p = a, s = 42;
+    for (int i = 0; i < N; i++) { s = rnd(s); count[s / 1000]++; }
+    for (u32 v = 0; v < VALUES; v++) {
+        u32 n = count[v]; p[0] = p[1] = p[2] = p[3] = v;
+        if (__builtin_expect(n > 4, 0)) { u32 i = 4; do p[i] = v; while (++i < n); }
+        p += n;
+    }
+    u32 w[56]; for (int j = 0; j < 56; j++) w[j] = j % 7;
     u64 t = 0; int i = 0;
-    for (; i + 7 <= N; i += 7) t += (u64)a[i + 1] + 2ull * a[i + 2] + 3ull * a[i + 3] + 4ull * a[i + 4] + 5ull * a[i + 5] + 6ull * a[i + 6];
+    for (; i + 56 <= N; i += 56) { u32 x = 0; for (int j = 0; j < 56; j++) x += a[i + j] * w[j]; t += x; }
     for (; i < N; i++) t += (u64)a[i] * (i % 7);
     printf("%llu\n", t);
 }
@@ -49,10 +51,18 @@ static void queens(void) { printf("%ld\n", go(0, 0, 0)); }
 static void relax(short *restrict a, const short *restrict b, short d) {
     for (int j = 0; j < 400; j++) { short c = d + b[j]; a[j] = a[j] < c ? a[j] : c; }
 }
-static void floyd(void) {
+static inline short least(short a, short b) { return a < b ? a : b; }
+static void relax4(short *restrict a, const short (*restrict b)[400], const short *d) {
+    short p = d[0], q = d[1], r = d[2], s = d[3];
+    for (int j = 0; j < 400; j++) a[j] = least(a[j], least(least(p + b[0][j], q + b[1][j]), least(r + b[2][j], s + b[3][j])));
+}
+static void floyd(void) { /* by way of 4 towns at once, after the rows of these 4 */
     static short d[400][400];
     for (int i = 0; i < 160000; i++) d[0][i] = i * 7919u % 1009 + 1;
-    for (int k = 0; k < 400; k++) for (int i = 0; i < 400; i++) if (i != k) relax(d[i], d[k], d[i][k]);
+    for (int k = 0; k < 400; k += 4) {
+        for (int m = k; m < k + 4; m++) for (int i = k; i < k + 4; i++) if (i != m) relax(d[i], d[m], d[i][m]);
+        for (int i = 0; i < 400; i++) if (i / 4 != k / 4) relax4(d[i], (const short (*)[400])d[k], d[i] + k);
+    }
     long t = 0; for (int i = 0; i < 160000; i++) t += d[0][i];
     printf("%ld\n", t);
 }
@@ -85,13 +95,13 @@ static void lcs(void) { /* a whole row of the table as bits */
     int n = 0; for (int j = 0; j < W; j++) n += __builtin_popcountll(~V[j]);
     printf("%d\n", n);
 }
-static void collatz(void) {
+static void collatz(void) { /* two numbers at a time: 2j is one step from j */
     static uint16_t L[600000]; L[1] = 1; int best = 1;
-    for (u32 i = 2; i < 600000; i++) {
-        int k = 0;
-        if (i & 1) { u64 n = i; do { n = 3 * n + 1; int z = __builtin_ctzll(n); n >>= z; k += z + 1; } while (n >= i); k += L[n]; }
-        else k = L[i / 2] + 1;
-        L[i] = k; if (k > best) best = k;
+    for (u32 j = 1; j < 300000; j++) {
+        int k = L[j] + 1; L[2 * j] = k; if (k > best) best = k;
+        u64 i = 2 * j + 1, n = i; k = 0;
+        do { n = 3 * n + 1; int z = __builtin_ctzll(n); n >>= z; k += z + 1; } while (n >= i);
+        k += L[n]; L[i] = k; if (k > best) best = k;
     }
     printf("%d\n", best);
 }

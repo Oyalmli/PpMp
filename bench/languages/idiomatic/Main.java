@@ -46,28 +46,28 @@ public class Main {
         for (int i = 0; i < n; i++)
             for (int j = 0; j < n; j++) d[i][j] = (int) ((i * n + j) * 7919L % 1009) + 1;
         for (int k = 0; k < n; k++)
-            for (int i = 0; i < n; i++)
-                for (int j = 0; j < n; j++) d[i][j] = Math.min(d[i][j], d[i][k] + d[k][j]);
+            for (int i = 0; i < n; i++) {
+                int first = d[i][k];
+                for (int j = 0; j < n; j++) d[i][j] = Math.min(d[i][j], first + d[k][j]);
+            }
         System.out.println(Arrays.stream(d).flatMapToInt(Arrays::stream).asLongStream().sum());
     }
 
     static void life() {
         int n = 16384;
-        int[] offsets = {1, 127, 128, 129, n - 1, n - 127, n - 128, n - 129};
-        boolean[] a = new boolean[n];
-        for (int i = 0; i < n; i++) a[i] = next() % 3 == 0;
+        int[] a = new int[n];
+        for (int i = 0; i < n; i++) a[i] = next() % 3 == 0 ? 1 : 0;
         for (int k = 0; k < 400; k++) {
-            boolean[] b = new boolean[n];
+            int[] b = new int[n];
             for (int i = 0; i < n; i++) {
-                int near = 0;
-                for (int d : offsets) if (a[(i + d) % n]) near++;
-                b[i] = near == 3 || near == 2 && a[i];
+                int up = i + n - 128, down = i + 128;
+                int near = a[(up - 1) % n] + a[up % n] + a[(up + 1) % n] + a[(i + n - 1) % n]
+                         + a[(i + 1) % n] + a[(down - 1) % n] + a[down % n] + a[(down + 1) % n];
+                b[i] = near == 3 || near == 2 && a[i] == 1 ? 1 : 0;
             }
             a = b;
         }
-        int alive = 0;
-        for (boolean x : a) if (x) alive++;
-        System.out.println(alive);
+        System.out.println(Arrays.stream(a).sum());
     }
 
     static void lcs() {
@@ -82,14 +82,13 @@ public class Main {
         System.out.println(d[n][n]);
     }
 
-    static Map<Long, Integer> known = new HashMap<>();
+    static final int LIMIT = 600_000;
+    static int[] lengths = new int[LIMIT];
     static int chain(long n) {
         if (n == 1) return 1;
-        Integer len = known.get(n);
-        if (len == null) {
-            len = 1 + chain(n % 2 == 0 ? n / 2 : 3 * n + 1);
-            known.put(n, len);
-        }
+        if (n < LIMIT && lengths[(int) n] != 0) return lengths[(int) n];
+        int len = 1 + chain(n % 2 == 0 ? n / 2 : 3 * n + 1);
+        if (n < LIMIT) lengths[(int) n] = len;
         return len;
     }
 
@@ -113,7 +112,7 @@ public class Main {
             case "floyd" -> floyd();
             case "life" -> life();
             case "lcs" -> lcs();
-            case "collatz" -> System.out.println(LongStream.range(1, 600_000).mapToInt(Main::chain).max().getAsInt());
+            case "collatz" -> System.out.println(LongStream.range(1, LIMIT).mapToInt(Main::chain).max().getAsInt());
             case "sieve" -> sieve();
             default -> System.out.println(0);
         }

@@ -1,4 +1,28 @@
 # Longest common subsequence of two rows of 3000 numbers from 0 to 3.
-42 1[z1103515245*12345+2147483648%zo1000/4%ots1+:6001<]$$
-1[1[otgo3000+tg={ooz3001*+6998+tg1+}{ooz3001*+:9999+tgz6999+tgoo<{z$}{$};};rrooz3001*+10000+trs1+:3001<]$1+:3001<]$
-3000 3001*3000+10000+tgp10w
+# The rows are in cells 1 to 3000 and 3001 to 6000, and the length for
+# the first i and the first j of them is in cell 10000 + 3001i + j.
+
+42 1[                           # random numbers for both rows
+  z 1103515245*12345+2147483648% z
+  o1000/4% ots
+  1+ :6001<
+]$$
+
+1[                              # i
+  1[                            # j
+    otg o3000+tg = {            # the two numbers are equal:
+      ooz3001*+ 6998+tg 1+      # one more than without both
+    } {
+      ooz3001*+                 # else the longer one
+      :9999+tg                  # without this one of the second row
+      z6999+tg                  # or of the first
+      oo< {z$} {$};
+    };
+    rr ooz3001*+ 10000+t rs     # store it
+    1+ :3001<
+  ]$
+  1+ :3001<
+]$
+
+3000 3001* 3000+ 10000+ tg
+p 10w

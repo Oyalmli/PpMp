@@ -1,15 +1,35 @@
 # Each row is updated by way of 4 towns at once, so that every cell is loaded and stored less.
 # The rows of these 4 go first, twice, so that they hold the best ways by any of the 4.
 # 400% changes nothing, but shows the compiler that the numbers are small, for smaller cells.
-0[:7919*1009%1+ots1+:160000<]$
-0[200000ts
-0[::8<{4%200000tg+400%}{8-};200001ts
-200001tg400*200000tg+tg200010ts200001tg400*200000tg+1+tg200011ts200001tg400*200000tg+2+tg200012ts200001tg400*200000tg+3+tg200013ts
-0[:200001tg400*+tg
-o200000tg400*+tg200010tg+oo<{$}{z$};
-o200000tg400*+400+tg200011tg+oo<{$}{z$};
-o200000tg400*+800+tg200012tg+oo<{$}{z$};
-o200000tg400*+1200+tg200013tg+oo<{$}{z$};
-o200001tg400*+ts1+:400<]$
-1+:408<]$200000tg4+:400<]$
-0 0[:tgr+z1+:160000<]$p10w
+
+0[                              # fill the table: cell 400i + j is the way from i to j
+  :7919*1009%1+ ots
+  1+ :160000<
+]$
+
+0[ 200000ts                     # k, the first of the 4 towns, in cell 200000
+  0[
+    ::8< {4% 200000tg+ 400%} {8-};
+    200001ts                    # i, the row to update, in cell 200001
+
+    200001tg400* 200000tg+ tg    200010ts   # the ways from i to the 4 towns
+    200001tg400* 200000tg+ 1+ tg 200011ts
+    200001tg400* 200000tg+ 2+ tg 200012ts
+    200001tg400* 200000tg+ 3+ tg 200013ts
+
+    0[                          # j
+      :200001tg400*+ tg         # the best way from i to j so far, or by one of the 4
+      o200000tg400*+       tg 200010tg+ oo< {$} {z$};
+      o200000tg400*+ 400+  tg 200011tg+ oo< {$} {z$};
+      o200000tg400*+ 800+  tg 200012tg+ oo< {$} {z$};
+      o200000tg400*+ 1200+ tg 200013tg+ oo< {$} {z$};
+      o200001tg400*+ ts
+      1+ :400<
+    ]$
+    1+ :408<
+  ]$
+  200000tg 4+ :400<
+]$
+
+0 0[ :tg r+z 1+ :160000< ]$     # add up the table
+p 10w

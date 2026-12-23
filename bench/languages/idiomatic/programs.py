@@ -1,6 +1,5 @@
 import sys
 from collections import Counter
-from functools import cache
 from itertools import islice
 
 
@@ -46,17 +45,18 @@ def floyd(n=400):
     d = [[(i * n + j) * 7919 % 1009 + 1 for j in range(n)] for i in range(n)]
     for k in range(n):
         for i in range(n):
+            first = d[i][k]
             for j in range(n):
-                if d[i][k] + d[k][j] < d[i][j]:
-                    d[i][j] = d[i][k] + d[k][j]
+                if first + d[k][j] < d[i][j]:
+                    d[i][j] = first + d[k][j]
     print(sum(map(sum, d)))
 
 
 def life(n=16384):
     a = [x % 3 == 0 for x in islice(random_numbers(), n)]
-    offsets = (1, 127, 128, 129, -1, -127, -128, -129)
     for _ in range(400):
-        near = [sum(a[(i + d) % n] for d in offsets) for i in range(n)]
+        near = [a[i - 129] + a[i - 128] + a[i - 127] + a[i - 1]
+                + a[(i + 1) % n] + a[(i + 127) % n] + a[(i + 128) % n] + a[(i + 129) % n] for i in range(n)]
         a = [c == 3 or (c == 2 and alive) for c, alive in zip(near, a)]
     print(sum(a))
 
@@ -71,16 +71,23 @@ def lcs(n=3000):
     print(d[n][n])
 
 
-@cache
+LIMIT = 600_000
+lengths = [0] * LIMIT
+
+
 def chain(n):
     if n == 1:
         return 1
-    return 1 + chain(3 * n + 1 if n % 2 else n // 2)
+    if n < LIMIT and lengths[n]:
+        return lengths[n]
+    length = 1 + chain(3 * n + 1 if n % 2 else n // 2)
+    if n < LIMIT:
+        lengths[n] = length
+    return length
 
 
 def collatz():
-    sys.setrecursionlimit(10_000)
-    print(max(chain(i) for i in range(1, 600_000)))
+    print(max(chain(i) for i in range(1, LIMIT)))
 
 
 def sieve(n=10_000_000):

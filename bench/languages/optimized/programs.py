@@ -3,10 +3,12 @@ def words():
     from collections import Counter
     c=Counter(sys.stdin.buffer.read().split());print(len(c));print(max(c.values()))
 def sort():
-    s=42;a=[];add=a.append
+    # counts each value, and writes it out as often
+    from itertools import chain,repeat
+    s=42;count=bytearray(2147484)
     for _ in range(3000000):
-        s=(s*1103515245+12345)&2147483647;add(s//1000)
-    a.sort();print(sum(k*sum(a[k::7]) for k in range(1,7)))
+        s=(s*1103515245+12345)&2147483647;count[s//1000]+=1
+    a=list(chain.from_iterable(map(repeat,range(len(count)),count)));print(sum(k*sum(a[k::7]) for k in range(1,7)))
 def queens():
     def go(c,l,r):
         f=~(c|l|r)&4095;n=0

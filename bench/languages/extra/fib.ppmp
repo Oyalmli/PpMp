@@ -1,2 +1,12 @@
 # The 40th Fibonacci number by recursion.
-{:2<{}{:1-1@z2-1@+};}$ 40 1@p10w
+
+{                               # block 1: takes n, gives the nth number
+  :2< {} {
+    :1- 1@                      # the one before
+    z2- 1@                      # and the one before that
+    +
+  };
+}$
+
+40 1@
+p 10w

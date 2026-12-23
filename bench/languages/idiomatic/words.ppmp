@@ -1,2 +1,18 @@
 # Counts words in the map. Cell 0: different words, cell 1: the highest count.
-[c10kz$:{[32k1zA:1={0tg1+s}?1t:g>{s}{$};:]$1}{$0};]0tgp10w1tgp10w
+
+[
+  c 10k z$                      # a line without its end
+  : {
+    [
+      32k                       # split off a word
+      1zA                       # add 1 to its count in the map
+      :1= {0t g1+s}?            # a new word
+      1t :g> {s} {$};           # a higher count
+      :
+    ]$
+    1
+  } {$0};                       # stop when there is no line
+]
+
+0tg p 10w
+1tg p 10w

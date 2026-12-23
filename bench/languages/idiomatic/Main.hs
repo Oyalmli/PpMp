@@ -1,10 +1,9 @@
 module Main (main) where
 
 import Control.Monad (forM_, unless)
-import Control.Monad.State.Strict (State, evalState, gets, modify')
+import Data.Array (Array)
 import Data.Array.ST (newArray, readArray, runSTUArray, writeArray)
 import Data.Array.Unboxed (UArray, assocs, elems, listArray, (!))
-import qualified Data.IntMap.Strict as IntMap
 import Data.List (scanl', sort)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
@@ -40,7 +39,7 @@ floyd = sum . elems $ foldl' through start [0 .. n - 1]
     n = 400
     table = listArray ((0, 0), (n - 1, n - 1)) :: [Int] -> UArray (Int, Int) Int
     start = table [(i * n + j) * 7919 `mod` 1009 + 1 | i <- [0 .. n - 1], j <- [0 .. n - 1]]
-    through d k = table [min (d ! (i, j)) (d ! (i, k) + d ! (k, j)) | i <- [0 .. n - 1], j <- [0 .. n - 1]]
+    through d k = table [min (d ! (i, j)) (first + d ! (k, j)) | i <- [0 .. n - 1], let first = d ! (i, k), j <- [0 .. n - 1]]
 
 life :: Int
 life = length . filter id . elems $ iterate step start !! 400
@@ -49,8 +48,10 @@ life = length . filter id . elems $ iterate step start !! 400
     board = listArray (0, n - 1) :: [Bool] -> UArray Int Bool
     start = board [x `mod` 3 == 0 | x <- take n randoms]
     step a = board [alive x (near i) | (i, x) <- assocs a]
-      where near i = length [() | d <- [1, 127, 128, 129, n - 1, n - 127, n - 128, n - 129], a ! ((i + d) `mod` n)]
-    alive x k = k == 3 || k == 2 && x
+      where
+        near i = at (i - 129) + at (i - 128) + at (i - 127) + at (i - 1) + at (i + 1) + at (i + 127) + at (i + 128) + at (i + 129)
+        at i = fromEnum (a ! (i `mod` n))
+    alive x k = k == 3 || k == (2 :: Int) && x
 
 lcs :: Int
 lcs = last $ foldl' row (0 <$ (0 : ys)) xs
@@ -59,14 +60,14 @@ lcs = last $ foldl' row (0 <$ (0 : ys)) xs
     row above x = scanl' next 0 (zip3 ys above (drop 1 above))
       where next left (y, diagonal, up) = if x == y then diagonal + 1 else max left up
 
-chain :: Int -> State (IntMap.IntMap Int) Int
-chain 1 = pure 1
-chain n = gets (IntMap.lookup n) >>= maybe new pure
+-- | The table fills itself in: each length is worked out when it is needed.
+collatz :: Int
+collatz = maximum lengths
   where
-    new = do
-      len <- (+ 1) <$> chain (if even n then n `div` 2 else 3 * n + 1)
-      modify' (IntMap.insert n len)
-      pure len
+    limit = 600000
+    lengths = listArray (1, limit - 1) (1 : map next [2 .. limit - 1]) :: Array Int Int
+    next n = 1 + chain (if even n then n `div` 2 else 3 * n + 1)
+    chain n = if n < limit then lengths ! n else next n
 
 sieve :: Int
 sieve = sum [i | (i, False) <- assocs composite]
@@ -89,6 +90,6 @@ main = do
     ["floyd"] -> print floyd
     ["life"] -> print life
     ["lcs"] -> print lcs
-    ["collatz"] -> print . maximum $ evalState (mapM chain [1 .. 599999]) IntMap.empty
+    ["collatz"] -> print collatz
     ["sieve"] -> print sieve
     _ -> print (0 :: Int)

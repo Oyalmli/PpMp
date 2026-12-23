@@ -9,13 +9,15 @@ static unsafe class P {
     if(key!=0)Add(key);
     Console.WriteLine($"{distinct}\n{most}");
   }
-  static void Pass(uint[] a,uint[] b,int[] at,int shift){fixed(uint* q=b)fixed(int* p=at)foreach(uint v in a)q[p[v>>shift&2047]++]=v;}
+  // Counts each value, and stores it 4 times whatever its count is, as few need more.
+  static void Store(byte[] count,uint[] a){
+    fixed(uint* start=a){uint* p=start;for(uint v=0;v<(uint)count.Length;v++){uint n=count[v];p[0]=v;p[1]=v;p[2]=v;p[3]=v;if(n>4)for(uint i=4;i<n;i++)p[i]=v;p+=n;}}
+  }
   static void Sort(){
-    const int N=3000000;var a=new uint[N];var b=new uint[N];var lo=new int[2048];var hi=new int[2048];uint s=42;
-    for(int i=0;i<a.Length;i++){s=Rnd(s);uint v=s/1000;a[i]=v;lo[v&2047]++;hi[v>>11&2047]++;}
-    for(int i=0,x=0,y=0;i<2048;i++){int c=lo[i];lo[i]=x;x+=c;c=hi[i];hi[i]=y;y+=c;}
-    Pass(a,b,lo,0);Pass(b,a,hi,11);
-    ulong t=0;int k=0;for(;k+7<=N;k+=7)t+=(ulong)a[k+1]+2ul*a[k+2]+3ul*a[k+3]+4ul*a[k+4]+5ul*a[k+5]+6ul*a[k+6];for(;k<N;k++)t+=(ulong)a[k]*(ulong)(k%7);
+    const int N=3000000;var count=new byte[2147484];var a=new uint[N+4];uint s=42;
+    for(int i=0;i<N;i++){s=Rnd(s);count[s/1000]++;}
+    Store(count,a);
+    ulong t=0;int k=0;for(;k+7<=N;k+=7)t+=a[k+1]+2*a[k+2]+3*a[k+3]+4*a[k+4]+5*a[k+5]+6*a[k+6];for(;k<N;k++)t+=(ulong)a[k]*(ulong)(k%7);
     Console.WriteLine(t);
   }
   static int Go(int c,int l,int r){if(c==4095)return 1;int n=0;for(int f=~(c|l|r)&4095;f!=0;f&=f-1){int b=f&-f;n+=Go(c|b,(l|b)<<1,(r|b)>>1);}return n;}
@@ -24,9 +26,19 @@ static unsafe class P {
     for(int j=0;j<va.Length;j++)va[j]=Vector.Min(va[j],vd+vb[j]);
     for(int j=va.Length*Vector<short>.Count;j<a.Length;j++)a[j]=Math.Min(a[j],(short)(d+b[j]));
   }
+  static void Relax4(short* a,short* b,short* d){
+    int n=Vector<short>.Count;Vector<short> w=new(d[0]),x=new(d[1]),y=new(d[2]),z=new(d[3]);
+    for(int j=0;j<400;j+=n){ // 400 is a whole number of vectors
+      Vector<short> L(short* p)=>Unsafe.ReadUnaligned<Vector<short>>(p+j);
+      Unsafe.WriteUnaligned(a+j,Vector.Min(L(a),Vector.Min(Vector.Min(w+L(b),x+L(b+400)),Vector.Min(y+L(b+800),z+L(b+1200)))));
+    }
+  }
   static void Floyd(){
     var d=new short[160000];for(int i=0;i<d.Length;i++)d[i]=(short)(i*7919%1009+1);
-    for(int k=0;k<400;k++)for(int i=0;i<400;i++)if(i!=k)Relax(d.AsSpan(i*400,400),d.AsSpan(k*400,400),d[i*400+k]);
+    for(int k=0;k<400;k+=4){ // by way of 4 towns at once, after the rows of these 4
+      for(int m=k;m<k+4;m++)for(int i=k;i<k+4;i++)if(i!=m)Relax(d.AsSpan(i*400,400),d.AsSpan(m*400,400),d[i*400+m]);
+      fixed(short* p=d)for(int i=0;i<400;i++)if(i/4!=k/4)Relax4(p+i*400,p+k*400,p+i*400+k);
+    }
     long t=0;foreach(short x in d)t+=x;Console.WriteLine(t);
   }
   static void Step(ulong* w,ulong* o){
@@ -54,7 +66,7 @@ static unsafe class P {
     int n=0;foreach(var v in V)n+=BitOperations.PopCount(~v);Console.WriteLine(n);
   }
   static int Odd(int i,ushort[] L){ulong n=(ulong)i;int k=0;do{n=3*n+1;int z=BitOperations.TrailingZeroCount(n);n>>=z;k+=z+1;}while(n>=(ulong)i);return k+L[n];}
-  static void Collatz(){var L=new ushort[600000];L[1]=1;int best=1;for(int i=2;i<L.Length;i++){int k=(i&1)==1?Odd(i,L):L[i/2]+1;L[i]=(ushort)k;if(k>best)best=k;}Console.WriteLine(best);}
+  static void Collatz(){var L=new ushort[600000];L[1]=1;int best=1;for(int j=1;j<300000;j++){int k=L[j]+1;L[2*j]=(ushort)k;if(k>best)best=k;k=Odd(2*j+1,L);L[2*j+1]=(ushort)k;if(k>best)best=k;}Console.WriteLine(best);}
   static int Strike(byte* c,int j,int q,int n){for(;j<n;j+=q)c[j]=0;return j;}
   static long Total(byte* c,int n,int lo){long s=0,k=0;for(int i=0;i<n;i++){int y=c[i];k+=y;s+=y*i;}return 2*s+k*(2L*lo+1);}
   static void Sieve(){

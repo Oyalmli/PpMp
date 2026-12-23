@@ -233,11 +233,17 @@ JavaScript and Python. Each is there twice: in `idiomatic/` as one would normall
 in `optimized/` written for speed. The script builds them, checks that all
 answers agree and times them, in a few minutes.
 
+A method that makes one of them faster goes into all the others too, unless it
+makes them slower: when tuned, all of them sort by counting how often each value
+occurs, and all but Java and Python find shortest paths by way of four towns at once.
+One difference is left. PPMP has no built-in sort, so its ordinary
+version has a quicksort written by hand, where the others call their library.
+
 `progress.py` shows how PPMP got faster. It builds each version in
 `progress/versions.csv` from its commit and times these programs with it, and
 two more in `extra/`, beside the other languages. `build/progress/progress.html`
-then has a graph for each program. For a new version, commit it and add a line
-to `versions.csv`.
+then has a graph for each program, and the programs in PPMP in color. For a new
+version, commit it and add a line to `versions.csv`.
 
 ## Memory analysis
 

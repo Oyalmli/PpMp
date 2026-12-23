@@ -64,9 +64,11 @@ static void floyd(void) {
     for (int i = 0; i < SIZE; i++)
         for (int j = 0; j < SIZE; j++) d[i][j] = (long)(i * SIZE + j) * 7919 % 1009 + 1;
     for (int k = 0; k < SIZE; k++)
-        for (int i = 0; i < SIZE; i++)
+        for (int i = 0; i < SIZE; i++) {
+            int first = d[i][k];
             for (int j = 0; j < SIZE; j++)
-                if (d[i][k] + d[k][j] < d[i][j]) d[i][j] = d[i][k] + d[k][j];
+                if (first + d[k][j] < d[i][j]) d[i][j] = first + d[k][j];
+        }
     long t = 0;
     for (int i = 0; i < SIZE; i++)
         for (int j = 0; j < SIZE; j++) t += d[i][j];
@@ -76,13 +78,13 @@ static void floyd(void) {
 static void life(void) {
     enum { SIZE = 16384 };
     static int a[SIZE], b[SIZE];
-    const int d[] = {1, 127, 128, 129, SIZE - 1, SIZE - 127, SIZE - 128, SIZE - 129};
     long s = 42, t = 0;
     for (int i = 0; i < SIZE; i++) { s = rnd(s); a[i] = s / 1000 % 3 == 0; }
     for (int k = 0; k < 400; k++) {
         for (int i = 0; i < SIZE; i++) {
-            int n = 0;
-            for (int q = 0; q < 8; q++) n += a[(i + d[q]) % SIZE];
+            int up = i + SIZE - 128, down = i + 128;
+            int n = a[(up - 1) % SIZE] + a[up % SIZE] + a[(up + 1) % SIZE] + a[(i + SIZE - 1) % SIZE]
+                  + a[(i + 1) % SIZE] + a[(down - 1) % SIZE] + a[down % SIZE] + a[(down + 1) % SIZE];
             b[i] = n == 3 || (n == 2 && a[i]);
         }
         memcpy(a, b, sizeof a);

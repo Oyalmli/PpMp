@@ -1,3 +1,16 @@
 # Only odd numbers: cell i stands for 2i+1.
-1[:tg!{:2*1+o:1+*2*[:t1so+:5000000<]$$}?1+:1581<]$
-2 1[:tg!{:2*1+r+z}?1+:5000000<]$p10w
+
+1[
+  :tg! {                        # 2i+1 is a prime
+    :2*1+
+    o:1+*2*                     # the cell of its square
+    [ :t1s o+ :5000000< ]$$     # cross out its odd multiples from there on
+  }?
+  1+ :1581<
+]$
+
+2 1[                            # add up what is left, and 2
+  :tg! {:2*1+ r+z}?
+  1+ :5000000<
+]$
+p 10w

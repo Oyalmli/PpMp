@@ -1,3 +1,25 @@
 # 12 queens by backtracking, with tables on the tape.
-{:12={$200tg1+s}{0[:tg!{oo+20+tg!{oo-60+tg!{:t1soo+20+t1soo-60+t1so1+1@:t0soo+20+t0soo-60+t0s}?}?}?1+:12<]$$};}$
-0 1@200tgp10w
+# Cells 0 to 11 are the columns in use, those from 20 and those around 60
+# the diagonals, and cell 200 counts the solutions.
+
+{                               # block 1: places a queen in row r and those below
+  :12= {
+    $ 200t g1+s                 # all rows have one
+  } {
+    0[                          # c, the column
+      :tg! {                    # is it free,
+        oo+20+tg! {             # and one diagonal,
+          oo-60+tg! {           # and the other?
+            :t1s oo+20+t1s oo-60+t1s
+            o1+ 1@              # the next row
+            :t0s oo+20+t0s oo-60+t0s
+          }?
+        }?
+      }?
+      1+ :12<
+    ]$$
+  };
+}$
+
+0 1@
+200tg p 10w
