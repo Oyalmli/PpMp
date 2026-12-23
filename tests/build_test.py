@@ -19,6 +19,9 @@ PPMP = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.pat
 CELLS = {"64 0": "0[:1099511627776*o1000+ts1+:9<]$1008tgp", "32 0": "0[:100000*o1000+ts1+:9<]$1008tgp", "32 1": "0[:100000_*o1000+ts1+:9<]$1008tgp",
          "16 0": "0[:1000*o1000+ts1+:9<]$1008tgp", "16 1": "0[:1000_*o1000+ts1+:9<]$1008tgp", "8 0": "0[:o1000+ts1+:9<]$1008tgp",
          "8 1": "0[:_o1000+ts1+:9<]$1008tgp"}
+# How often a loop runs that counts down, which must be known however many numbers
+# the program compares with.
+DOWN = "0 3000000[z7*1+1000%:tg1+sz1-:]$$" + "0 100[%s1-:]$p" % "".join(":%d>{z1+z}?" % n for n in (4, 9, 20, 50, 77))
 WANT = {"64 0": 8 * 2**40, "32 0": 800000, "32 1": -800000, "16 0": 8000, "16 1": -8000, "8 0": 8, "8 1": -8}
 # Something of everything that only the runtime does.
 ALL = ('"text"G$7 5S5Gp10w2 5A5Gpp10w' "99999999999999999999:*:p10w12345678901234567*7919%p10w" "314 2f10w"
@@ -67,6 +70,14 @@ def main():
             out, calls, said = build(text, "good")
             check(f"cells of {kind}, linked", (out, calls, said) == (str(WANT[kind]), ["apart"], ""), (out, calls, said))
 
+        out, _, _ = build(DOWN, "good", "--emit-c", kept)
+        with open(kept) as f:
+            bits = re.search(r"#define PPMP_CELL_BITS (\d+)", f.read())[1]
+        check("a loop that counts down", (out, bits) == ("340", "32"), (out, bits))
+
+        text = CELLS["8 1"]
+        with open(source, "w") as f:
+            f.write(text)
         want = subprocess.run([PPMP, "run", source], capture_output=True, text=True).stdout
         out, calls, said = build(text, "bad")
         check("a compiler that cannot link it", (out, calls, said) == (want, ["apart", "whole"], ""), (out, calls, said))

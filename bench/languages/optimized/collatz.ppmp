@@ -1,2 +1,4 @@
-# Every chain is followed only until it falls below its start. 3n+1 and the halving after it are one step.
-1t1s0t2s1[0 0tg[:2%{3*1+2/z2+z}{2/z1+z};:0tg<!]tg+:0tgtsoo<{z}?$0tg1+:0ts600000<]p10w
+# Cell n keeps the length from n. Each pass does two numbers: 2j is one step from j, and
+# 2j+1 is followed until it falls below its start. An odd n and the halving after it are one
+# step, n/2 + n+1, so -(n%2) & n+1 is what to add to n/2 for any n. No length is near 1023.
+1t1s1 1[:tg1+1023&o2*t:s^roo<{z}?$z:3*2+2z[:2%ro+1+rr_o1+&z2/+:m<!]tg+1023&o2*1+t:sroo<{z}?$z1+:300000<]$p10w

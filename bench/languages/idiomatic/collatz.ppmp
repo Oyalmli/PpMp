@@ -1,3 +1,3 @@
-# The longest Collatz chain below 600000. The length from n is kept in cell n.
-{:1={$1}{:tg:{z$}{$:2%{:3*1+}{:2/};1@1+zt:s};};}$
+# The longest Collatz chain below 600000. Cell n keeps the length from n, for the n below 600000.
+1t1s{:600000<{:tg}{0};:{z$}{$:2%{:3*1+}{:2/};1@1+z:600000<{oots}?$};}$
 0 1[:1@roo<{z$}{$};z1+:600000<]$p10w

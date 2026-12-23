@@ -451,7 +451,8 @@ static void close_state(State *s) {
 /* ------------------------------------------------------------------ */
 
 #define PLAIN_TURNS 2 /* a range just grows at first, */
-#define END_TURNS 8   /* then to numbers that the program compares with, */
+#define LAST_TURNS 5  /* then to numbers that the program compares with, */
+#define END_TURNS 8   /* the last few of which are 1, 0 and -1 on the way down, */
 #define TIME_TURNS 14 /* then to multiples of M, */
 #define SMALL_TURNS 15 /* then to all small numbers, and then to all. */
 
@@ -461,9 +462,13 @@ static End widen_end(const Ranges *r, End a, End b, int turn, bool against_zero)
     if (is_none(b)) return none;
     if (turn < PLAIN_TURNS) return larger(a, b);
     if (!against_zero) return turn < END_TURNS && most(b) <= 0 ? number(0) : none;
-    if (turn < END_TURNS && !b.m)
+    if (turn < END_TURNS && !b.m) {
+        /* A loop that counts down to 0 has to stop at 1 exactly, however many
+         * numbers there are on the way. */
+        if (turn >= LAST_TURNS && b.k < -1) return number(-1);
         for (int i = 0; i < r->nends; i++)
             if (r->ends[i] >= b.k) return number(r->ends[i]);
+    }
     if (turn < TIME_TURNS) {
         __int128 by = (__int128)b.k - a.k;
         int64_t m = b.m > a.m ? b.m : a.m;
