@@ -1605,6 +1605,17 @@ static void find_cell_bits(Ranges *r) {
     free(calls);
 }
 
+/* What is collected anew takes the place of what there was, or the other way round. */
+static void exchange(Ranges *r) {
+    State **entry = r->entry[0], **leave = r->leave[0];
+    Range *where = r->where[0], *what = r->what[0], below = r->below[0];
+    r->entry[0] = r->entry[1], r->entry[1] = entry;
+    r->leave[0] = r->leave[1], r->leave[1] = leave;
+    r->where[0] = r->where[1], r->where[1] = where;
+    r->what[0] = r->what[1], r->what[1] = what;
+    r->below[0] = r->below[1], r->below[1] = below;
+}
+
 Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *start) {
     Ranges *r = get(1, sizeof *r);
     r->p = p;
@@ -1651,22 +1662,17 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
         r->f = new_found(p);
         r->mode = COLLECT;
         run_all(r);
-        State **t = r->entry[0], **u = r->leave[0];
-        Range *v = r->where[0], *w = r->what[0];
-        r->entry[0] = r->entry[1], r->entry[1] = t;
-        r->leave[0] = r->leave[1], r->leave[1] = u;
-        r->where[0] = r->where[1], r->where[1] = v;
-        r->what[0] = r->what[1], r->what[1] = w;
-        r->below[0] = r->below[1];
-        start_over(r, 1);
+        exchange(r);
         r->mode = VERIFY;
         if (!r->failed) run_all(r);
         if (r->failed || r->changed) {
             free_found(&r->f);
             r->f = before;
+            exchange(r); /* find_own needs all stores, and this may have stopped before the last */
             r->failed = false;
             break;
         }
+        start_over(r, 1);
         free_found(&before);
     }
     if (r->failed) memset(r->f.seen, 0, p->nops);
