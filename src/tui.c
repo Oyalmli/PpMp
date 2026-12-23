@@ -20,6 +20,7 @@
 
 #define SLICE_US 20000      /* how long a program runs before keys are read */
 #define STUCK_SLICES 15     /* slices after Ctrl-C before a step is given up */
+#define SHOW_MS 50           /* how old the screen may be when the system is called */
 #define QUICK_MS 100         /* keys wait this long for a line to finish */
 #define PREVIEW_STEPS 1000000
 #define PREVIEW_US 300000
@@ -102,6 +103,9 @@ static Str save_again; /* the file .save asked about */
 /* Signals                                                             */
 /* ------------------------------------------------------------------ */
 
+static bool shown_running; /* what the last picture showed, and when that was */
+static uint64_t shown_at, shown_steps;
+
 static volatile int slice_over;
 static volatile sig_atomic_t ctrl_c, resized;
 static volatile int stuck;
@@ -116,6 +120,7 @@ static void on_ctrl_c(int sig) {
     (void)sig;
     ctrl_c = 1;
     slice_over = 1;
+    if (S.log.calling) ppmp_interrupt(true);
 }
 
 static void on_resize(int sig) {
@@ -349,8 +354,12 @@ static void run_slice(void) {
         if (!steps) return;
     }
     uint64_t before = S.in.steps;
+    /* The screen has to be up to date before a call to the system that waits. */
+    S.log.show = shown_running && millis() - shown_at < SHOW_MS ? 1 : 2;
+    S.log.shown = shown_running ? shown_steps : UINT64_MAX;
     int st = session_go(&S, steps, stops, goal.resume);
-    goal.resume = false;
+    if (st == GO_MORE && S.in.pc < S.image.nops && S.image.ops[S.in.pc].kind == OP_SYSTEM) moved();
+    else goal.resume = false;
     pace_done += (double)(S.in.steps - before);
 
     /* The screen is redrawn a few times a second, not at every slice. A
@@ -583,7 +592,7 @@ static void preview_child(void) {
     timer(PREVIEW_US);
     static const volatile int never;
     S.in.yield = &never;
-    S.scratch = true;
+    S.scratch = S.log.off = true;
     size_t used = ppmp_mem_used() - S.overhead;
     if (!S.limit || S.limit > used + PREVIEW_MEMORY) S.limit = used + PREVIEW_MEMORY;
     /* It never reads input, not even what is there. */
@@ -1005,6 +1014,9 @@ static const char *status_text(void) {
 static void draw_overlay(void);
 
 static void draw(void) {
+    shown_running = running;
+    shown_at = millis();
+    shown_steps = S.in.steps;
     scr_clear();
     if (overlay) {
         draw_overlay();
@@ -1447,6 +1459,8 @@ static const OpInfo *find_op(const char *text) {
     return NULL;
 }
 
+#define NAME_HELP "'gcd{ ... } makes a function, and 'gcd calls it"
+
 static void cmd_help(const char *arg) {
     if (!*arg) {
         overlay = true;
@@ -1460,6 +1474,10 @@ static void cmd_help(const char *arg) {
     }
     if ((arg[0] >= '0' && arg[0] <= '9') || arg[0] == '"') {
         SAY(say, "%s   %s   %s", arg, op_info[OP_PUSH].stack, op_info[OP_PUSH].help);
+        return;
+    }
+    if (arg[0] == '\'') {
+        say(NAME_HELP);
         return;
     }
     if (arg[0] == '#') {
@@ -1524,6 +1542,7 @@ static void draw_overlay(void) {
         else snprintf(label, sizeof label, "  %c      %s", op_info[k].ch, op_info[k].stack);
         page_add(label, 29, op_info[k].help);
     }
+    page_add("  'gcd", 29, NAME_HELP);
     int space = scr_h - 1;
     if (overlay_top > page_rows - space) overlay_top = page_rows - space;
     if (overlay_top < 0) overlay_top = 0;

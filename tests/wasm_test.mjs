@@ -53,7 +53,7 @@ function run(engine, source, input, seed) {
 }
 
 let engine = new Engine(module);
-for (const file of readdirSync(new URL("tests/", root)).filter((f) => f.endsWith(".test"))) {
+for (const file of readdirSync(new URL("tests/", root)).filter((f) => f.endsWith(".test") && f !== "system.test")) {
   for (const c of cases(readFileSync(new URL(`tests/${file}`, root), "latin1"))) {
     // A limit on memory is an argument the page does not have.
     if (c.norun || c.args.includes("--max-memory") || !c.name.includes(pattern)) continue;
@@ -84,6 +84,10 @@ for (const file of readdirSync(new URL("tests/", root)).filter((f) => f.endsWith
 }
 
 if (!pattern) {
+  // A page has no operating system, but the program is fine up to there.
+  engine.load('"before"w 1"close n"Ip');
+  check("no operating system", [engine.go(100), latin(engine.output()), engine.error()], [ERROR, "before", "I needs an operating system, and a web page does not have one"]);
+
   // Input that runs out, breakpoints, and an operation that takes too long.
   engine.load("nn+p");
   engine.input("5\n");

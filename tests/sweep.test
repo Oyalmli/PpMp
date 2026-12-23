@@ -148,3 +148,12 @@
 0 50[ 3 10tg@ r+z 1-: ]$  5000 10tg@+  50[ 2 10tg@ r+z 1-: ]$  5000 10tg@+ p10w
 --- out
 24995200
+### loop-that-may-end-in-two-ways
+8 5ts1[1+:7<{5tg1000=!}{0};]p5tgp10w 8 5ts1[1+:7<{5tg1000=!}{0};]$5tg:1000<{"small"w}{$};
+--- out
+78
+small\c
+### loop-that-may-end-in-two-ways-late
+0[:30+t:7*s1+:90<]1[85tg3+s1+:72<{85tg1000=!}{0};]p32w85tgp
+--- out
+72 598\c

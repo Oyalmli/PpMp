@@ -63,7 +63,8 @@ static void take_over(void) {
     compiled(&state);
 }
 
-static bool worth_it(const Program *p) { return CAN_LOAD && p->nops <= OPS_MOST; }
+/* Calls to the system cannot be made once more. */
+static bool worth_it(const Program *p) { return CAN_LOAD && p->nops <= OPS_MOST && !program_uses(p, OP_SYSTEM); }
 
 static void *compile_thread(void *arg) {
     (void)arg;

@@ -68,6 +68,7 @@ const OpInfo op_info[OP_KINDS] = {
     [OP_LINE_CELL]   = {'C', 0, 0, "-",              "Read a line as text into the cell"},
     [OP_NUMBER]      = {'n', 0, 1, "- -> a",         "Read a number"},
     [OP_NUMBER_CELL] = {'N', 0, 0, "-",              "Read a number into the cell"},
+    [OP_SYSTEM]      = {'I', 1, 1, "... f -> r",     "Call the function f of the operating system, as in \"close n\"I"},
 };
 
 /* ------------------------------------------------------------------ */
@@ -80,6 +81,8 @@ typedef struct Parser {
     uint32_t *open; /* indexes of brackets not closed yet */
     size_t nopen, open_cap;
     Diag *err;
+    const Function *known; /* functions of the programs before it */
+    uint32_t nknown;
 } Parser;
 
 static void msg_str(Diag *d, const char *s) {
@@ -338,6 +341,105 @@ static void open_bracket(Parser *ps, uint32_t index) {
     }
 }
 
+/* The operation at `index` is an `I`. The text right before it says how many values it
+ * takes and leaves, so that has to be known here. */
+static bool parse_system(Parser *ps, uint32_t index) {
+    Program *p = ps->p;
+    Op *op = &p->ops[index], *text = index ? op - 1 : op;
+    const Val v = text->kind == OP_PUSH ? p->lits[text->arg] : VAL_ZERO;
+    uint8_t s[PPMP_SYSTEM_TEXT];
+    size_t n = val_text_len(v);
+    PpmpSystem f;
+    if (n > sizeof s) {
+        msg_str(ps->err, "the text before I is too long");
+        return fail(ps, text->line, text->col);
+    }
+    val_text_copy(v, s, 0, n);
+    const char *wrong = ppmp_system_parse(&f, s, n);
+    if (wrong) {
+        msg_str(ps->err, wrong);
+        return fail(ps, text->line, text->col);
+    }
+    op->arg = (f.count + 1u) | (f.rooms + 1u) << 8;
+    return true;
+}
+
+static bool in_name(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/* The last one with this name, or NULL. */
+static const Function *find_name(const Function *names, uint32_t n, const char *text, uint32_t len) {
+    while (n--)
+        if (names[n].len == len && !memcmp(names[n].text, text, len)) return &names[n];
+    return NULL;
+}
+
+static bool fail_name(Parser *ps, const char *before, const char *text, uint32_t len, const char *after,
+                      uint32_t line, uint32_t col) {
+    char shown[48] = {0};
+    memcpy(shown, text, len < sizeof shown ? len : sizeof shown - 1);
+    msg_str(ps->err, before);
+    msg_str(ps->err, "'");
+    msg_str(ps->err, shown);
+    msg_str(ps->err, after);
+    return fail(ps, line, col);
+}
+
+/* A `'` with a name: a function if a { follows at once, and otherwise a call of one. */
+static bool parse_name(Parser *ps) {
+    Program *p = ps->p;
+    const uint32_t line = ps->line, col = ps->col;
+    const size_t start = ps->i;
+    advance(ps);
+    if (ps->i == ps->len || !in_name(ps->src[ps->i]) || (ps->src[ps->i] >= '0' && ps->src[ps->i] <= '9')) {
+        msg_str(ps->err, "' needs the name of a function after it");
+        return fail(ps, line, col);
+    }
+    while (ps->i < ps->len && in_name(ps->src[ps->i])) advance(ps);
+    const Function name = {ps->src + start + 1, (uint32_t)(ps->i - start - 1), p->nblocks + 1, line, col};
+    if (ps->i == ps->len || ps->src[ps->i] != '{') {
+        if (p->nuses == p->uses_cap) p->uses = grow(p->uses, &p->uses_cap, sizeof *p->uses);
+        p->uses[p->nuses++] = p->nops;
+        add_literal(ps, VAL_ZERO, line, col, start);
+        add_op(ps, OP_CALL, line, col, start);
+        return true;
+    }
+    const Function *was = find_name(p->names, p->nnames, name.text, name.len);
+    if (was) {
+        fail_name(ps, "", name.text, name.len, " is already defined at ", line, col);
+        msg_num(ps->err, was->line);
+        msg_str(ps->err, ":");
+        msg_num(ps->err, was->col);
+        return false;
+    }
+    if (find_name(ps->known, ps->nknown, name.text, name.len))
+        return fail_name(ps, "", name.text, name.len, " is already defined", line, col);
+    advance(ps);
+    if (p->nnames == p->names_cap) p->names = grow(p->names, &p->names_cap, sizeof *p->names);
+    p->names[p->nnames++] = name;
+    add_op(ps, OP_BLOCK, line, col, start);
+    open_bracket(ps, p->nops - 1);
+    return true;
+}
+
+/* Now that all functions are known, their calls get the numbers of the blocks. */
+static bool find_functions(Parser *ps) {
+    Program *p = ps->p;
+    uint32_t own = 0;
+    for (uint32_t i = 0; i < p->nuses; i++) {
+        const Op *op = &p->ops[p->uses[i]];
+        const char *text = p->src + op->start + 1;
+        const Function *name = find_name(p->names, p->nnames, text, op->len - 1);
+        if (name) p->uses[own++] = p->uses[i];
+        else name = find_name(ps->known, ps->nknown, text, op->len - 1);
+        if (!name) return fail_name(ps, "there is no function ", text, op->len - 1, "", op->line, op->col);
+        p->lits[op->arg] = val_from_i64(name->block);
+    }
+    p->nuses = own;
+    return true;
+}
+
 static bool parse_all(Parser *ps) {
     static uint8_t kind_of[256];
     if (!kind_of['+'])
@@ -362,12 +464,18 @@ static bool parse_all(Parser *ps) {
                         line, col, start);
         } else if (c == '"') {
             if (!parse_text(ps)) return false;
+        } else if (c == '\'') {
+            if (!parse_name(ps)) return false;
         } else if (kind_of[c]) {
             advance(ps);
             Op *op = add_op(ps, (OpKind)kind_of[c], line, col, start);
             uint32_t index = ps->p->nops - 1;
             if (is_opener(op->kind)) open_bracket(ps, index);
             else if (is_closer(op->kind) && !close_bracket(ps, index)) return false;
+            /* A function leaves no pointer where it is defined. */
+            else if (op->kind == OP_RETURN && ps->src[ps->p->ops[ps->p->blocks[op->arg - 1].open].start] == '\'')
+                add_op(ps, OP_DROP, line, col, start);
+            else if (op->kind == OP_SYSTEM && !parse_system(ps, index)) return false;
         } else {
             /* Show the whole character, or its code if it cannot be shown. */
             char shown[8] = {0};
@@ -397,11 +505,16 @@ static bool parse_all(Parser *ps) {
         ps->err->unfinished = true;
         return fail(ps, opener->line, opener->col);
     }
-    return true;
+    return find_functions(ps);
 }
 
 bool program_parse(Program *p, const char *file, const char *src, size_t len,
                    Diag *err) {
+    return program_parse_after(p, NULL, 0, file, src, len, err);
+}
+
+bool program_parse_after(Program *p, const Function *known, uint32_t nknown, const char *file,
+                         const char *src, size_t len, Diag *err) {
     memset(p, 0, sizeof *p);
     memset(err, 0, sizeof *err);
     if (len > 0x7fffffff) {
@@ -417,11 +530,18 @@ bool program_parse(Program *p, const char *file, const char *src, size_t len,
     p->src[len] = 0;
     p->src_len = len;
 
-    Parser ps = {.p = p, .src = p->src, .len = len, .line = 1, .col = 1, .err = err};
+    Parser ps = {.p = p, .src = p->src, .len = len, .line = 1, .col = 1, .err = err,
+                 .known = known, .nknown = nknown};
     bool ok = parse_all(&ps);
     ppmp_free(ps.open, ps.open_cap * sizeof *ps.open);
     if (!ok) program_free(p);
     return ok;
+}
+
+bool program_uses(const Program *p, OpKind kind) {
+    for (uint32_t i = 0; i < p->nops; i++)
+        if (p->ops[i].kind == kind) return true;
+    return false;
 }
 
 void program_free(Program *p) {
@@ -429,6 +549,8 @@ void program_free(Program *p) {
     ppmp_free(p->lits, p->lits_cap * sizeof *p->lits);
     ppmp_free(p->ops, p->ops_cap * sizeof *p->ops);
     ppmp_free(p->blocks, p->blocks_cap * sizeof *p->blocks);
+    ppmp_free(p->names, p->names_cap * sizeof *p->names);
+    ppmp_free(p->uses, p->uses_cap * sizeof *p->uses);
     if (p->file) ppmp_free(p->file, strlen(p->file) + 1);
     ppmp_free(p->src, p->src_len + 1);
     memset(p, 0, sizeof *p);

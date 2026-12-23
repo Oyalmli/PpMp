@@ -5,7 +5,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { Text3, textMaterial, keyMaterial, fontReady, quad, GLYPH } from "./text3d.js";
 import { toy, toys, toon, freeToy, disc, pin, line, lineColor } from "./toon.js";
-import { groupOf } from "./groups.js";
+import { GROUPS, groupOf } from "./groups.js";
 import { Tape, VALUE, heightOf, valueColor } from "./tape.js";
 import { digits, label } from "./values.js";
 import { View } from "./view.js";
@@ -223,11 +223,15 @@ export class Scene extends View {
 
     // Where every key is, in keys. Empty space around the code is left out.
     let firstLine = Infinity, lastLine = 1, firstCol = Infinity, lastCol = 1;
-    for (const op of ops) {
+    for (const [i, op] of ops.entries()) {
+      op.key = i;
       op.text = decode.decode(bytes.subarray(op.start, op.start + op.len)).split("\n")[0];
       op.wide = Math.max(1, [...op.text].length);
       op.level = 0;
       op.block = -1;
+      // 'gcd is two operations, and so is the } of a function. They share a key.
+      const before = ops[op.key - 1];
+      if (before?.start === op.start) op.key = before.key;
       firstLine = Math.min(firstLine, op.line);
       lastLine = Math.max(lastLine, op.line);
       firstCol = Math.min(firstCol, op.col - 1);
@@ -258,10 +262,16 @@ export class Scene extends View {
     targets.visible = false;  // seen only by the mouse
     targets.count = ops.length;
     ops.forEach((op, i) => {
+      if (op.key !== i) {
+        op.at = ops[op.key].at;
+        tiles.setMatrixAt(i, m.makeScale(0, 0, 0));
+        targets.setMatrixAt(i, m);
+        return;
+      }
       op.at = v3(across(op.col - 1) + op.wide / 2, top + op.level * step, along(op.line));
       tiles.setMatrixAt(i, m.makeTranslation(op.at.x, op.at.y + KEY / 2, op.at.z));
       tiles.stretch(i, op.wide - 1, 0, 0);
-      tiles.setColorAt(i, color.set(groupOf(this.kinds[op.kind]).color));
+      tiles.setColorAt(i, color.set(this.#colorOf(op)));
       targets.setMatrixAt(i, m.compose(v3(op.at.x, op.at.y + KEY / 2, op.at.z), new THREE.Quaternion(), v3(op.wide - 0.05, KEY, 1)));
     });
     this.code.add(targets);
@@ -293,6 +303,7 @@ export class Scene extends View {
     const pos = new Float32Array(glyphs * 18), uv = new Float32Array(glyphs * 12), key = new Float32Array(glyphs * 6);
     let at = 0;
     ops.forEach((op, i) => {
+      if (op.key !== i) return;
       let x = op.at.x - op.wide / 2;
       const h = 0.72, w = h * GLYPH;
       for (const ch of op.text) {
@@ -346,6 +357,10 @@ export class Scene extends View {
     return p;
   }
 
+  #colorOf(op) {
+    return (op.text[0] === "'" ? GROUPS.flow : groupOf(this.kinds[op.kind])).color;
+  }
+
   /** Holds the key at the pointer this far down. */
   #hold(down) {
     const op = this.program.ops[this.here];
@@ -356,11 +371,12 @@ export class Scene extends View {
   }
 
   #mark(pc) {
+    pc = this.program.ops[pc]?.key ?? pc;
     if (this.here === pc) return;
     const color = new THREE.Color(), { ops } = this.program, was = ops[this.here];
     if (was) {
       this.#hold(0);
-      this.tiles.setColorAt(this.here, color.set(groupOf(this.kinds[was.kind]).color));
+      this.tiles.setColorAt(this.here, color.set(this.#colorOf(was)));
     }
     this.here = pc;
     this.writing.material.held.value.set(-1, 0);

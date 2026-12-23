@@ -15,7 +15,7 @@ typedef struct Unit {
     size_t len;
     bool typed; /* a line from the prompt */
     uint32_t op, end;          /* its operations */
-    uint32_t lits, blocks;     /* how many there were before it */
+    uint32_t lits, blocks, names; /* how many there were before it */
 } Unit;
 
 /* Code that waits for a line typed on top of it to finish. */
@@ -74,6 +74,7 @@ typedef struct Session {
     size_t nsnaps, snaps_cap;
     size_t snap_bytes;
     double ran, snap_cost; /* seconds */
+    PpmpSystemLog log;     /* what `I` did, so that going back does it only once */
 
     size_t limit;    /* --max-memory, or 0 */
     size_t overhead; /* memory in use that is not the program's */

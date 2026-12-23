@@ -3,8 +3,8 @@
 
     python3 tests/calls_fuzz.py [rounds] [seed]
 
-Each round makes a random program with functions in cells that call each other
-and themselves, functions that get functions, tables of blocks, and loops that
+Each round makes a random program with functions, in cells or with names, that call
+each other and themselves, functions that get functions, tables of blocks, and loops that
 leave values on the stack or take them from there. Some of these work on texts
 and on numbers of more than 63 bits. Now and then it does what a
 compiled program counts on not to happen, such as storing something else in the
@@ -58,8 +58,9 @@ def store(rng):
 
 
 def functions(rng):
-    """Functions of a fixed kind in cells 1 to 6: (cell, takes, leaves)."""
-    out, known = "", []
+    """Functions of a fixed kind, in cells 1 to 6 or with names: (how to call it, takes, leaves)."""
+    out, known, last = "", [], ""
+    named = rng.choice([0, 0.5, 1])
     for k in range(1, rng.randint(2, 6)):
         takes, leaves = rng.randint(0, 3), rng.randint(0, 3)
         text, n = "", takes
@@ -67,25 +68,31 @@ def functions(rng):
             usable = [f for f in known if f[1] <= n and n - f[1] + f[2] < 6]
             if usable and rng.random() < 0.7:
                 f = rng.choice(usable)
-                text += "%dtg@" % f[0]
+                text += f[0]
                 n += f[2] - f[1]
             elif n and rng.random() < 0.3:
                 text += ":3%%{%s}{%s};" % (body(rng, n, n), body(rng, n, n))
             elif rng.random() < 0.3:
                 text += store(rng)
         text += body(rng, n, leaves)
+        name = "'f%d " % k if rng.random() < named else "%dtg@" % k
         if takes and leaves == takes and rng.random() < 0.3: # it calls itself
-            text = ":0>{1-%s%dtg@%s}{%s};" % (body(rng, takes, takes) if rng.random() < 0.5 else "", k,
+            text = ":0>{1-%s%s%s}{%s};" % (body(rng, takes, takes) if rng.random() < 0.5 else "", name,
                                               rng.choice(["", "1+", ":10ts"]), body(rng, takes, takes))
             text = text.replace("{1-", "{:9>{$9}?1-", 1)
-        out += "{%s}%dts" % (text, k)
-        known.append((k, takes, leaves))
-    return out, known
+        if name[0] != "'":
+            out += "{%s}%dts" % (text, k)
+        elif rng.random() < 0.3:
+            last += "'f%d{%s}" % (k, text) # it can be called before it is made
+        else:
+            out += "'f%d{%s}" % (k, text)
+        known.append((name, takes, leaves))
+    return out, known, last
 
 
 def call(rng, known):
     f = rng.choice(known)
-    return "".join(value(rng) for _ in range(f[1])) + "%dtg@" % f[0] + "$" * max(0, f[2] - 1) + ("" if f[2] else "0 ")
+    return "".join(value(rng) for _ in range(f[1])) + f[0] + "$" * max(0, f[2] - 1) + ("" if f[2] else "0 ")
 
 
 def with_table(rng):
@@ -298,7 +305,7 @@ def make(rng):
         return either(rng)
     kind = rng.random()
     if kind < 0.35:
-        out, known = functions(rng)
+        out, known, last = functions(rng)
         for _ in range(rng.randint(1, 4)):
             pick = rng.random()
             if pick < 0.5:
@@ -307,13 +314,13 @@ def make(rng):
                 out += store(rng) + call(rng, known) + "p"
             elif pick < 0.75:
                 f = rng.choice(known)
-                out += "%dtg%s" % (f[0], rng.choice(["p", "1+p", ":@p", "1z?"]))
+                out += ("{%s}" % f[0] if f[0][0] == "'" else f[0][:-1]) + rng.choice(["p", "1+p", ":@p", "1z?"])
             elif pick < 0.8:
                 out += rng.choice(["n+p", "clp", "3%dts" % rng.randint(1, 6), "1tg2tsg@", "1t6xg@", "5tN", "5up"])
             else:
                 out += "{%s}{%s};" % (call(rng, known) + "p", call(rng, known) + "$") if rng.random() < 0.1 else \
                     "%d{%s}{%s};" % (rng.randint(0, 1), call(rng, known) + "p", call(rng, known) + "$")
-        return out + tidy(rng, 0, 1)[0]
+        return out + tidy(rng, 0, 1)[0] + last
     return (with_table if kind < 0.55 else higher if kind < 0.7 else uneven if kind < 0.88 else calculator)(rng)
 
 

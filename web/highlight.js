@@ -13,9 +13,10 @@ const ppmp = defineLanguage({
   name: "ppmp",
   tokenize(code) {
     const ranges = [];
-    // Comments and texts first, as anything can be in them.
-    for (const m of code.matchAll(/(#[^\n]*)|("(?:\\[^]|[^"\\])*"?)|(0x[0-9a-fA-F]+|0o[0-9]+|0b[0-9]+|[0-9]+)|(\S)/g)) {
-      const className = m[1] ? "comment" : m[2] ? "string" : m[3] ? BASES[m[3][1]] ?? "number" : nameOf.get(m[4]);
+    // Comments and texts first, as anything can be in them. The last are functions, as
+    // in 'gcd, and all other operations.
+    for (const m of code.matchAll(/(#[^\n]*)|("(?:\\[^]|[^"\\])*"?)|(0x[0-9a-fA-F]+|0o[0-9]+|0b[0-9]+|[0-9]+)|('[A-Za-z_]\w*|\S)/g)) {
+      const className = m[1] ? "comment" : m[2] ? "string" : m[3] ? BASES[m[3][1]] ?? "number" : nameOf.get(m[4][0]);
       if (className) ranges.push({ start: m.index, end: m.index + m[0].length, className });
     }
     return ranges;

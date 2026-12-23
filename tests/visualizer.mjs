@@ -183,7 +183,7 @@ const native = (file, input, ...args) => execFileSync(join(root, "ppmp"), ["run"
 const tests = {
   async examples_give_the_output_of_ppmp_run(p) {
     await p.speed(Infinity);
-    const names = readdirSync(join(root, "examples")).filter((n) => n.endsWith(".ppmp")).map((n) => n.slice(0, -5));
+    const names = readdirSync(join(root, "examples")).filter((n) => n.endsWith(".ppmp") && n !== "ping.ppmp").map((n) => n.slice(0, -5));
     eq(await p.run("await press($('example'), 'Enter'); await sleep(30); const o = [...document.querySelectorAll('[role=option]')]; const names = o.map((x) => x.textContent); await press(o[0], 'Escape'); return names"), names.sort(), "the list of examples");
     for (const name of names) {
       const file = join(root, "examples", name + ".ppmp");
@@ -251,7 +251,7 @@ const tests = {
       return { wrong, seen: seen.size, steps };`);
     eq(r.wrong.slice(0, 3), []);
     const kinds = await p.run("return (await ppmp.ask('start', { wasm: Uint8Array.from(atob(JSON.parse($('data').textContent).wasm), (c) => c.charCodeAt(0)) })).length");
-    eq(r.seen, kinds, "every kind of operation");
+    eq(r.seen, kinds - 1, "every kind of operation but I, which a page cannot do");
     ok(r.steps > 1000, `only ${r.steps} steps`);
   },
 
@@ -282,6 +282,16 @@ const tests = {
     await p.run("$('view-program').focus()");
     await p.key("Home");
     await p.until("ppmp.state.step === 0");
+  },
+
+  async functions_have_one_key_each(p) {
+    await p.load("'twice{2*} 5 'twice p");
+    eq(await p.run("return ppmp.scene.program.ops.map((op) => [op.text, op.key])"), [["'twice{", 0], ["2", 1], ["*", 2], ["}", 3], ["}", 3], ["5", 5], ["'twice", 6], ["'twice", 6], ["p", 8]]);
+    // The key stays down for both of its steps, and then the next one is marked.
+    const marked = [];
+    for (let i = 0; i < 9; i++) marked.push(await p.run("return ppmp.scene.here")), await p.click("step"), await p.run("ppmp.scene.finish()");
+    eq(marked, [0, 3, 5, 6, 6, 1, 2, 3, 8]);
+    eq(await p.run("return $('output').textContent"), "10");
   },
 
   async click_a_tile_for_a_breakpoint(p) {
@@ -656,10 +666,10 @@ const tests = {
 
   async the_source_has_colours(p) {
     await p.open("code");
-    const source = '# \u00e9 comment "x"\n"a#\\"<b>" 12+0xfF 0b10 0o17:s{w}$';
+    const source = '# \u00e9 comment "x"\n"a#\\"<b>" 12+0xfF 0b10 0o17:s{w}$ \'gcd{\'gcd}"close n"I';
     await p.load(source);
     const parts = () => p.run("return [...$('colours').querySelectorAll('.th-token')].map((e) => [e.textContent, e.className.replace('th-token th-', '')])");
-    eq(await parts(), [['# \u00e9 comment "x"', "comment"], ['"a#\\"<b>"', "string"], ["12", "number"], ["+", "operator"], ["0xfF", "hex"], ["0b10", "binary"], ["0o17", "octal"], [":", "variable"], ["s", "property"], ["{", "keyword"], ["w", "function"], ["}", "keyword"], ["$", "variable"]]);
+    eq(await parts(), [['# \u00e9 comment "x"', "comment"], ['"a#\\"<b>"', "string"], ["12", "number"], ["+", "operator"], ["0xfF", "hex"], ["0b10", "binary"], ["0o17", "octal"], [":", "variable"], ["s", "property"], ["{", "keyword"], ["w", "function"], ["}", "keyword"], ["$", "variable"], ["'gcd", "keyword"], ["{", "keyword"], ["'gcd", "keyword"], ["}", "keyword"], ['"close n"', "string"], ["I", "function"]]);
     eq(await p.run("return $('colours').textContent"), source + "\n", "the same text as in the field");
     // The next operation is marked, also after a letter of two bytes.
     const here = () => p.run("return [...$('colours').querySelectorAll('.here')].map((e) => e.textContent).join()");

@@ -1895,6 +1895,12 @@ static void run(An *an, State *S, uint32_t from, uint32_t to) {
                 pop(an, S);
             }
             break;
+        case OP_SYSTEM:
+            if (ensure(an, S, op_pops(op))) {
+                for (unsigned k = 0; k < op_pops(op); k++) pop(an, S);
+                for (unsigned k = 0; k < op_pushes(op); k++) push(S, sym(an, false));
+            }
+            break;
         case OP_WRITE_CELL:
         case OP_PRINT_CELL:
             break;

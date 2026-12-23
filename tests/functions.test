@@ -1,0 +1,120 @@
+# Functions with names: 'name{ ... } makes one, and 'name calls it.
+### function-calls-itself
+'gcd{ :{ zo% 'gcd }{$}; }
+1071 462 'gcd p10w
+--- out
+21
+### function-before-it-is-made
+3 'twice p 'twice{2*} {'twice}5z@p
+--- out
+610\c
+### functions-that-call-each-other
+'even{:{1-'odd}{$1};}'odd{:{1-'even}{$0};}1000001 'even p 1000000'even p
+--- out
+01\c
+### function-in-a-function
+'outer{'inner{1+}'inner 2*}4'outer p 4'inner p
+--- out
+105\c
+### function-leaves-nothing-where-it-is-made
+7 3['f{1+}1-:]$p
+--- out
+7\c
+### function-in-a-loop
+0 0[:r'add z1+:9<'add{+}]$p
+--- out
+36\c
+### function-made-again-and-again
+0 5['more{1+}z'more z1-:]$p
+--- out
+5\c
+### function-with-a-long-name
+'a_very_long_name_with_Digits_0123456789{2*}21'a_very_long_name_with_Digits_0123456789 p
+--- out
+42\c
+### function-names-that-start-alike
+'a{1}'ab{2}'abc{3}'abc p'ab p'a p
+--- out
+321\c
+### function-does-not-move-mp
+5t'f{g1+s}'f'f mpgp
+--- out
+52\c
+### function-with-texts
+'greet{"Hello, "z,"!",}"you"'greet w 10w"a name that is longer than eight"'greet w
+--- out
+Hello, you!
+Hello, a name that is longer than eight!\c
+### function-as-a-value-in-a-cell
+'sq{:*}{'sq}1ts 12 1tg@p{'sq}2ts 1 2tg@p
+--- out
+1441\c
+### function-with-a-block-after-a-space
+'yes{1}'yes {"yes"w}?
+--- out
+yes\c
+### function-that-is-not-called
+'f{$$$$$$}5p
+--- out
+5\c
+### function-too-deep
+'f{1+'f 1-}0'f
+--- anyerr
+--- exit 1
+### function-in-last-place-goes-on-for-long
+'count{:{1-'count}{};}3000000'count p
+--- out
+0\c
+### function-reads-input
+'sum{0[n:0>{+1}{$0};]}'sum p
+--- in
+1 2 3 0
+--- out
+6\c
+### function-too-few-values
+1
+'f{ + } 'f
+--- err
+t.ppmp:2:5: error: too few values on the stack
+--- exit 1
+### function-that-does-not-exist
+1 'nope
+--- err
+t.ppmp:1:3: error: there is no function 'nope
+--- exit 2
+### function-made-twice
+'f{1}
+ 'f{2}
+--- err
+t.ppmp:2:2: error: 'f is already defined at 1:1
+--- exit 2
+### function-without-a-name
+1 ' p
+--- err
+t.ppmp:1:3: error: ' needs the name of a function after it
+--- exit 2
+### function-with-a-digit-first
+'1a
+--- err
+t.ppmp:1:1: error: ' needs the name of a function after it
+--- exit 2
+### function-never-closed
+2 'f{ 1
+--- err
+t.ppmp:1:3: error: '{' is never closed
+--- exit 2
+### function-trace --seed 1
+'f{2*}3'f p
+--- out
+6\c
+--- trace
+{"ppmp": 2, "file": "t.ppmp", "seed": "1", "source": "'f{2*}3'f p\n", "ops": [{"line": 1, "col": 1, "text": "'f{"}, {"line": 1, "col": 4, "text": "2"}, {"line": 1, "col": 5, "text": "*"}, {"line": 1, "col": 6, "text": "}"}, {"line": 1, "col": 6, "text": "}"}, {"line": 1, "col": 7, "text": "3"}, {"line": 1, "col": 8, "text": "'f"}, {"line": 1, "col": 8, "text": "'f"}, {"line": 1, "col": 11, "text": "p"}], "blocks": [{"start": 0, "end": 3}]}
+{"step": 1, "op": 0, "next": 4, "push": ["0x1"]}
+{"step": 2, "op": 4, "next": 5, "pop": 1}
+{"step": 3, "op": 5, "next": 6, "push": ["0x3"]}
+{"step": 4, "op": 6, "next": 7, "push": ["0x1"]}
+{"step": 5, "op": 7, "next": 1, "pop": 1, "depth": 1}
+{"step": 6, "op": 1, "next": 2, "push": ["0x2"]}
+{"step": 7, "op": 2, "next": 3, "pop": 2, "push": ["0x6"]}
+{"step": 8, "op": 3, "next": 8, "depth": 0}
+{"step": 9, "op": 8, "next": 9, "pop": 1, "out": "36"}

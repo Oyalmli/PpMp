@@ -80,6 +80,18 @@ static int load(Program *prog, const char *path) {
         ppmp_host_error(path, err.line, err.col, err.msg);
         return EXIT_COMPILE;
     }
+    for (uint32_t i = 0; i < prog->nops; i++) {
+        if (prog->ops[i].kind != OP_SYSTEM) continue;
+        const Val text = prog->lits[prog->ops[i - 1].arg];
+        uint8_t s[PPMP_SYSTEM_TEXT];
+        PpmpSystem f;
+        val_text_copy(text, s, 0, val_text_len(text));
+        ppmp_system_parse(&f, s, val_text_len(text));
+        if (ppmp_system_find(&f)) continue;
+        snprintf(err.msg, sizeof err.msg, "the system has no function '%s'", f.name);
+        ppmp_host_error(path, prog->ops[i - 1].line, prog->ops[i - 1].col, err.msg);
+        return EXIT_COMPILE;
+    }
     return 0;
 }
 

@@ -134,7 +134,7 @@ static void trace_step(Interp *in, const Op *op, uint32_t next, int st,
                        const Before *was) {
     Rt *rt = &in->rt;
     PpmpBuf *b = &in->line;
-    const OpInfo *info = &op_info[op->kind];
+    const unsigned pops = op_pops(op), pushes = op_pushes(op);
 
     put(b, "{\"step\": ");
     put_u64(b, in->steps);
@@ -143,15 +143,15 @@ static void trace_step(Interp *in, const Op *op, uint32_t next, int st,
     put(b, ", \"next\": ");
     put_u64(b, next);
     if (st == PPMP_OK) {
-        if (info->pops) {
+        if (pops) {
             put(b, ", \"pop\": ");
-            put_u64(b, info->pops);
+            put_u64(b, pops);
         }
-        if (info->pushes) {
+        if (pushes) {
             put(b, ", \"push\": [");
-            for (unsigned i = 0; i < info->pushes; i++) {
+            for (unsigned i = 0; i < pushes; i++) {
                 if (i) put(b, ", ");
-                put_val(b, rt->stack[rt->sp - info->pushes + i]);
+                put_val(b, rt->stack[rt->sp - pushes + i]);
             }
             put(b, "]");
         }
@@ -360,6 +360,10 @@ int interp_run(Interp *in, uint64_t max_steps) {
         case OP_LINE_CELL: st = ppmp_line_cell(rt); break;
         case OP_NUMBER: st = ppmp_number(rt); break;
         case OP_NUMBER_CELL: st = ppmp_number_cell(rt); break;
+        case OP_SYSTEM:
+            if (rt->log && rt->log->show && in->steps != rt->log->shown && (rt->log->show > 1 || ppmp_system_waits(rt))) return INTERP_MORE;
+            st = ppmp_system(rt);
+            break;
 
         case OP_KINDS: break;
         }

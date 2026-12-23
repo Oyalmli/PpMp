@@ -23,6 +23,8 @@ ppmp build examples/factorial.ppmp --explain-memory
 | Part | State |
 | --- | --- |
 | Every operation, BigInt values, text, the tape, the map | Done |
+| Functions with names, as in `'gcd{ ... }` | Done |
+| `I`, which calls the operating system | Done, though a web page has none |
 | `ppmp run`, with `--seed` and `--max-memory` | Done |
 | Execution trace (`ppmp run --trace FILE`) | Done |
 | `ppmp build`, compiling to C with the same runtime | Done |
@@ -35,7 +37,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 | Path | Holds |
 | --- | --- |
-| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation. The interpreter links it, and so do compiled programs, so both behave the same. `ntt.c` multiplies very long numbers, and `start.c` is how a compiled program starts. |
+| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation, and calls to the system (`system.c`). The interpreter links it, and so do compiled programs, so both behave the same. `ntt.c` multiplies very long numbers, and `start.c` is how a compiled program starts. |
 | `src/parse.c` | Source text to a list of operations |
 | `src/interp.c` | The interpreter that goes step by step, and the trace. It can run a limited number of steps and pauses when it needs input. The terminal view and the visualizer use it. |
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
@@ -69,7 +71,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/build_test.py` | Checks that `ppmp build` links the compiled runtime, and that it can do without |
 | `tests/handover_test.py` | Checks that `ppmp run` does the same when compiled code takes over, on long programs and on random ones |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
-| `tests/calls_fuzz.py` | Does the same for functions in cells, tables of blocks and stacks of unknown height |
+| `tests/calls_fuzz.py` | Does the same for functions with names and in cells, tables of blocks and stacks of unknown height |
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
 | `tests/frames_fuzz.py` | Does the same for functions that use the cells around MP, and for ifs around ifs |
 | `tests/precompute_fuzz.py` | Does the same for `--precompute`, stopping after a different number of steps each time |
@@ -83,7 +85,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/wasm_test.mjs` | Runs the test cases in the WebAssembly build |
 | `tests/visualizer.mjs` | Tests the page in Chrome or Edge without a window |
 | `bench/` | Programs that measure speed, and the scripts that time them |
-| `examples/` | The example programs from the specification, and `words.ppmp`, which uses the map |
+| `examples/` | The example programs from the specification, `words.ppmp`, which uses the map, and `ping.ppmp`, a small web server |
 
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
 names another compiler and `PPMP_CFLAGS` replaces `-O2 -falign-loops=32`.
@@ -93,6 +95,64 @@ names another compiler and `PPMP_CFLAGS` replaces `-O2 -falign-loops=32`.
 program itself to do, which takes less than half the time. The runtime is
 compiled along with it for `--emit-c`, `PPMP_CC` and `PPMP_CFLAGS`, and whenever
 linking does not work.
+
+## Functions
+
+```
+'gcd{ :{ zo% 'gcd }{$}; }        # makes a function
+1071 462 'gcd p                  # calls it, and writes 21
+```
+
+`'name{` makes a function and leaves nothing on the stack. `'name` calls it. It takes
+its values from the stack and leaves its results there, like every block. A name has
+letters, digits and `_`, and does not start with a digit. There is no space between
+the name and its `{`: `'name {` is a call, and then a block.
+
+A function can be called before the place where it is made, and even if the program never
+gets there, so functions can call each other. All names are known everywhere, also those
+made inside of a block. A name can be made only once. `{'gcd}` is a pointer to a block
+that calls the function, for a cell or for another function.
+
+Calls by name are for the compiler what `{ ... }@` is: it knows which block
+runs. So they are at least as fast as calls through a cell, as in `1tg@`, which can change
+at any time.
+
+## Calling the operating system
+
+`I` calls a function of the system's C library by its name:
+
+```
+"HOME" "getenv t:t"I w           # writes the home folder
+1tg 4096 "read nb"I              # reads up to 4096 bytes from what cell 1 has open
+```
+
+The text before `I` has the name, and one letter for each value the function takes. It
+has to stand right there, since it says how many values there are.
+
+| Letter | The function gets | Takes from the stack |
+| --- | --- | --- |
+| `n` | A number | The number |
+| `t` | The place of a text, with zeros after it | The text |
+| `b` | The place of an empty text and its size, which are two values | The size. The text that is there afterwards goes to the stack, under the result |
+
+The result is a number of 32 bits, as most functions have. `:n` after the letters is for
+one of 64 bits, as in `"lseek nnn:n"`, and `:t` for a text, as in `"getenv t:t"`. If a
+function gives -1 and the system says why, the result is the number of that error
+below zero: `99 "close n"I` gives -9.
+
+A function can take 8 values at most, and none that are not whole numbers. The names
+are looked up when the program is loaded or compiled, so a wrong one is found before
+anything runs. What the numbers mean depends on the system: `examples/ping.ppmp`
+says what to change for Linux. PPMP cannot know what a function does with the
+values, so a wrong letter or size can crash the program.
+
+A program with `I` never starts over, as other compiled programs do when a cell with a
+block changes, and `ppmp run` does not compile it on the way, since both would make
+the calls twice. So `ppmp build` is what makes such a program fast.
+
+The terminal view remembers the results. Going back and running on gives the same ones
+without calling again. `.undo` and `.reset` close what the program had opened, but
+nothing else can be taken back.
 
 ## From the interpreter to compiled code
 

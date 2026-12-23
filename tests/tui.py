@@ -3,9 +3,10 @@
 
    python3 tests/tui.py [name-pattern]
 """
-import multiprocessing, os, random, re, signal, subprocess, sys, tempfile, time, traceback
+import concurrent.futures, multiprocessing, os, random, re, signal, subprocess, sys, tempfile, time, traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from server import ask, server
 from term import Term
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -149,6 +150,73 @@ def test_preview_changes_nothing():
     t.until("preview: reads input")
     t.enter("")
     eq(t.stack(), ["12", "5"])
+
+
+def test_functions_on_other_lines():
+    t = View("a.ppmp", files={"a.ppmp": "'twice{2*} 5 'twice\n"})
+    t.enter(".run")
+    eq(t.stack(), ["10"])
+    t.enter("'thrice{3*}", "4 'thrice 'twice")
+    eq(t.stack(), ["24", "10"])
+    t.enter("'nope")
+    has(t.message(), "there is no function 'nope")
+    t.send("\x05\x15")
+    t.enter("'twice{4*}")
+    has(t.message(), "'twice is already defined")
+    t.send("\x05\x15")
+    t.enter(".undo", ".undo", "4 'thrice")  # the line that made it is gone too
+    has(t.message(), "there is no function 'thrice")
+
+
+def test_system_calls_happen_once():
+    t = View()
+    # Each call of rand gives another number, so going back must not call it again.
+    t.enter('"rand"I "rand"I "rand"I')
+    three = t.stack()
+    eq(len(set(three)), 3)
+    t.enter(".back 2", ".run")
+    eq(t.stack(), three)
+    t.enter(".undo")
+    t.send('"rand"I')
+    t.until("preview: calls the system")
+    t.enter("")
+    assert t.stack()[0] not in three
+    # Going back closes what was opened, and so does starting over.
+    t.enter("$", '0 "dup n"I')
+    first = t.stack()
+    t.enter(".undo", '0 "dup n"I')
+    eq(t.stack(), first)
+
+
+def test_ctrl_c_in_a_system_call():
+    t = View()
+    t.send('8 "pipe b"I $ 4294967296% 10 "read nb"I\r')
+    t.until("running")
+    time.sleep(0.5)
+    t.send("\x03")
+    t.until("paused")
+    t.settle()
+    eq(t.stack()[1:], ["10", t.stack()[2]])
+    t.enter(".undo")
+    eq(t.stack(), [])
+
+
+def test_a_server():
+    source, port = server()
+    t = View("ping.ppmp", files={"ping.ppmp": source})
+    for again in range(2):
+        t.send(".run\r")
+        t.until("Answering")
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            for _ in range(3):
+                answer = pool.submit(ask, port)
+                t.until(lambda t: answer.done())  # it has to read the screen meanwhile
+                eq(answer.result(), b"Pong\n")
+        t.until("running")
+        t.send("\x03")
+        t.until("paused")
+        t.settle()
+        t.enter(".reset")  # which closes the port, so that it can start again
 
 
 def test_undo_takes_back_lines():
@@ -726,7 +794,7 @@ def test_open():
 
 def test_help():
     t = View()
-    for arg, want in [("+", "Add"), (":", "Duplicate the top"), (";", "If-else"), ("5", "Push a number"),
+    for arg, want in [("+", "Add"), ("'gcd", "makes a function"), ("I", "system"), (":", "Duplicate the top"), (";", "If-else"), ("5", "Push a number"),
                       (".step", "One step forward"), ("step", "One step forward")]:
         t.enter(".help " + arg)
         has(t.message(), want)

@@ -1,0 +1,25 @@
+# A small web server that answers every request with "Pong".
+#
+#   ppmp run examples/ping.ppmp
+#   curl http://localhost:8099/
+#
+# "name letters"I calls a function of the operating system. A letter says how the
+# function gets a value: n is a number, t is a text, and b is room for that many bytes,
+# which come back as a text. An error is a negative number.
+#
+# The address is written from right to left: 0x10 0x02 for IPv4, 0x1FA3 for port 8099
+# and 127.0.0.1. On Linux it starts with 0x02 0x00, and 0xFFFF 4 is 1 2 there.
+
+2 1 0 "socket nnn"I 1ts                        # cell 1: the server
+1tg 0xFFFF 4 1 4 "setsockopt nnntn"I $          # the port is free again when it ends
+1tg 0x0100007FA31F0210 16 "bind ntn"I
+0<{ "Port 8099 is taken\n"w 1 "exit n"I $ }?
+1tg 16 "listen nn"I $
+"Answering on http://localhost:8099/\n"w
+[
+  1tg 0 0 "accept nnn"I 2ts                    # cell 2: the visitor
+  2tg 4096 "read nb"I $ $                      # what it asks for does not matter
+  2tg "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nPong\n" :l "write ntn"I $
+  2tg "close n"I $
+  1
+]

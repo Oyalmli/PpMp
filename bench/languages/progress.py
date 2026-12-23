@@ -164,8 +164,8 @@ def highlight(text):
     table = re.search(r"GROUP_OF = \{(.*?)\};", read(ROOT, "web/groups.js"))[1]
     group = {c: name for name, chars in re.findall(r'(\w+): "(.*?)"', table) for c in chars}
     parts = []  # neighbours in the same colour are one part
-    for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|0x[0-9a-fA-F]+|0[ob][0-9]+|[0-9]+|\s+|\S', text):
-        kind = "note" if t[0] == "#" else "string" if t[0] == '"' else group.get(t, "")
+    for t in re.findall(r'#[^\n]*|"(?:\\.|[^"\\])*"|0x[0-9a-fA-F]+|0[ob][0-9]+|[0-9]+|\'[A-Za-z_]\w*|\s+|\S', text):
+        kind = "note" if t[0] == "#" else "string" if t[0] == '"' else group.get(t[0], "")
         if len(t) > 2 and t[0] == "0":
             kind = {"x": "hex", "o": "octal", "b": "binary"}.get(t[1], kind)
         if parts and parts[-1][0] == kind:

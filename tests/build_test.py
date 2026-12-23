@@ -14,6 +14,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from server import ask, server
+
 PPMP = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "ppmp"))
 # Each stores numbers that fit in cells of so many bits, some below 0.
 CELLS = {"64 0": "0[:1099511627776*o1000+ts1+:9<]$1008tgp", "32 0": "0[:100000*o1000+ts1+:9<]$1008tgp", "32 1": "0[:100000_*o1000+ts1+:9<]$1008tgp",
@@ -36,6 +39,7 @@ EARLY = [
     ("input at once", ",p", "1M", "could not run any of it"),
     ("an error", '"before "w 1 0/p', "1M", "ran the start of it"),
     ("output before the input", '"a question? "w ,p32w "and an answer"w', "1M", "ran the start of it"),
+    ("a system call", '1 2+p1"x"1"write ntn"Ip', "1M", "ran the start of it"),
     ("random numbers", "3 4+p10w 10r10<p", "1M", "ran the start of it"),
 ]
 
@@ -102,6 +106,21 @@ def main():
         out, calls, said = build(ALL, "good")
         check("a bit of everything", (out, calls, said) == (r.stdout + r.stderr, ["apart"], ""), (r.stdout + r.stderr, out, calls, said))
         check("a bit of everything has no error", not r.returncode, r.stderr)
+
+        text, port = server()
+        with open(source, "w") as f:
+            f.write(text)
+        subprocess.run([PPMP, "build", source, "-o", exe], check=True)
+        for cmd in ([PPMP, "run", source], [exe]):
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE) as child:
+                try:
+                    child.stdout.readline()
+                    got = [ask(port) for _ in range(20)]
+                    check("a server: " + cmd[0], got == [b"Pong\n"] * 20, got)
+                    second = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+                    check("a second server", (second.returncode, second.stdout) == (1, "Port %d is taken\n" % port), second)
+                finally:
+                    child.kill()
 
         for about, text, steps, said_part in EARLY:
             with open(source, "w") as f:

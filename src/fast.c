@@ -1088,7 +1088,6 @@ static void find_shapes(Fast *f) {
     uint32_t nest = 0;
     for (uint32_t i = 0; i < p->nops; i++) {
         const Op *op = &p->ops[i];
-        const OpInfo *info = &op_info[op->kind];
         /* The block that ends right before this operation, if it has a role. */
         uint32_t last = i && p->ops[i - 1].kind == OP_RETURN ? p->ops[i - 1].arg : 0;
         if (last && f->role[p->blocks[last - 1].open] == ROLE_NONE) last = 0;
@@ -1140,7 +1139,7 @@ static void find_shapes(Fast *f) {
                 now.known = false;
             }
             break;
-        default: now.by += info->pushes - info->pops;
+        default: now.by += (int64_t)op_pushes(op) - op_pops(op);
         }
     }
     free(open);
@@ -1899,7 +1898,7 @@ static int (*const rt_fn[OP_KINDS])(Rt *) = {
     [OP_PREPEND] = ppmp_prepend, [OP_WRITE] = ppmp_write, [OP_WRITE_CELL] = ppmp_write_cell,
     [OP_PRINT] = ppmp_print, [OP_PRINT_CELL] = ppmp_print_cell, [OP_FIXED] = ppmp_fixed,
     [OP_LINE] = ppmp_line, [OP_LINE_CELL] = ppmp_line_cell, [OP_NUMBER] = ppmp_number,
-    [OP_NUMBER_CELL] = ppmp_number_cell,
+    [OP_NUMBER_CELL] = ppmp_number_cell, [OP_SYSTEM] = ppmp_system,
 };
 
 /* One operation that does not jump. */
@@ -2022,14 +2021,13 @@ static void translate_op(Trans *t, const Op *op, uint32_t pc) {
         break;
     }
     default: {
-        const OpInfo *info = &op_info[op->kind];
         settle(t);
         ins = emit(t, R_RT, pc);
         ins->fn = rt_fn[op->kind];
         ins->a = t->h * WORD;
-        t->h -= info->pops;
+        t->h -= op_pops(op);
         set_need(t, -t->h);
-        t->h += info->pushes;
+        t->h += op_pushes(op);
         set_room(t, t->h);
         t->low = t->h;
         ins->b = t->h * WORD;

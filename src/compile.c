@@ -76,6 +76,9 @@ static int run_compiler(const char *compiler, const char *options, const char *c
         argv[n++] = "-Wl,--gc-sections";
 #endif
     }
+#ifdef __linux__
+    argv[n++] = "-ldl"; /* for `I`, in older versions of its library */
+#endif
     argv[n++] = "-o";
     argv[n++] = (char *)output;
     argv[n] = NULL;

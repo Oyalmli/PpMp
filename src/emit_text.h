@@ -218,7 +218,7 @@ enum { NOT_DONE, DONE, NO_ROOM };
 static int text_op(Gen *g, Held *h, uint32_t i) {
     const uint8_t kind = g->p->ops[i].kind;
     const OpInfo *info = &op_info[kind];
-    const int n = info->pops;
+    const int n = (int)op_pops(&g->p->ops[i]);
     make_plain(g, h, i, false, n, WIDE);
     const Item *in = h->v + h->n - n;
     const bool first = n > 0 && (in[0].kind == TEXT || in[0].kind == LITERAL);

@@ -34,6 +34,7 @@ typedef enum {
 
     OP_WRITE, OP_WRITE_CELL, OP_PRINT, OP_PRINT_CELL, OP_FIXED,
     OP_LINE, OP_LINE_CELL, OP_NUMBER, OP_NUMBER_CELL,
+    OP_SYSTEM,    /* I  arg is what it takes and leaves, see op_pops */
 
     OP_KINDS
 } OpKind;
@@ -55,9 +56,21 @@ typedef struct Op {
     uint32_t start, len; /* the bytes of the source it was read from */
 } Op;
 
+/* How many values an operation takes off the stack and leaves on it. For `I` that
+ * depends on the text before it. */
+static inline unsigned op_pops(const Op *op) { return op->kind == OP_SYSTEM ? op->arg & 255 : op_info[op->kind].pops; }
+static inline unsigned op_pushes(const Op *op) { return op->kind == OP_SYSTEM ? op->arg >> 8 : op_info[op->kind].pushes; }
+
 typedef struct Block {
     uint32_t open, close; /* indexes of its { and } */
 } Block;
+
+/* A function, as in `'gcd{ ... }`, is a block with a name. `'gcd` pushes the number of
+ * the block and calls it, so it takes an OP_PUSH and an OP_CALL. */
+typedef struct Function {
+    const char *text; /* in the source, without the ' */
+    uint32_t len, block, line, col;
+} Function;
 
 typedef struct Program {
     char *file; /* the name used in messages */
@@ -69,6 +82,10 @@ typedef struct Program {
     uint32_t nlits, lits_cap;
     Block *blocks; /* block n is blocks[n - 1] */
     uint32_t nblocks, blocks_cap;
+    Function *names; /* in the order of the source */
+    uint32_t nnames, names_cap;
+    uint32_t *uses; /* the operations that push the number of a function */
+    uint32_t nuses, uses_cap;
 } Program;
 
 typedef struct Diag {
@@ -80,7 +97,14 @@ typedef struct Diag {
 /* Parses src into p. Returns false and fills in err for a compile error. */
 bool program_parse(Program *p, const char *file, const char *src, size_t len,
                    Diag *err);
+
+/* The same for a program that may also call the functions in `known`. Its `uses` are
+ * then only those of its own. */
+bool program_parse_after(Program *p, const Function *known, uint32_t nknown, const char *file,
+                         const char *src, size_t len, Diag *err);
 void program_free(Program *p);
+
+bool program_uses(const Program *p, OpKind kind);
 
 /* True if the operation g at index `at` reads a cell that the program sets
  * before anything else can look at it, as in `g "x" & s`. */

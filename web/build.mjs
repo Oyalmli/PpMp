@@ -28,7 +28,7 @@ const inputs = {
   dice: { seed: "42" },
   words: { input: "apple\npear\napple\nplum\npear\napple\n", ends: true },
 };
-const examples = readdirSync(here + "../examples").filter((f) => f.endsWith(".ppmp")).sort().map((file) => {
+const examples = readdirSync(here + "../examples").filter((f) => f.endsWith(".ppmp") && f !== "ping.ppmp" /* needs a system */).sort().map((file) => {
   const name = file.slice(0, -5);
   return { name, source: read("../examples/" + file), input: "", ends: false, seed: "0", ...inputs[name] };
 });

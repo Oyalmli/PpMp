@@ -16,7 +16,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { FIRST, check, hide, open } from "./layout.js";
 import { Panels } from "./panels.jsx";
 import * as player from "./player.js";
-import { GROUPS, groupOf } from "./groups.js";
+import { groupOf, GROUPS, helpOf } from "./groups.js";
 import { toHtml, tokensOf } from "./highlight.js";
 import { label } from "./values.js";
 
@@ -275,10 +275,10 @@ function Tip({ tip }) {
     <div id="tip" ref={box} hidden={!tip} className="pointer-events-none fixed z-40 max-w-72 rounded-2xl bg-popover px-3.5 py-2.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/5 dark:ring-foreground/10">
       {op ? <>
         <p className="flex items-center gap-2">
-          <span className="size-2.5 shrink-0 rounded-full ring-1 ring-foreground/20" style={{ background: groupOf(kind).color }} />
-          <b className="truncate font-mono font-semibold">{short(op.text, 30)}</b><span>{kind.help}</span>
+          <span className="size-2.5 shrink-0 rounded-full ring-1 ring-foreground/20" style={{ background: (op.text[0] === "'" ? GROUPS.flow : groupOf(kind)).color }} />
+          <b className="truncate font-mono font-semibold">{short(op.text, 30)}</b><span>{helpOf(op, kind)}</span>
         </p>
-        {kind.stack !== "-" && <p className="mt-1 font-mono text-xs text-muted-foreground">{kind.stack.replace("->", "\u2192")}</p>}
+        {kind.stack !== "-" && op.text[0] !== "'" && <p className="mt-1 font-mono text-xs text-muted-foreground">{kind.stack.replace("->", "\u2192")}</p>}
         <p className="mt-1 text-xs text-muted-foreground">{ui.stops.has(tip.hit.op) ? "Click to remove the breakpoint" : "Click to set a breakpoint"}</p>
       </> : tip && <>
         <p>{tip.hit.cell !== undefined && `Cell ${tip.hit.cell}: `}<b className="font-mono font-semibold">{label(tip.hit.value, ui.labels, 28)}</b></p>
@@ -300,7 +300,7 @@ function Status({ codeOpen }) {
       {wrong ? <p className="text-destructive">{wrong}</p>
         : message ? <p>{message}</p>
         : state?.ended ? <p>The program has ended.</p>
-        : kind && <p className="truncate"><b className="mr-2 font-mono font-semibold">{short(op.text ?? "", 24)}</b>{kind.help}</p>}
+        : kind && <p className="truncate"><b className="mr-2 font-mono font-semibold">{short(op.text ?? "", 24)}</b>{helpOf(op, kind)}</p>}
       {state && <p className="truncate text-xs text-muted-foreground tabular-nums">Step {state.step.toLocaleString("en")}{state.depth > 0 && `, ${state.depth.toLocaleString("en")} waiting call${state.depth === 1 ? "" : "s"}`}</p>}
     </div>
   );

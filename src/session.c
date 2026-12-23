@@ -30,6 +30,7 @@ struct Snap {
     uint64_t rng, seed;
     uint32_t depth;
     size_t in_pos;
+    size_t log_at; /* and in the log of `I` */
     bool cleared;
     int64_t clear_first, clear_last;
 
@@ -255,10 +256,37 @@ static void link_unit(Session *s, Program *p, bool typed) {
         Block b = {p->blocks[i].open + u->op, p->blocks[i].close + u->op};
         m->blocks[m->nblocks++] = b;
     }
+    for (uint32_t i = 0; i < p->nuses; i++) {
+        Val *v = &m->lits[m->ops[u->op + p->uses[i]].arg];
+        *v = val_from_i64(val_small(*v) + u->blocks);
+    }
+    u->names = m->nnames;
+    m->names = grow_to(m->names, &m->names_cap, m->nnames + p->nnames, sizeof *m->names);
+    for (uint32_t i = 0; i < p->nnames; i++) {
+        Function name = p->names[i];
+        name.block += u->blocks;
+        m->names[m->nnames++] = name; /* its text is in the source, which stays */
+    }
     p->file = p->src = NULL;
     p->src_len = 0;
     p->nlits = 0;
     program_free(p);
+}
+
+/* Reads what is typed. It may call the functions of the lines before it and those of
+ * the file, but not those that only an earlier version of the file has. */
+static bool parse_line(Session *s, Program *p, const char *src, size_t len, Diag *err) {
+    const Program *m = &s->image;
+    Function *known = xrealloc(NULL, m->nnames * sizeof *known);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < s->nunits; i++) {
+        if (!s->units[i].typed && s->file != (int32_t)i) continue;
+        uint32_t end = i + 1 < s->nunits ? s->units[i + 1].names : m->nnames;
+        for (uint32_t k = s->units[i].names; k < end; k++) known[n++] = m->names[k];
+    }
+    bool ok = program_parse_after(p, known, n, "prompt", src, len, err);
+    free(known);
+    return ok;
 }
 
 /* Takes out all units but the first n. */
@@ -269,6 +297,7 @@ static void drop_units(Session *s, uint32_t n) {
         while (m->nlits > u->lits) val_drop(m->lits[--m->nlits]);
         m->nops = u->op;
         m->nblocks = u->blocks;
+        m->nnames = u->names;
         ppmp_free(u->name, strlen(u->name) + 1);
         ppmp_free(u->src, u->len + 1);
     }
@@ -339,6 +368,7 @@ static void load_state(Session *s, const Snap *n) {
     rt->rng = n->rng;
     rt->depth = n->depth;
     rt->in_pos = n->in_pos;
+    s->log.at = n->log_at;
     rt->cleared = n->cleared;
     rt->clear_first = n->clear_first;
     rt->clear_last = n->clear_last;
@@ -419,6 +449,7 @@ static Snap *take(Session *s, SnapKind kind) {
     Snap *n = xrealloc(NULL, sizeof *n);
     memset(n, 0, sizeof *n);
     n->kind = kind;
+    if (kind != SNAP_TIME) ppmp_system_log_cut(&s->log); /* from here on it goes another way */
     n->steps = n->was_steps = in->steps;
     n->base_steps = s->base_steps;
     Copier c = {.deep = s->limit != 0};
@@ -433,6 +464,7 @@ static Snap *take(Session *s, SnapKind kind) {
     n->seed = n->was_seed = in->seed;
     n->depth = rt->depth;
     n->in_pos = rt->in_pos;
+    n->log_at = s->log.at;
     n->cleared = rt->cleared;
     n->clear_first = rt->clear_first;
     n->clear_last = rt->clear_last;
@@ -546,6 +578,7 @@ static void untype(Session *s, size_t i) {
     n->nunits--;
     n->kind = SNAP_TIME;
     restore(s, i);
+    ppmp_system_log_cut(&s->log);
 }
 
 int session_go(Session *s, uint64_t max_steps, const bool *brk, bool resume) {
@@ -559,6 +592,7 @@ int session_go(Session *s, uint64_t max_steps, const bool *brk, bool resume) {
     armed = true;
     session_stoppable = 1;
     int st = guarded_run(in, max_steps);
+    s->log.show = 0;
     session_stoppable = 0;
     armed = false;
     ppmp_interrupt(false);
@@ -614,6 +648,7 @@ void session_init(Session *s, uint64_t seed, size_t limit) {
     interp_init(&s->in, &s->image, seed);
     s->in.rt.out_fn = on_output;
     s->in.rt.out_ctx = s;
+    s->in.rt.log = &s->log;
     s->in.last = NO_OP;
     s->overhead = ppmp_mem_used();
     take(s, SNAP_START);
@@ -622,6 +657,9 @@ void session_init(Session *s, uint64_t seed, size_t limit) {
 void session_free(Session *s) {
     snaps_cut(s, 0);
     drop_units(s, 0);
+    s->log.at = 0;
+    ppmp_system_log_cut(&s->log);
+    free(s->log.calls);
     program_free(&s->image);
     interp_destroy(&s->in);
     free(s->units);
@@ -648,6 +686,8 @@ bool session_load(Session *s, const char *name, const char *src, size_t len,
         drop_units(s, 0);
         clear_state(s);
         s->in.steps = 0;
+        s->log.at = 0;
+        ppmp_system_log_cut(&s->log);
         s->tail_len = 0;
         rt->rng = s->in.seed;
         rt->in_pos = 0;
@@ -676,7 +716,7 @@ bool session_load(Session *s, const char *name, const char *src, size_t len,
 bool session_enter(Session *s, const char *src, size_t len, Diag *err) {
     Program p;
     size_t before = ppmp_mem_used();
-    if (!program_parse(&p, "prompt", src, len, err)) return false;
+    if (!parse_line(s, &p, src, len, err)) return false;
     link_unit(s, &p, true);
     s->overhead += ppmp_mem_used() - before;
     if (s->nctx == s->ctx_cap) {
@@ -736,6 +776,8 @@ void session_reset(Session *s, uint64_t seed) {
     rt->in_pos = 0;
     s->in_eof = rt->in_eof = false;
     to_start(s);
+    s->log.at = s->log.n; /* the calls are made for real once more */
+    ppmp_system_log_close(&s->log, 0);
     Snap *snap = take(s, SNAP_RESET);
     snap->was_steps = was_steps;
     snap->was_seed = was_seed;
@@ -791,6 +833,7 @@ SnapKind session_undo(Session *s) {
         uint64_t steps = n->was_steps;
         s->in_eof = rt->in_eof = n->was_eof;
         go_to(s, i - 1, i - 1, steps);
+        ppmp_system_log_cut(&s->log);
         return kind;
     }
     default:

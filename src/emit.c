@@ -39,6 +39,7 @@ static const char *const op_fn[OP_KINDS] = {
     [OP_FIXED] = "ppmp_fixed",
     [OP_LINE] = "ppmp_line", [OP_LINE_CELL] = "ppmp_line_cell",
     [OP_NUMBER] = "ppmp_number", [OP_NUMBER_CELL] = "ppmp_number_cell",
+    [OP_SYSTEM] = "ppmp_system",
 };
 
 static bool reads_input(uint8_t kind) {
@@ -51,7 +52,7 @@ static bool uses_mp(uint8_t kind) {
            kind == OP_PRINT_CELL || kind == OP_LINE_CELL || kind == OP_NUMBER_CELL;
 }
 
-static bool does_io(uint8_t kind) { return kind >= OP_WRITE && kind <= OP_NUMBER_CELL; }
+static bool does_io(uint8_t kind) { return kind >= OP_WRITE && kind <= OP_SYSTEM; }
 
 static bool uses_map(uint8_t kind) { return kind >= OP_MAP_GET && kind <= OP_MAP_ADD; }
 
@@ -749,7 +750,7 @@ static bool stays_on_cell(const Program *p, uint32_t from, uint32_t to, bool *us
         case OP_CLEAR: case OP_GOTO: case OP_UP: case OP_DOWN: case OP_MOVE:
         case OP_MOVE_CELL: case OP_CALL: case OP_WRITE: case OP_WRITE_CELL:
         case OP_PRINT: case OP_PRINT_CELL: case OP_FIXED: case OP_LINE:
-        case OP_LINE_CELL: case OP_NUMBER: case OP_NUMBER_CELL: return false;
+        case OP_LINE_CELL: case OP_NUMBER: case OP_NUMBER_CELL: case OP_SYSTEM: return false;
         default: break;
         }
     return true;
@@ -2435,12 +2436,12 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         }
 
         /* All others take their values and leave their results in the same way. */
-        const OpInfo *info = &op_info[op->kind];
+        const int pops = (int)op_pops(op), pushes = (int)op_pushes(op);
         bool uses_cell = uses_mp(op->kind);
         if (g->collect && h->mp.known && (op->kind == OP_LINE_CELL || op->kind == OP_NUMBER_CELL))
             add_name(g, h->mp.pos, 0);
         if (op->kind == OP_CLEAR || op->kind == OP_LINE_CELL || op->kind == OP_NUMBER_CELL) forget_facts(h);
-        WANT(info->pops);
+        WANT(pops);
         if (op->kind == OP_WHERE && h->n == MAX_HELD && !g->sure) flush(g, h, i);
         g->reads |= reads_input(op->kind);
         int done = g->fast ? wide_op(g, h, i, to) : NOT_DONE;
@@ -2453,12 +2454,12 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         g->tape |= uses_cell || does_io(op->kind);
         g->moves |= op->kind == OP_MOVE_CELL;
         Held was = *h;
-        h->n -= info->pops;
+        h->n -= pops;
         const Item *in = was.v + h->n;
         /* A number that is always the same is as good as one that stands here. */
         Item better[2] = {0};
         int64_t n;
-        if (g->fast && g->ranges && info->pops == 2 && in[1].kind == IN_VAR && ranges_always_with(g->ranges, i, &n)) {
+        if (g->fast && g->ranges && pops == 2 && in[1].kind == IN_VAR && ranges_always_with(g->ranges, i, &n)) {
             line(g, i, "SURE(%s == val_of_small(INT64_C(%lld)));", expr(in[1]).s, (long long)n);
             better[0] = in[0];
             better[1] = item(NUMBER, n, in[1].at, 0);
@@ -2471,8 +2472,8 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
 
         /* The results go in variables even if there is no room to hold them all:
          * then the values under them are the ones to go on the stack. */
-        Item got[2];
-        results(g, h, i, info->pushes, got);
+        Item got[PPMP_SYSTEM_MOST + 1];
+        results(g, h, i, pushes, got);
 
         const char *name = op_fn[op->kind] + strlen("ppmp_");
         /* a * b % n is one step, since a * b may well not be small. */
@@ -2480,10 +2481,10 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                      ? p->lits[op[1].arg] : VAL_ZERO;
         const bool one_step = val_is_small(by) && val_small(by) > 0 && !(g->fast && (in[0].kind == LITERAL || in[1].kind == LITERAL));
         const bool low = g->fast && op->kind >= OP_ADD && op->kind <= OP_NEG && only_low(p, i, to);
-        if (g->fast && info->pushes == 1 && info->pops <= 2) {
-            for (int k = 0; k < info->pops; k++) better[k] = in[k];
+        if (g->fast && pushes == 1 && pops <= 2) {
+            for (int k = 0; k < pops; k++) better[k] = in[k];
             in = better;
-            if (bare_op(g, &was, i, better, info->pops, got, low, one_step ? val_small(by) : 0)) {
+            if (bare_op(g, &was, i, better, pops, got, low, one_step ? val_small(by) : 0)) {
                 PUSH(got[0]);
                 i += one_step ? 2 : 0;
                 continue;
@@ -2529,7 +2530,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         } else if (g->fast && has_fast(op->kind)) {
             char function[32];
             snprintf(function, sizeof function, "f_%s", name);
-            fast_op(g, i, &was, function, in, info->pops, got, info->pushes);
+            fast_op(g, i, &was, function, in, pops, got, pushes);
         } else if (g->fast) {
             line(g, i, "goto %s;", slow(g, &was, i, false).s);
         } else if (op->kind == OP_WHERE) {
@@ -2542,19 +2543,19 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             line(g, i, "%s = r_%s(%u, %s, %s);", expr(got[0]).s, name, at, expr(in[0]).s, expr(in[1]).s);
         } else if (op->kind >= OP_JOIN && op->kind <= OP_PREPEND && op->kind != OP_TO_INT) {
             char rest[16] = "";
-            if (info->pushes > 1) snprintf(rest, sizeof rest, ", &%s", expr(got[0]).s);
-            line(g, i, "%s = r_%s(%u, %s%s%s%s);", expr(got[info->pushes - 1]).s, name, at, expr(in[0]).s,
-                 info->pops > 1 ? ", " : "", info->pops > 1 ? expr(in[1]).s : "", rest);
+            if (pushes > 1) snprintf(rest, sizeof rest, ", &%s", expr(got[0]).s);
+            line(g, i, "%s = r_%s(%u, %s%s%s%s);", expr(got[pushes - 1]).s, name, at, expr(in[0]).s,
+                 pops > 1 ? ", " : "", pops > 1 ? expr(in[1]).s : "", rest);
         } else {
             /* Input and output get their values over the stack, which
              * costs little next to what they do. */
-            for (int j = 0; j < info->pops; j++) line(g, i, "r_push(%u, %s);", at, expr(in[j]).s);
+            for (int j = 0; j < pops; j++) line(g, i, "r_push(%u, %s);", at, expr(in[j]).s);
             if (uses_cell) line(g, i, "R.mp = mp;");
             line(g, i, "%s(%u, %s(&R));", reads_input(op->kind) ? "READ" : "OP", at, op_fn[op->kind]);
             if (op->kind == OP_MOVE_CELL) line(g, i, "mp = R.mp;"), mp_lost(h);
-            for (int j = info->pushes; j-- > 0;) line(g, i, "%s = r_pop();", expr(got[j]).s);
+            for (int j = pushes; j-- > 0;) line(g, i, "%s = r_pop();", expr(got[j]).s);
         }
-        for (int j = 0; j < info->pushes; j++) PUSH(got[j]);
+        for (int j = 0; j < pushes; j++) PUSH(got[j]);
         if (!has_fast(op->kind)) go_back(g, h, i, true);
     }
     return GOES_ON;
@@ -3242,6 +3243,15 @@ static void emit_program(Gen *g, FILE *out, uint32_t from) {
     emit_body(g, out, "__attribute__((noinline)) static void program(void)", from, p->nops);
 }
 
+/* For writing them once more, so that the program never has to start over. */
+static void count_on_nothing(Gen *g) {
+    g->assume = false;
+    memset(g->computes, 0, g->p->nblocks + 1);
+    g->nnames = 0;
+    g->guess = (Effect){0};
+    memset(g->effect, 0, ((size_t)g->p->nblocks + 1) * sizeof *g->effect);
+}
+
 const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const Start *start) {
     const uint32_t from = start ? start->at : 0;
     const bool apart = kind != C_WHOLE;
@@ -3335,7 +3345,18 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
     memset(g.effect, 0, ((size_t)p->nblocks + 1) * sizeof *g.effect);
     find_names(&g);
     g.assume = true;
-    emit_program(&g, out, from);
+    /* A program that talks to the system cannot start over, since that would do things
+     * twice. So it may count on something only if that needs no test. */
+    char *text = NULL;
+    size_t size = 0;
+    FILE *aside = program_uses(p, OP_SYSTEM) ? open_memstream(&text, &size) : NULL;
+    emit_program(&g, aside ? aside : out, from);
+    if (aside) {
+        fclose(aside);
+        if (g.assumed) count_on_nothing(&g), g.assumed = false, emit_program(&g, out, from);
+        else fwrite(text, 1, size, out);
+        free(text);
+    }
     fprintf(out, "\n#define PLAIN %s\n", g.assumed ? "xprogram" : "0");
     if (g.assumed) {
         /* The same without counting on anything, under other names. */
@@ -3345,11 +3366,7 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
                 const char *name = (const char *[]){"b", "r", "g", "slow"}[i];
                 fprintf(out, "#define %s%u x%s%u\n", name, (unsigned)b, name, (unsigned)b);
             }
-        g.assume = false;
-        memset(g.computes, 0, p->nblocks + 1);
-        g.nnames = 0;
-        g.guess = (Effect){0};
-        memset(g.effect, 0, ((size_t)p->nblocks + 1) * sizeof *g.effect);
+        count_on_nothing(&g);
         emit_program(&g, out, from);
         fputs("#undef program\n", out);
     }

@@ -12,7 +12,7 @@ RT_H    := src/rt/ppmp.h src/rt/host.h
 # These parts are only for them. The last ones work on values outside the stack.
 RT_START := src/rt/start.c
 RT_REGS := src/rt/regs.h src/rt/text.h src/rt/wide.h
-RT_C    := src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/host.c
+RT_C    := src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/system.c src/rt/host.c
 
 SRC     := src/main.c src/parse.c src/interp.c src/precompute.c src/fast.c src/compile.c src/load.c src/handover.c src/emit.c src/sweep.c src/ranges.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
 OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o
@@ -24,7 +24,7 @@ CELLS   := 64_0 32_0 32_1 16_0 16_1 8_0 8_1
 RT_HEAD := src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/host.c
 
 ppmp: $(OBJ)
-	$(CC) $(CFLAGS) -pthread -o $@ $(OBJ)
+	$(CC) $(CFLAGS) -pthread -o $@ $(OBJ) $(if $(filter Linux,$(shell uname)),-ldl)
 
 $(BUILD)/%.o: %.c $(wildcard src/*.h) $(RT_H)
 	@mkdir -p $(dir $@)
@@ -53,7 +53,7 @@ $(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o: $(BUILD)/%.o: $(BUILD)/%.c
 # The interpreter and the session as WebAssembly, for the visualizer. This
 # needs a clang that knows wasm32, with wasm-ld beside it.
 WASM_CC  ?= clang
-WASM_SRC := src/parse.c src/interp.c src/session.c src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/wasm/api.c src/wasm/libc.c
+WASM_SRC := src/parse.c src/interp.c src/session.c src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/system.c src/wasm/api.c src/wasm/libc.c
 $(BUILD)/ppmp.wasm: $(WASM_SRC) $(wildcard src/*.h src/wasm/include/*.h) $(RT_H)
 	@mkdir -p $(BUILD)
 	$(WASM_CC) --target=wasm32 -std=gnu11 -O3 -Wall -Wextra -mbulk-memory -mmutable-globals \

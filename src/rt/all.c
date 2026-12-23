@@ -8,5 +8,6 @@
 #include "map.c"
 #include "io.c"
 #include "ops.c"
+#include "system.c"
 #include "host.c"
 #include "start.c"

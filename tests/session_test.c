@@ -8,9 +8,11 @@
  */
 #include "../src/session.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct Entry {
     char *state;
@@ -44,10 +46,10 @@ static char *dump(void) {
     size_t n;
     FILE *f = open_memstream(&p, &n);
     const Rt *rt = &s.in.rt;
-    fprintf(f, "pc %u end %u line %u mp %lld rng %llu depth %u in %zu steps %llu base %llu nret %zu nctx %u units %u\n",
+    fprintf(f, "pc %u end %u line %u mp %lld rng %llu depth %u in %zu steps %llu base %llu nret %zu nctx %u units %u calls %zu functions %u\n",
             s.in.pc, s.in.end, s.line, (long long)rt->mp, (unsigned long long)rt->rng,
             rt->depth, rt->in_pos, (unsigned long long)s.in.steps,
-            (unsigned long long)s.base_steps, s.in.nret, s.nctx, s.nunits);
+            (unsigned long long)s.base_steps, s.in.nret, s.nctx, s.nunits, s.log.at, s.image.nnames);
     for (size_t i = 0; i < s.in.nret; i++) fprintf(f, "ret %u\n", s.in.ret[i]);
     for (size_t i = 0; i < rt->sp; i++) {
         size_t len, cap;
@@ -100,6 +102,7 @@ static void check(const char *what) {
 }
 
 /* A random piece of code with matching brackets. */
+static uint32_t nfunctions; /* made so far, some of them on lines that are gone */
 static void code(FILE *f, int depth) {
     static const char *const simple[] = {
         "1", "2", "3", "7", "0", "12345678901234567890", "\"ab\"", ":", ":", ":", "$",
@@ -114,6 +117,9 @@ static void code(FILE *f, int depth) {
         else if (depth && k == 2) { fprintf(f, "%u[", rnd(5) + 1); fputs(":p ", f); fputs("1-:]", f); }
         else if (depth && k == 3) { fprintf(f, "%u[", rnd(4) + 1); code(f, depth - 1); fputs(" 1-:]", f); }
         else if (depth && k == 4) { fputs("{", f); code(f, depth - 1); fputs("}", f); }
+        else if (depth && k == 5) { fprintf(f, "'f%u{", nfunctions++); code(f, depth - 1); fputs("}", f); }
+        else if (k == 6 && nfunctions) fprintf(f, "'f%u ", rnd(nfunctions));
+        else if (k == 7) fputs(rnd(2) ? "\"rand\"I " : "0 \"dup n\"I $ 99 \"abs n\"I ", f); /* not the same twice */
         else fprintf(f, "%s ", simple[rnd(sizeof simple / sizeof *simple)]);
     }
 }
@@ -171,7 +177,15 @@ static void steps(uint32_t n) {
     }
 }
 
+static uint32_t refused;
+static void check_refused(const Diag *err) {
+    /* The only mistake that these programs have. */
+    if (strncmp(err->msg, "there is no function", 20)) { printf("FAIL: %s\n%s", err->msg, log_text); exit(1); }
+    refused++;
+}
+
 static void round_of(uint64_t seed) {
+    nfunctions = 0;
     int was_over = over_limit;
     size_t lost = ppmp_mem_used();
     rng = seed * 0x9e3779b97f4a7c15u + 1;
@@ -184,7 +198,7 @@ static void round_of(uint64_t seed) {
     if (rnd(4)) {
         char *src = make_code(2);
         note(src);
-        if (!session_load(&s, "t.ppmp", src, strlen(src), false, false, &err)) abort();
+        if (!session_load(&s, "t.ppmp", src, strlen(src), false, false, &err)) check_refused(&err);
         free(src);
     }
     past_add(START);
@@ -195,7 +209,12 @@ static void round_of(uint64_t seed) {
             char *src = make_code(1);
             note("line:");
             note(src);
-            if (!session_enter(&s, src, strlen(src), &err)) abort();
+            if (!session_enter(&s, src, strlen(src), &err)) {
+                check_refused(&err);
+                check("a line with an error");
+                free(src);
+                break;
+            }
             free(src);
             past_add(EVENT);
             break;
@@ -260,12 +279,21 @@ static void round_of(uint64_t seed) {
     if (ppmp_mem_used() != lost && over_limit == was_over) { printf("FAIL: %zu bytes left\n%s", ppmp_mem_used(), log_text); exit(1); }
 }
 
+/* How many files are open, without the three that every program has. */
+static int open_files(void) {
+    int n = 0;
+    for (int fd = 3; fd < 256; fd++) n += fcntl(fd, F_GETFD) != -1;
+    return n;
+}
+
 int main(int argc, char **argv) {
     int rounds = argc > 1 ? atoi(argv[1]) : 2000;
+    const int open_before = open_files();
     uint64_t seed = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
     for (int i = 0; i < rounds; i++) round_of(seed + (uint64_t)i);
     if (rounds >= 1000 && !over_limit) { printf("FAIL: no program went over the memory limit\n"); return 1; }
-    printf("%d sessions passed\n", rounds);
+    if (open_files() != open_before) { printf("FAIL: some of what I opened is still open\n"); return 1; }
+    printf("%d sessions passed, %u lines called a function that is gone\n", rounds, refused);
     free(past);
     free(log_text);
     return 0;

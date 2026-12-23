@@ -990,7 +990,7 @@ static bool by_a_factor(const Ranges *r, const State *was, const State *is) {
         Range a = range_of(was, nth_var(was, i)), b = range_of(is, nth_var(is, i));
         if (a.hi.m || a.neg.m || b.hi.m || b.neg.m) continue;
         if (!is_none(a.hi) && !is_none(b.hi) && above(a, -1) && above(b, -1) && a.hi.k && b.hi.k <= a.hi.k / 2) return true;
-        if (above(a, 0) && above(b, 0) && -b.neg.k >= -a.neg.k * 2) return true;
+        if (above(a, 0) && above(b, 0) && -b.neg.k / 2 >= -a.neg.k) return true;
     }
     return false;
 }
@@ -1046,7 +1046,7 @@ static void loop(Ranges *r, State *s, uint32_t at) {
     r->final = false;
     int64_t passes = each_pass(r, in, head, at, left, false);
     const bool all = passes;
-    if (!all) copy_state(head, in);
+    if (!all) copy_state(head, in), left->dead = true; /* it has only seen the first passes */
     for (int turn = 0; !all; turn++) {
         copy_state(s, head);
         pass(r, s, at, out);
@@ -1164,7 +1164,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             r->failed = s->dead = true;
             return;
         }
-        want(r, s, op_info[op->kind].pops + (op->kind == OP_DUP) + 2 * (op->kind == OP_OVER));
+        want(r, s, op_pops(op) + (op->kind == OP_DUP) + 2 * (op->kind == OP_OVER));
         if (s->dead) return;
         Range x = {0}, y = {0};
         if (s->n > 0) y = range_of(s, top(s, 0));
@@ -1383,6 +1383,10 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
         case OP_WRITE_CELL:
         case OP_PRINT_CELL: note_cell(r, s, i); break;
         case OP_FIXED: pop(s); pop(s); break;
+        case OP_SYSTEM:
+            for (unsigned k = 0; k < op_pops(op); k++) pop(s);
+            for (unsigned k = 0; k < op_pushes(op); k++) push_range(r, s, anything);
+            break;
         case OP_WRITE:
         case OP_PRINT: pop(s); break;
         case OP_RETURN: case OP_LOOP_END: case OP_MLOOP_END: case OP_KINDS: break;

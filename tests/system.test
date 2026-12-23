@@ -1,0 +1,101 @@
+# Calls to functions of the operating system with I.
+### system-number-back
+"hello""strlen t:n"Ip 5_"abs n"Ip
+--- out
+55\c
+### system-text-back
+"NO_SUCH_THING_IS_SET""getenv t:t"Ip"HOME""getenv t:t"Il0>p
+--- out
+01\c
+### system-errors-are-below-zero
+9999"close n"Ip
+--- out
+-9\c
+### system-writes-after-what-was-written
+"one "w 1"two "4"write ntn"Ip" three"w
+--- out
+one two 4 three\c
+### system-pipe
+8"pipe b"Ip:4294967296%1ts4294967296/2ts
+2tg"a text that is long"19"write ntn"Ip10w
+1tg100"read nb"Ip w10w
+1tg"close n"Ip2tg"close n"Ip2tg"close n"Ip
+--- out
+019
+19a text that is long
+00-9\c
+### system-numbers-of-the-dots
+1 0 50"fcntl nnn"I49>p
+20"%d and %d, "7 100"snprintf btnn"Ipw
+--- out
+1117 and 100, \c
+### system-all-64-bits
+0xFFFFFFFFFFFFFFFF"labs n:n"Ip10w 123456789012"labs n:n"Ip
+--- out
+1
+123456789012\c
+### system-an-int-has-32-bits
+4294967299"abs n"Ip
+--- out
+3\c
+### system-in-a-function
+'len{"strlen t:n"I}"four"'len p"a longer text than that"'len p
+--- out
+423\c
+### system-in-a-loop
+0 20000["abc""strlen t:n"Ir+z1-:]$p
+--- out
+60000\c
+### system-with-functions-in-cells
+{1+}1ts 5 1tg@p 1"once "5"write ntn"Ip{3*}0 1+ts 5 1tg@p
+--- out
+6once 515\c
+### system-a-text-with-zeros-at-the-end
+"ab\0\0""strlen t:n"Ip""  "strlen t:n"Ip
+--- out
+20\c
+### system-exit
+"before"w 3"exit n"I"after"w
+--- out
+before\c
+--- exit 3
+### system-nothing-there
+"no_such_function_here n"I
+--- err
+t.ppmp:1:1: error: the system has no function 'no_such_function_here'
+--- exit 2
+### system-no-text
+1 2+I
+--- err
+t.ppmp:1:4: error: I needs the name of a system function before it, as in "close n"I
+--- exit 2
+### system-wrong-letter
+1"close q"I
+--- err
+t.ppmp:1:2: error: what a system function takes can only be n, t or b, as in "read nb"I
+--- exit 2
+### system-wrong-result
+1"close n:q"I
+--- err
+t.ppmp:1:2: error: what a system function returns can only be :n or :t, as in "getenv t:t"I
+--- exit 2
+### system-too-many-values
+1"f nnnnnnnnn"I
+--- err
+t.ppmp:1:2: error: a system function can take 8 values at most, and b counts as two
+--- exit 2
+### system-too-few-values
+1"write ntn"I
+--- err
+t.ppmp:1:13: error: too few values on the stack
+--- exit 1
+### system-a-number-that-is-too-large
+99999999999999999999999"abs n"I
+--- err
+t.ppmp:1:31: error: a number for a system function must fit in 64 bits
+--- exit 1
+### system-a-text-below-zero
+5_"strlen t:n"I
+--- err
+t.ppmp:1:15: error: negative number used as text
+--- exit 1

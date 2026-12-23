@@ -506,6 +506,31 @@ typedef struct PpmpBuf {
 PPMP_FN void ppmp_buf_add(PpmpBuf *b, const void *p, size_t n);
 PPMP_FN void ppmp_buf_free(PpmpBuf *b);
 
+/* What the text before an `I` says, see system.c. */
+#define PPMP_SYSTEM_MOST 8  /* values that a function gets */
+#define PPMP_SYSTEM_TEXT 96 /* bytes in the text */
+typedef struct PpmpSystem {
+    char name[72];
+    char takes[PPMP_SYSTEM_MOST + 1]; /* n, t or b for each of `count` values */
+    char gives;                       /* i, n or t */
+    uint8_t count, rooms;             /* how many are b */
+    void *at;                         /* the function */
+} PpmpSystem;
+/* What such calls got and gave, for a session. */
+typedef struct PpmpSystemCall {
+    Val took[PPMP_SYSTEM_MOST + 1], left[PPMP_SYSTEM_MOST + 1];
+    int takes, leaves;
+    int opened; /* a file or connection that is still open, or -1 */
+} PpmpSystemCall;
+typedef struct PpmpSystemLog {
+    PpmpSystemCall *calls;
+    size_t n, cap, at; /* the next call is number `at`, and has been made before if at < n */
+    bool off;          /* only those, and no new ones */
+    int show;          /* stop before the next one, 1: if it may well wait for something, 2: in any case */
+    uint64_t shown;    /* but not at this step */
+    volatile bool calling;
+} PpmpSystemLog;
+
 typedef struct Rt {
     Val *stack;
     size_t sp, cap;
@@ -537,6 +562,7 @@ typedef struct Rt {
     const char *err;
     char errbuf[96];
     uint32_t at; /* the operation running, for error positions */
+    PpmpSystemLog *log; /* of a session, or NULL */
 } Rt;
 
 PPMP_FN void ppmp_init(Rt *rt, uint64_t seed);
@@ -728,6 +754,14 @@ PPMP_FN int ppmp_line(Rt *rt);       /* c */
 PPMP_FN int ppmp_line_cell(Rt *rt);  /* C */
 PPMP_FN int ppmp_number(Rt *rt);     /* n */
 PPMP_FN int ppmp_number_cell(Rt *rt); /* N */
+PPMP_FN int ppmp_system(Rt *rt);      /* I */
+
+/* Reads the text before an `I`. Returns NULL, or what is wrong with it. */
+PPMP_FN const char *ppmp_system_parse(PpmpSystem *f, const uint8_t *s, size_t n);
+PPMP_FN bool ppmp_system_waits(Rt *rt); /* does the function that the next `I` calls often wait? */
+PPMP_FN bool ppmp_system_find(PpmpSystem *f); /* false if there is no such function */
+PPMP_FN void ppmp_system_log_cut(PpmpSystemLog *log); /* forgets the calls from `at` on */
+PPMP_FN void ppmp_system_log_close(PpmpSystemLog *log, size_t from); /* closes what those opened */
 
 /* Control flow. The callers own PP and the return positions; these do the
  * part that touches the value stack. *target is the block to call, or 0 for
