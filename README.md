@@ -332,9 +332,9 @@ The same proofs decide how large a cell is. If every number that a program ever
 puts on the tape fits in 8, 16 or 32 bits, all its cells near cell 0 take that
 little, and otherwise 64. Cells that are C variables do not count for this. One
 size counts for the whole program: 8 bits hold up to 127, 16 up to 32767 and 32
-up to 2147483647, or half of that if a cell can be below 0. A program with threads
-has 8, 32 or 64 bits, and with 32 always half. A result of `%`, a
-comparison and a counter that goes up a known number of times are easy to prove.
+up to 2147483647, or half of that if a cell can be below 0. In a program with
+threads, 8 bits are only for numbers from 0 up, and 32 always hold half. A result
+of `%`, a comparison and a counter that goes up a known number of times are easy to prove.
 A number that is read, or that depends on the cells it came from as in a sum,
 mostly is not, and a `%` after it helps. Large tables then need less memory,
 also of what `--max-memory` allows, and more of them is in the cache. The

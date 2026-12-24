@@ -38,7 +38,7 @@ static bool good_divisor(uint8_t kind, U128 by) { return by >> 64 == 0 || (kind 
  * the like are all that is done with it at first. With LOW_BITS, *bits is how many
  * of them count, from the lowest. */
 typedef enum { UNKNOWN_END, DIVIDED, LOW_BITS } End;
-static End end_of(const Program *p, uint32_t at, uint32_t to, uint64_t *bits) {
+static End end_from(const Program *p, uint32_t at, uint32_t to, uint64_t *bits, uint64_t *shifted) {
     int above = 0; /* values on the stack over the result */
     uint64_t shift = 0;
     for (uint32_t i = at + 1; i < to && i < at + 24; i++) {
@@ -84,15 +84,21 @@ static End end_of(const Program *p, uint32_t at, uint32_t to, uint64_t *bits) {
             }
             if (kind == OP_DIV && power && low + shift <= 60) {
                 /* Of a small number that is all that has to be right. */
-                shift += low;
+                *shifted = shift += low;
                 break;
             }
-            return shift ? UNKNOWN_END : length <= 64 ? DIVIDED : UNKNOWN_END;
+            return length <= 64 ? DIVIDED : UNKNOWN_END;
         }
         default: return UNKNOWN_END;
         }
     }
     return UNKNOWN_END;
+}
+static End end_of(const Program *p, uint32_t at, uint32_t to, uint64_t *bits) {
+    uint64_t shifted = 0;
+    End end = end_from(p, at, to, bits, &shifted);
+    /* Whatever comes after a division by a power of two, the division has an end. */
+    return end == UNKNOWN_END && shifted ? DIVIDED : end;
 }
 /* Does the result of operation `at` need no test, since what it has over 62 bits
  * goes nowhere? */

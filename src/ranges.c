@@ -2241,7 +2241,7 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
         r->what[k] = get((size_t)r->nstores + 1 + HELD_MOST, sizeof(Range));
         keep_start(r, k);
     }
-    r->limit = 500000;
+    r->limit = 2000000;
     r->spare = 150000;
     r->level_work = 60000;
     r->failed = p->nblocks > 400 || p->nops > 20000;

@@ -3362,7 +3362,7 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
     bool sign = low < 0;
     /* There is not a runtime for each kind of cell for these. */
     if (threads && bits == 32 && !sign) high < 1 << 30 ? (sign = true) : (bits = 64);
-    else if (threads && bits < 32 && (bits == 16 || sign)) bits = 32, sign = true;
+    else if (threads && bits == 8 && sign) bits = 16;
     g.cell_bits = bits;
     fprintf(out, "#define PPMP_THREADS %d\n", threads);
     if (threads) fprintf(out, "#define PPMP_USES_D %d\n", program_uses(p, OP_MAIN_ADD));

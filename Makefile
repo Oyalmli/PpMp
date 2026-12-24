@@ -22,7 +22,7 @@ OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o $(BUILD)/runtime_ob
 # these files only.
 CELLS   := 64_0 32_0 32_1 16_0 16_1 8_0 8_1
 # And once more for programs that use threads, for some of them.
-CELLS_T := 64_0 32_1 8_0
+CELLS_T := 64_0 32_1 16_1 16_0 8_0
 RT_HEAD := src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/host.c
 
 ppmp: $(OBJ)

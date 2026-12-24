@@ -24,8 +24,9 @@ SOURCE = os.path.join(ROOT, "examples", "klokkekabal_pappa.ppmp")
 SIZES = 3, 13, 50  # rounds, threads in each and decks for each thread
 WORD = 2**64 - 1
 LOW = 2**62 - 1
+BITS = 56  # in each random number
 # One random number is enough for the cards from the first one down to the second one.
-PARTS = [(51, 43), (42, 32), (31, 19), (18, 1)]
+PARTS = [(51, 44), (43, 35), (34, 26), (25, 16), (15, 1)]
 
 
 class Shuffler:
@@ -34,21 +35,23 @@ class Shuffler:
     def __init__(self, seed):
         self.state = Random(seed).below(LOW)
 
-    def below(self, n):
-        while True:
-            self.state = z = self.state + 0x9E3779B97F4A7C15 & LOW
-            z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9 & LOW
-            z = (z ^ z >> 27) * 0x94D049BB133111EB & LOW
-            z ^= z >> 31
-            if z < n:
-                return z
+    def draw(self):
+        self.state = z = self.state + 0x9E3779B97F4A7C15 & LOW
+        z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9 & LOW
+        z = (z ^ z >> 27) * 0x94D049BB133111EB & LOW
+        return (z ^ z >> 31) & 2**BITS - 1
 
     def shuffle(self, deck):
         for first, last in PARTS:
             ways = math.prod(range(last + 1, first + 2))
-            r = self.below(LOW // ways * ways)
+            while True:
+                # The number is one of 2^BITS, and `way` says which part of them it is in.
+                way, rest = divmod(self.draw() * ways, 2**BITS)
+                if rest >= 2**BITS % ways:
+                    break
             for i in range(first, last - 1, -1):
-                r, j = divmod(r, i + 1)
+                ways //= i + 1
+                j, way = divmod(way, ways)
                 deck[i], deck[j] = deck[j], deck[i]
 
 
