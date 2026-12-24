@@ -174,8 +174,8 @@ done. As many run at once as the computer has cores. So a program can ask for a 
 threads, and each one costs next to nothing.
 
 A thread has a stack with only its number on it, and a tape and a map of its own that
-begin empty. They are gone when it ends. Only the main tape lasts, which is that of the
-program, and three operations use it:
+begin empty. They are gone when it ends. It can neither read input nor start threads. Only
+the main tape lasts, which is that of the program, and three operations use it:
 
 | | Stack | What it does |
 | --- | --- | --- |
@@ -528,15 +528,8 @@ steps and never the other way round, so a pause takes effect at once.
   of times. All other calls count towards the limit of 100,000 nested calls.
 - **A number is checked to be a block only when it is called.** `0 99?` is
   fine, since nothing is called.
-- **Threads.** The specification has none, so all of this is a choice:
-  - `T` stands right after the `}` of its block. A pointer from somewhere else is an
-    error while compiling, so the compiler always knows which block runs in threads.
-  - 0 threads or fewer than 0 run nothing.
-  - A thread can neither start threads nor read input.
+- **Threads.**
   - A thread is a call: it begins at depth 1 of the 100,000.
-  - `T` moves the random numbers of the program on by one, whatever the threads do with theirs.
-  - `--max-memory` counts what all threads use together.
-  - `I` works in threads. The calls happen at once, while output waits for its turn.
   - More than 16 MB of output from threads that are not first makes them wait.
 - **Trace.** Positions on the tape are hexadecimal strings like values, since
   MP does not fit a JSON number either. `set` is `[cell, value]` and `clear`
