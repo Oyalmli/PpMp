@@ -46,7 +46,7 @@ PROGRAMS = {
     "lcs": ("Common subsequence", "Finds the longest series that two lists of 3,000 numbers share. Each step needs the result of the one before."),
     "sieve": ("Primes", "Adds up the primes below 10 million by crossing out numbers in one long row."),
     "sort": ("Sorting", "Sorts 3 million numbers. Ordinary PPMP has a quicksort written by hand, while the other languages call their library. Tuned, all of them count how often each value occurs."),
-    "fib": ("Recursion", "Works out the 40th Fibonacci number with a function that calls itself, about 330 million times in all."),
+    "fib": ("Recursion", "Works out the 40th Fibonacci number with a function that calls itself, about 330 million times in all. The newest PPMP gets by with 350,000 calls."),
     "queens": ("12 queens", "Counts the ways to place 12 queens on a board so that none attacks another."),
     "words": ("Counting words", "Counts how often each word occurs in a text of a million words."),
     "collatz": ("Collatz", "Finds the longest Collatz chain from a start below 600,000. Every language keeps the lengths of the chains from there in one row."),

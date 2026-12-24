@@ -123,6 +123,7 @@
       <li>Where the program was rewritten, the step does not come from PPMP alone.</li>
       <li>The other languages were timed the same day, with one thread and only what comes with the language. All programs give the same answers.</li>
       <li>Every language gets the methods that PPMP uses. When tuned, all of them sort by counting how often each value occurs, follow two Collatz numbers at a time, and update a table of towns by way of four towns at once. That last one is left out in Java, where it was slower, and in Python, which handles a whole row as one long number.</li>
+      <li>Recursion got so much faster because of fewer calls. PPMP puts copies of the function inside itself, and since 24 December it needs no tests there. The C compiler then sees that many of the calls ask for the same number, and makes them only once. That leaves about 350,000 of 330 million calls. PPMP does this by itself, with the same program as before, while the other languages make all of the calls.</li>
       <li>One difference is left in ordinary code: PPMP has no built-in sort, so it has a quicksort written by hand, where the others call their library.</li>
       <li>Ordinary code is how one would normally write it. Tuned code is written for speed. Recursion and very long numbers only have ordinary code.</li>
       <li>One author wrote all the programs, so an expert in one of the languages could make some of them faster.</li>
@@ -252,7 +253,7 @@ dash.draw('chart', (el) => {
   for (const v of versions) {
     const n = +v.n;
     if ((versions.length - n) % skip === 0) svg.append(draw('text', {x: x(n), y: bottom + 20, 'text-anchor': 'middle'}, String(n)));
-    if (v.day !== day) svg.append(draw('text', {x: x(n) - 5, y: bottom + 40}, v.day.replace(/ \d+$/, '')));
+    if (v.day !== day) svg.append(draw('text', {x: x(n) - 5, y: bottom + 40}, v.day.replace(/^(\d+ ...).*/, '$1')));  // as in 22 Dec
     day = v.day;
   }
   const rows = [...still, {language: 'PPMP', ms: now.ms}].map((r) => ({...r, y: y(r.ms)}));
