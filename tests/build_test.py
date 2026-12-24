@@ -43,6 +43,12 @@ EARLY = [
     ("random numbers", "3 4+p10w 10r10<p", "1M", "ran the start of it"),
 ]
 
+# Draws random bytes from the system before, around and after the place where it starts
+# over with some seeds, and writes each draw to a file as well.
+DRAWS = ("\"%s\"521 420\"open tnn\"I 9ts 'draw{8\"getentropy b\"I$:9tgz8\"write ntn\"I$}'draw 20ts"
+         "{8+}2ts3t{1+}1ts{2+}2ts2u{{5-:}1ts3t}?5 1tg@p32w'draw 21ts2u{{3-:}1ts}?1 2tg@p32w"
+         "{8+}2ts3t3 1tg@p32w{5*}1ts3t6 1tg@p32w'draw 22ts20tgp32w21tgp32w22tgp")
+
 
 def main():
     failed = 0
@@ -106,6 +112,21 @@ def main():
         out, calls, said = build(ALL, "good")
         check("a bit of everything", (out, calls, said) == (r.stdout + r.stderr, ["apart"], ""), (r.stdout + r.stderr, out, calls, said))
         check("a bit of everything has no error", not r.returncode, r.stderr)
+
+        if sys.platform == "darwin":  # the numbers for open are others elsewhere
+            drawn, over = os.path.join(tmp, "drawn"), 0
+            with open(source, "w") as f:
+                f.write(DRAWS % drawn)
+            subprocess.run([PPMP, "build", source, "-o", exe, "--no-memory-warnings"], check=True, env=dict(os.environ, PPMP_CFLAGS="-O1 -DPPMP_TELL"))
+            for seed in range(1, 9):
+                r = subprocess.run([exe, "--seed", str(seed)], capture_output=True, text=True)
+                with open(drawn, "rb") as f:
+                    got = f.read()
+                os.remove(drawn)
+                want = [str(int.from_bytes(got[i:i + 8], "little")) for i in range(0, len(got), 8)]
+                check(f"calls are not made twice, seed {seed}", len(want) == 3 and r.stdout.split()[-3:] == want, (r, want))
+                over += "starting over" in r.stderr
+            check("a program with calls starts over", over, "it never did")
 
         text, port = server()
         with open(source, "w") as f:

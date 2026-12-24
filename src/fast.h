@@ -17,5 +17,7 @@ int fast_run(Interp *in, bool limited, void (*need_input)(Rt *rt));
  * instruction, whatever that is. The function must not return. Does nothing if
  * fast_run is not running. */
 void fast_replace(void (*with)(void));
+/* Makes sure that this does not happen anymore. False if it is too late for that. */
+bool fast_never_replace(void);
 
 #endif

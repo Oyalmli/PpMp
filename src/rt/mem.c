@@ -34,7 +34,7 @@ typedef struct Spare {
 } Spare;
 
 /* All of it is used together, so it lies together. */
-static struct {
+typedef struct {
     size_t used, limit;
     Spare *freed[POOL_MAX / 8 + 1]; /* by size / 8, rounded up */
     uint8_t *chunk;                 /* the part of the last chunk not used yet */
@@ -43,7 +43,17 @@ static struct {
         Spare *first;
         size_t bytes;
     } spare[SPARE_MAX / 16 + 1]; /* by size / 16, rounded up */
-} mem = {.limit = SIZE_MAX};
+} Mem;
+#if PPMP_THREADS
+typedef struct {
+    PpmpHere here;
+    Mem m;
+} HereAll;
+#define MEM (((HereAll *)HERE)->m)
+#else
+static Mem mem = {.limit = SIZE_MAX};
+#define MEM mem
+#endif
 
 static PpmpFatalFn fatal_fn;
 
@@ -68,27 +78,63 @@ PPMP_FN void ppmp_poll(void) {
     if (stop_asked || (polls_left && !--polls_left)) ppmp_fatal("stopped");
 }
 
-PPMP_FN size_t ppmp_mem_used(void) { return mem.used; }
+PPMP_FN size_t ppmp_mem_used(void) { return MEM.used; }
 PPMP_FN void ppmp_mem_set_limit(size_t bytes) {
-    mem.limit = bytes ? bytes : SIZE_MAX;
+    MEM.limit = bytes ? bytes : SIZE_MAX;
 }
 
+#if PPMP_THREADS
+/* While threads run, the limit is what this one got of the memory that is left, and
+ * it takes more when it needs that. */
+static size_t mem_left;
+#define MEM_STEP ((size_t)1 << 20)
+static bool mem_take(size_t more) {
+    size_t used, left = __atomic_load_n(&mem_left, __ATOMIC_RELAXED), take;
+    if (MEM.limit == SIZE_MAX || __builtin_add_overflow(MEM.used, more, &used)) return false;
+    do {
+        const size_t need = used - MEM.limit;
+        if (need > left) return false;
+        take = left - need < MEM_STEP ? left : need + MEM_STEP;
+    } while (!__atomic_compare_exchange_n(&mem_left, &left, left - take, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    MEM.limit += take;
+    return true;
+}
+PPMP_FN void ppmp_mem_give_back(void) {
+    if (MEM.limit == SIZE_MAX) return;
+    __atomic_fetch_add(&mem_left, MEM.limit - MEM.used, __ATOMIC_RELAXED);
+    MEM.limit = MEM.used;
+}
+/* For one that ends before it has done anything. */
+PPMP_FN void ppmp_mem_drop(void) {
+    MEM.used = 0;
+    ppmp_mem_give_back();
+}
+/* For the main program, before and after them. */
+PPMP_FN void ppmp_mem_share(void) { ppmp_mem_give_back(); }
+PPMP_FN void ppmp_mem_unshare(void) {
+    if (MEM.limit != SIZE_MAX) MEM.limit += __atomic_exchange_n(&mem_left, 0, __ATOMIC_RELAXED);
+}
+#endif
+
 PPMP_RARE void mem_over(size_t more) {
-    ppmp_fatal(more > SIZE_MAX - mem.used ? "out of memory" : "over the memory limit");
+#if PPMP_THREADS
+    if (mem_take(more)) return;
+#endif
+    ppmp_fatal(more > SIZE_MAX - MEM.used ? "out of memory" : "over the memory limit");
 }
 PPMP_HOT void mem_count(size_t more) {
     size_t used;
-    if (__builtin_expect(__builtin_add_overflow(mem.used, more, &used) ||
-                         used > mem.limit, 0)) {
+    if (__builtin_expect(__builtin_add_overflow(MEM.used, more, &used) ||
+                         used > MEM.limit, 0)) {
         mem_over(more);
-        used = mem.used + more; /* not reached */
+        used = MEM.used + more; /* only reached if there are threads */
     }
-    mem.used = used;
+    MEM.used = used;
 }
 
 PPMP_FN void ppmp_mem_count(size_t old_size, size_t size) {
     if (size > old_size) mem_count(size - old_size);
-    else mem.used -= old_size - size;
+    else MEM.used -= old_size - size;
 }
 
 /* Malloc for blocks that are too large for the pool, or for a new chunk. */
@@ -98,42 +144,42 @@ PPMP_RARE void *block_malloc(size_t size) {
     return p;
 }
 PPMP_RARE void *block_cut(size_t size) {
-    if (size > mem.chunk_left) { /* what is left of the old one is lost */
-        mem.chunk = block_malloc(POOL_CHUNK);
-        mem.chunk_left = POOL_CHUNK;
+    if (size > MEM.chunk_left) { /* what is left of the old one is lost */
+        MEM.chunk = block_malloc(POOL_CHUNK);
+        MEM.chunk_left = POOL_CHUNK;
     }
-    void *p = mem.chunk;
-    mem.chunk += size;
-    mem.chunk_left -= size;
+    void *p = MEM.chunk;
+    MEM.chunk += size;
+    MEM.chunk_left -= size;
     return p;
 }
 /* For all blocks that are not cut from a chunk. */
 __attribute__((noinline)) static void *block_large(size_t size) {
     if (size - 1 >= SPARE_MAX) return block_malloc(size); /* 0 too */
     size_t k = (size + 15) / 16;
-    Spare *s = mem.spare[k].first;
+    Spare *s = MEM.spare[k].first;
     if (!s) return block_malloc(k * 16);
-    mem.spare[k].first = s->next;
-    mem.spare[k].bytes -= k * 16;
+    MEM.spare[k].first = s->next;
+    MEM.spare[k].bytes -= k * 16;
     return s;
 }
 __attribute__((noinline)) static void block_large_free(void *p, size_t size) {
     size_t k = (size + 15) / 16;
-    if (size - 1 >= SPARE_MAX || mem.spare[k].bytes >= SPARE_KEEP) {
+    if (size - 1 >= SPARE_MAX || MEM.spare[k].bytes >= SPARE_KEEP) {
         free(p);
         return;
     }
     Spare *s = p;
-    s->next = mem.spare[k].first;
-    mem.spare[k].first = s;
-    mem.spare[k].bytes += k * 16;
+    s->next = MEM.spare[k].first;
+    MEM.spare[k].first = s;
+    MEM.spare[k].bytes += k * 16;
 }
 PPMP_HOT void *block_new(size_t size) {
     if (size - 1 >= POOL_MAX) return block_large(size);
     size_t k = (size + 7) / 8;
-    Spare *s = mem.freed[k];
+    Spare *s = MEM.freed[k];
     if (__builtin_expect(!s, 0)) return block_cut(k * 8);
-    mem.freed[k] = s->next;
+    MEM.freed[k] = s->next;
     return s;
 }
 PPMP_HOT void block_free(void *p, size_t size) {
@@ -142,8 +188,8 @@ PPMP_HOT void block_free(void *p, size_t size) {
         return;
     }
     Spare *s = p;
-    s->next = mem.freed[(size + 7) / 8];
-    mem.freed[(size + 7) / 8] = s;
+    s->next = MEM.freed[(size + 7) / 8];
+    MEM.freed[(size + 7) / 8] = s;
 }
 
 PPMP_FN void *ppmp_alloc(size_t size) {
@@ -168,12 +214,15 @@ PPMP_FN void *ppmp_realloc(void *p, size_t old_size, size_t size) {
 
 PPMP_FN void ppmp_free(void *p, size_t size) {
     if (!p) return;
-    mem.used -= size;
+    MEM.used -= size;
     block_free(p, size);
 }
 
 PPMP_FN bool ppmp_mem_plenty(size_t size) {
-    return mem.limit == SIZE_MAX || (mem.used < mem.limit && size <= (mem.limit - mem.used) / 8);
+#if PPMP_THREADS
+    if (MEM.limit != SIZE_MAX) return size <= (MEM.limit - MEM.used + __atomic_load_n(&mem_left, __ATOMIC_RELAXED)) / 8;
+#endif
+    return MEM.limit == SIZE_MAX || (MEM.used < MEM.limit && size <= (MEM.limit - MEM.used) / 8);
 }
 
 #ifdef __wasm__

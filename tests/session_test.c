@@ -40,6 +40,8 @@ static void note(const char *what) {
     log_len += n + 1;
 }
 
+static unsigned in_threads; /* states that were in a thread */
+
 /* The state as text. Everything a program or the screen can see is in it. */
 static char *dump(void) {
     char *p;
@@ -77,6 +79,18 @@ static char *dump(void) {
             ppmp_free(h, cap);
         }
     val_drop(lowest);
+    if (rt->side && rt->side->on) { /* what waits in the main program */
+        PpmpSide *w = rt->side;
+        in_threads++;
+        fprintf(f, "thread %lld of %lld, seed %llu, mp %lld rng %llu depth %u at %u calls %zu\n", (long long)w->thread, (long long)w->threads,
+                (unsigned long long)w->seed, (long long)w->mp, (unsigned long long)w->rng, w->depth, w->at, w->calls);
+        for (size_t i = 0; i < w->sp + 16; i++) {
+            size_t len, cap;
+            char *h = val_to_hex(i < w->sp ? w->stack[i] : i < w->sp + 8 ? tape_get(&w->tape, (int64_t)(i - w->sp)) : map_get_any(&w->map, val_from_i64((int64_t)(i - w->sp - 8))), &len, &cap);
+            fprintf(f, "%s %.*s\n", i < w->sp ? "waits" : i < w->sp + 8 ? "main cell" : "main key", (int)len, h);
+            ppmp_free(h, cap);
+        }
+    }
     fprintf(f, "out %.*s\n", (int)s.tail_len, s.tail);
     fclose(f);
     return p;
@@ -108,10 +122,11 @@ static void code(FILE *f, int depth) {
         "1", "2", "3", "7", "0", "12345678901234567890", "\"ab\"", ":", ":", ":", "$",
         "z", "o", "r", "+", "-", "*", "*", "_", "&", "|", "~", "=", "<", "!", "9u", "g", "s", "1s",
         "2s", "\"text that is long\"s", "3x", "5_x", "m", "^", "v", "^", "2j", "3_j",
-        "600j", "G", "S", "A", "1S", "2 3A", "7G", "\"a key that is long\"A", ":S", "0 3S", "l", "p", "w", "\"x\"w", "c", "n", "C", ",", "/", "%", "1@", "2@"};
+        "600j", "G", "S", "A", "1S", "2 3A", "7G", "\"a key that is long\"A", ":S", "0 3S", "l", "p", "w", "\"x\"w", "c", "n", "C", ",", "/", "%", "1@", "2@",
+        "1R", "R", "2K", "5 1K", "\"text on the main tape\"3K", "1D", "3 2D", "12345678901234567890 2D"};
     int n = (int)rnd(8) + 1;
     for (int i = 0; i < n; i++) {
-        uint32_t k = rnd(30);
+        uint32_t k = rnd(32);
         if (depth && k == 0) { fputs("{", f); code(f, depth - 1); fputs("}@", f); }
         else if (depth && k == 1) { fputs("1{", f); code(f, depth - 1); fputs("}?", f); }
         else if (depth && k == 2) { fprintf(f, "%u[", rnd(5) + 1); fputs(":p ", f); fputs("1-:]", f); }
@@ -119,6 +134,8 @@ static void code(FILE *f, int depth) {
         else if (depth && k == 4) { fputs("{", f); code(f, depth - 1); fputs("}", f); }
         else if (depth && k == 5) { fprintf(f, "'f%u{", nfunctions++); code(f, depth - 1); fputs("}", f); }
         else if (k == 6 && nfunctions) fprintf(f, "'f%u ", rnd(nfunctions));
+        else if (depth && k == 8) { fprintf(f, "%u{", rnd(4)); code(f, depth - 1); fputs("}T ", f); }
+        else if (depth && k == 9) { fprintf(f, "%u{ $4 5 6 ", rnd(3) + 1); code(f, depth - 1); fputs("}T ", f); }
         else if (k == 7) fputs(rnd(2) ? "\"rand\"I " : "0 \"dup n\"I $ 99 \"abs n\"I ", f); /* not the same twice */
         else fprintf(f, "%s ", simple[rnd(sizeof simple / sizeof *simple)]);
     }
@@ -292,6 +309,7 @@ int main(int argc, char **argv) {
     uint64_t seed = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
     for (int i = 0; i < rounds; i++) round_of(seed + (uint64_t)i);
     if (rounds >= 1000 && !over_limit) { printf("FAIL: no program went over the memory limit\n"); return 1; }
+    if (rounds >= 1000 && in_threads < 1000) { printf("FAIL: only %u states in threads\n", in_threads); return 1; }
     if (open_files() != open_before) { printf("FAIL: some of what I opened is still open\n"); return 1; }
     printf("%d sessions passed, %u lines called a function that is gone\n", rounds, refused);
     free(past);

@@ -25,7 +25,8 @@ ppmp build examples/factorial.ppmp --explain-memory
 | Every operation, BigInt values, text, the tape, the map | Done |
 | Functions with names, as in `'gcd{ ... }` | Done |
 | `I`, which calls the operating system | Done, though a web page has none |
-| `ppmp run`, with `--seed` and `--max-memory` | Done |
+| Threads: `T`, and `R`, `K` and `D` for the main tape | Done, one after another in the interpreter and on a web page |
+| `ppmp run`, with `--seed`, `--max-memory` and `--threads` | Done |
 | Execution trace (`ppmp run --trace FILE`) | Done |
 | `ppmp build`, compiling to C with the same runtime | Done |
 | `ppmp build --precompute N`, running the start of a program while building it | Done |
@@ -65,7 +66,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `web/build.mjs` | Puts all of it into one file |
 | `tests/*.test` | Test cases, run by `tests/run.sh` |
 | `tests/fuzz.py` | Checks arithmetic and text operations against Python's integers |
-| `tests/run_fuzz.py` | Checks that the fast interpreter does what the step-by-step one does, on random programs |
+| `tests/run_fuzz.py` | Checks that the fast interpreter does what the step-by-step one does, on random programs. With `PPMP_BUILD=1` it checks compiled code instead |
 | `tests/tape_fuzz.py` | Checks storing, reading and clearing cells against a Python dictionary |
 | `tests/map_fuzz.py` | Does the same for the map, with numbers and texts of every length as keys |
 | `tests/build_test.py` | Checks that `ppmp build` links the compiled runtime, and that it can do without |
@@ -73,6 +74,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/show_test.py` | Checks in a pseudo terminal that output is seen soon, and only once |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
 | `tests/klokkekabal.py`, `tests/klokkekabal_pappa.py` | Check the examples of those names against a second version of each in Python |
+| `tests/threads_fuzz.py` | Does the same for random programs with threads, with one and with many at the same time |
 | `tests/calls_fuzz.py` | Does the same for functions with names and in cells, tables of blocks and stacks of unknown height |
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
 | `tests/frames_fuzz.py` | Does the same for functions that use the cells around MP, and for ifs around ifs |
@@ -87,7 +89,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/wasm_test.mjs` | Runs the test cases in the WebAssembly build |
 | `tests/visualizer.mjs` | Tests the page in Chrome or Edge without a window |
 | `bench/` | Programs that measure speed, and the scripts that time them |
-| `examples/` | The example programs from the specification, `words.ppmp`, which uses the map, `klokkekabal.ppmp`, which plays a patience with playing cards, `klokkekabal_pappa.ppmp`, which plays it with other rules and counts the points of a hundred million decks, and `ping.ppmp`, a small web server |
+| `examples/` | The example programs from the specification, `words.ppmp`, which uses the map, `klokkekabal.ppmp`, which plays a patience with playing cards, `klokkekabal_pappa.ppmp`, which plays it with other rules and counts the points of a hundred million decks in threads, and `ping.ppmp`, a small web server |
 
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
 names another compiler and `PPMP_CFLAGS` replaces `-O2 -falign-loops=32`.
@@ -148,13 +150,74 @@ anything runs. What the numbers mean depends on the system: `examples/ping.ppmp`
 says what to change for Linux. PPMP cannot know what a function does with the
 values, so a wrong letter or size can crash the program.
 
-A program with `I` never starts over, as other compiled programs do when a cell with a
-block changes, and `ppmp run` does not compile it on the way, since both would make
-the calls twice. So `ppmp build` is what makes such a program fast.
+Each call is made once, also when a program starts over as compiled code. It notes what
+the calls gave, and gets the same answers again. A program that `ppmp build` makes can only
+do that if it is clear beforehand that this takes no more than 16 MB, as for calls outside of
+loops or in those with a known end. Otherwise it never starts over, so it cannot count on
+the blocks in its cells. That costs speed only in programs that call many blocks through cells.
 
 The terminal view remembers the results. Going back and running on gives the same ones
 without calling again. `.undo` and `.reset` close what the program had opened, but
 nothing else can be taken back.
+
+## Threads
+
+`T` runs a block many times, at the same time:
+
+```
+1000{ :* 0D }T                   # thread n adds n * n to cell 0
+0tgp                             # writes 332833500
+```
+
+`n{ ... }T` runs the block n times, as threads 0 to n - 1, and goes on when all of them are
+done. As many run at once as the computer has cores. So a program can ask for a thousand
+threads, and each one costs next to nothing.
+
+A thread has a stack with only its number on it, and a tape and a map of its own that
+begin empty. They are gone when it ends. Only the main tape lasts, which is that of the
+program, and three operations use it:
+
+| | Stack | What it does |
+| --- | --- | --- |
+| `R` | ( n -> a ) | Reads cell n of the main tape |
+| `K` | ( a n -> ) | Keeps a in cell n of the main tape |
+| `D` | ( a n -> ) | Adds a to cell n of the main tape, with nothing coming in between |
+
+They do not use or move MP. Outside of threads they work as well, on the same tape as
+`g` and `s`. Here each thread uses what the main program has left in cell 5:
+
+```
+7 5ts
+'work{ 5R+ p10w }
+3{'work}T                        # writes 7, 8 and 9
+```
+
+A program with threads does the same each time, however many run at once:
+
+- What threads write comes in the order of their numbers. It waits in memory while those
+  before them still run.
+- Each thread has random numbers of its own, which follow from `--seed` and its number.
+- If threads fail, the program ends with the error of the first one by number, after the
+  output of those before it.
+
+That is up to the program in one case: when a thread changes a cell of the main tape and
+another one reads it with `R` or changes it with `K`. Then it depends on which is first. `D` is
+safe, as sums do not depend on the order. Threads cannot wait for each other with `R`, since
+they may also run one after another. The usual way is a cell for each thread, `K` at
+the end, and a look at all of them in the main program, as `examples/klokkekabal_pappa.ppmp`
+does.
+
+`--threads N` limits how many run at once, for `ppmp run` and for compiled programs. The
+interpreter, the terminal view and the web page run threads one after another, which
+gives the same. `.step` goes through them like through any block, and the view says which
+thread it is in. `ppmp run` hands long programs over to compiled code, and that uses all cores.
+
+A program without threads is compiled as before and costs nothing extra. In one with
+threads, a block takes about as long as without them. A `T` takes some 20 microseconds to
+wake the cores, so all its threads together should take longer than that. How little a single
+one does hardly matters: ten million that each add their number to a cell take 10 ms.
+Cores that add to the same cell do not wait for each other, since each adds up its own share
+first and puts it on the main tape after a number of threads.
 
 ## Output in a terminal
 
@@ -172,6 +235,12 @@ ms, another thread compiles it meanwhile, as `ppmp build` would. That takes 50 t
 beginning with the same random numbers and the input that was read so far, and
 leaves out the output that is already written. So a long program runs nearly as
 fast as a compiled one, and a short one never waits for a compiler.
+
+Calls to the operating system are not made twice. The interpreter notes what each of
+them gave, and the compiled program gets those answers until it has caught up. If they
+take more than 64 MB, the program stays in the interpreter. It also does if it uses
+`fork`, `wait` or `exec` and the like, as the compiler is another process, which such a
+program would come across.
 
 The work until then is done twice. A program that spends its time in products of
 large numbers, which both do equally fast, loses up to those 250 ms once.
@@ -219,6 +288,13 @@ left out. With `PPMP_CFLAGS=-DPPMP_CHECK` a compiled program looks at run time
 whether each of those proofs was right, and stops if not. A loop that divides a
 number until nothing is left, as for its digits, can only make a few passes, so
 what it adds up or multiplies on the way is proven to stay small too.
+
+Blocks that call themselves, or each other, are followed level by level: first
+down until no call is left, and then back up with what each level gives back. That
+shows how many calls can wait at the same time and how large the results get, so a
+function such as Fibonacci needs no test at all. If there are too many levels, or
+no end is found, it only keeps what holds for all calls. An `if` with several
+conditions put together with `&` and `|` counts for each of them.
 
 A function that moves MP and uses the cells around it, as recursive ones do for
 their own variables, looks once when it is called whether the lowest and the
@@ -446,6 +522,16 @@ steps and never the other way round, so a pause takes effect at once.
   of times. All other calls count towards the limit of 100,000 nested calls.
 - **A number is checked to be a block only when it is called.** `0 99?` is
   fine, since nothing is called.
+- **Threads.** The specification has none, so all of this is a choice:
+  - `T` stands right after the `}` of its block. A pointer from somewhere else is an
+    error while compiling, so the compiler always knows which block runs in threads.
+  - 0 threads or fewer than 0 run nothing.
+  - A thread can neither start threads nor read input.
+  - A thread is a call: it begins at depth 1 of the 100,000.
+  - `T` moves the random numbers of the program on by one, whatever the threads do with theirs.
+  - `--max-memory` counts what all threads use together.
+  - `I` works in threads. The calls happen at once, while output waits for its turn.
+  - More than 16 MB of output from threads that are not first makes them wait.
 - **Trace.** Positions on the tape are hexadecimal strings like values, since
   MP does not fit a JSON number either. `set` is `[cell, value]` and `clear`
   is `[first, last]`. `map` is `[key, value]`. The header is the first line and holds `file`, `seed`

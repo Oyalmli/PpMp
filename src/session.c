@@ -34,6 +34,9 @@ struct Snap {
     bool cleared;
     int64_t clear_first, clear_last;
 
+    /* What waits in the main program while a thread runs, or NULL. */
+    PpmpSide *side;
+
     uint32_t pc, end, last, line;
     uint64_t key;
     uint32_t *ret;
@@ -205,6 +208,26 @@ static void copy_map(Copier *c, Map *dst, const Map *src) {
     }
 }
 
+/* With room for `cap` values on its stack. */
+static PpmpSide *side_copy(Copier *c, const PpmpSide *s, size_t cap) {
+    PpmpSide *to = ppmp_alloc(sizeof *to);
+    *to = *s;
+    to->cap = cap;
+    to->stack = ppmp_alloc(cap * sizeof *to->stack);
+    for (size_t i = 0; i < s->sp; i++) to->stack[i] = copy_val(c, s->stack[i]);
+    copy_tape(c, &to->tape, &s->tape);
+    copy_map(c, &to->map, &s->map);
+    return to;
+}
+static void side_free(PpmpSide *s) {
+    if (!s) return;
+    for (size_t i = 0; i < s->sp; i++) val_drop(s->stack[i]);
+    ppmp_free(s->stack, s->cap * sizeof *s->stack);
+    tape_free(&s->tape);
+    map_free(&s->map);
+    ppmp_free(s, sizeof *s);
+}
+
 static void *copy_mem(const void *p, size_t n) {
     void *q = ppmp_alloc(n);
     if (n) memcpy(q, p, n);
@@ -338,6 +361,8 @@ static void clear_state(Session *s) {
     rt->stack = NULL;
     tape_free(&rt->tape);
     map_free(&rt->map);
+    side_free(rt->side);
+    rt->side = NULL;
     rt->mp = 0;
     rt->depth = 0;
     rt->out_len = 0;
@@ -363,6 +388,7 @@ static void load_state(Session *s, const Snap *n) {
     for (size_t i = 0; i < n->sp; i++) ppmp_push(rt, copy_val(&c, n->stack[i]));
     copy_tape(&c, &rt->tape, &n->tape);
     copy_map(&c, &rt->map, &n->map);
+    if (n->side) rt->side = side_copy(&c, n->side, n->side->cap);
     copier_free(&c);
     rt->mp = n->mp;
     rt->rng = n->rng;
@@ -405,6 +431,7 @@ static void snap_remove(Session *s, size_t i) {
     ppmp_free(n->stack, n->sp * sizeof *n->stack);
     tape_free(&n->tape);
     map_free(&n->map);
+    side_free(n->side);
     ppmp_free(n->ret, n->nret * sizeof *n->ret);
     ppmp_free(n->ctx, n->nctx * sizeof *n->ctx);
     ppmp_free(n->tail, n->tail_len);
@@ -458,6 +485,7 @@ static Snap *take(Session *s, SnapKind kind) {
     for (size_t i = 0; i < rt->sp; i++) n->stack[i] = copy_val(&c, rt->stack[i]);
     copy_tape(&c, &n->tape, &rt->tape);
     copy_map(&c, &n->map, &rt->map);
+    if (rt->side) n->side = side_copy(&c, rt->side, rt->side->cap);
     copier_free(&c);
     n->mp = rt->mp;
     n->rng = rt->rng;
@@ -696,7 +724,8 @@ bool session_load(Session *s, const char *name, const char *src, size_t len,
             s->in_eof = rt->in_eof = false;
         }
     }
-    /* Calls that were running are over, whatever they left on the stack. */
+    /* Calls that were running are over, whatever they left on the stack, and so are threads. */
+    ppmp_threads_end(rt);
     s->in.nret = 0;
     rt->depth = 0;
     s->nctx = 0;
@@ -878,6 +907,14 @@ uint64_t session_arrivals(Session *s, uint32_t op) {
 /* Looking                                                             */
 /* ------------------------------------------------------------------ */
 
+/* As map_id. */
+static uint64_t cell_id(int64_t pos) {
+    const Val v = val_from_i64(pos);
+    const uint64_t id = map_id(v);
+    val_drop(v);
+    return id;
+}
+
 bool session_changed(Session *s, int64_t pos, bool whole_line) {
     Rt *rt = &s->in.rt;
     if (whole_line) {
@@ -892,6 +929,8 @@ bool session_changed(Session *s, int64_t pos, bool whole_line) {
         return pos == rt->mp;
     case OP_CLEAR:
         return rt->cleared && pos >= rt->clear_first && pos <= rt->clear_last;
+    case OP_MAIN_SET: case OP_MAIN_ADD:
+        return !ppmp_in_thread(rt) && s->in.key == cell_id(pos);
     default:
         return false;
     }

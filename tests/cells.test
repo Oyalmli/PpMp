@@ -129,6 +129,14 @@
 --- out
 3 1
 23\c
+### cells-variable-tested-before-its-first-use
+9 8 7 1[$(p)3s10w1]
+--- out
+7
+9\c
+--- err
+t.ppmp:1:11: error: too few values on the stack
+--- exit 1
 ### cells-clear-to-the-left
 7 5ts8t5_x5tgp10w7 5ts4t5_x5tgp10w0[:5ts6t3_x5tgp1+:3<]$
 --- out
@@ -141,3 +149,13 @@
 --- err
 t.ppmp:1:17: error: division by zero
 --- exit 1
+### cells-below-0-and-a-clear-of-any-size
+3[ 1_tg1+s 1-:]$ 1_tgp 32w nx 1_tgp
+--- in
+5
+--- out
+3 0\c
+### cells-below-0-in-a-block-and-a-clear-of-any-size
+8{ 3[ 9223372036854775807x 1_t5s 1-:]$ 1_tgp }@
+--- out
+5\c

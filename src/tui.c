@@ -1048,6 +1048,8 @@ static void draw(void) {
     int c = scr_puts(0, 0, scr_w, A_BOLD, path.len ? str_c(&path) : "ppmp");
     Str s = {0};
     str_printf(&s, "   step %llu   ", (unsigned long long)S.in.steps);
+    if (ppmp_in_thread(&S.in.rt))
+        str_printf(&s, "thread %lld of %lld   ", (long long)S.in.rt.side->thread, (long long)S.in.rt.side->threads);
     c = scr_puts(0, c, scr_w, 0, str_c(&s));
     str_free(&s);
     int attr = running ? A_GREEN : state == ST_ERROR ? A_RED : state == ST_WAIT ? A_YELLOW : 0;

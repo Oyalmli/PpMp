@@ -40,7 +40,7 @@ static uint32_t window_size(uint64_t k) {
 __attribute__((noinline)) PPMP_FN bool window_grow(Tape *t, uint32_t n) {
     if (n > t->nheld) {
         size_t more = (size_t)(n - t->nheld) * sizeof(Near);
-        if (!ppmp_mem_plenty(more)) return false;
+        if (n > PPMP_BELOW + PPMP_SURE && !ppmp_mem_plenty(more)) return false;
         ppmp_mem_count(0, more);
         t->nheld = n;
     }
@@ -171,6 +171,18 @@ PPMP_FN void tape_clear(Tape *t, int64_t first, int64_t last) {
     PPMP_ON_TAPE(first, last);
     if (t->nnear) window_clear(t, first, last);
     far_clear(&t->far, first, last);
+}
+
+PPMP_FN void tape_restart(Tape *t, int64_t first, int64_t last) {
+    if (t->far.nslots) far_free(&t->far);
+    if (!t->nnear) return;
+    const int64_t end = (int64_t)t->nnear - PPMP_BELOW;
+    if (first < -PPMP_BELOW) first = -PPMP_BELOW;
+    if (last >= end) last = end - 1;
+    if (first <= last) cells_clear(t->cell0 + first, (uint64_t)(last - first) + 1);
+    t->nnear = t->nleast;
+    t->tries = t->wait = 0;
+    t->big = false;
 }
 
 PPMP_FN void tape_free(Tape *t) {

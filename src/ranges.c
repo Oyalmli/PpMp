@@ -19,6 +19,11 @@
  * loop is first run pass by pass, for as long as something in it gets smaller or
  * larger by a factor, and mostly that comes to an end.
  *
+ * Blocks that call themselves are run level by level in the same way: first down,
+ * with all that the calls on one level give to the next, until there are no more
+ * calls, and then back up with what each level leaves. So that says how deep they
+ * are nested too.
+ *
  * Time bounds numbers too. A counter without an end that grows by one on each
  * pass would need decades to get to 2^62. So the end of a range is k + m * M,
  * where M is a number that starts at 2^50 and grows by 1 each time the program
@@ -201,12 +206,19 @@ typedef struct {
     End hi, neg;
 } Side;
 
-/* What it means that a variable is not 0. */
+/* What it means that a variable is not 0. Or, for QUOTIENT, that it is a number from
+ * a.plus on divided by b, which is above 0. */
 typedef struct {
-    enum { NOTHING, LESS, SAME, BROKEN } kind; /* a < b, a == b, or a is no multiple of b */
+    enum { NOTHING, LESS, SAME, BROKEN, QUOTIENT } kind; /* a < b, a == b, or a is no multiple of b */
     bool not;
+    /* It can stand for several of them, where all hold or at least one does. The others
+     * are extra[next - 1] and so on. With `flip` it is the opposite of all this. */
+    enum { ALONE, ALL, ONE_OF } with;
+    bool flip;
+    uint8_t next;
     Side a, b;
 } Flag;
+#define EXTRAS 12
 
 typedef struct {
     bool dead; /* the program does not get here */
@@ -215,6 +227,7 @@ typedef struct {
     uint8_t slot[SLOTS + 1]; /* their variables, the top one last */
     uint64_t used; /* a bit for each variable in use */
     Flag flag[VARS];
+    Flag extra[EXTRAS];
     End d[VARS][VARS]; /* variable i minus variable j */
 } State;
 
@@ -231,16 +244,20 @@ typedef struct {
     int64_t runs;
     uint32_t root, at; /* the operation */
 } Put;
-/* The same for a call of a block that is walked on its own. */
+/* The same for a call of a block that is walked on its own. For one that is walked
+ * right there, `runs` is 0. */
 typedef struct {
     uint32_t from, to;
     int64_t runs;
+    uint32_t nested; /* calls around it that have not returned then, with this one */
+    bool threads;    /* it is a T, and each thread begins with no calls around it */
 } Jump;
 
 /* What a round finds out. */
 typedef struct {
     uint8_t *seen, *bad;
     int64_t *top; /* the highest position, or INT64_MAX */
+    uint8_t *on;  /* and is that on the main tape, on those of threads or both? */
     Range *uses;  /* the positions of the cells that it uses */
     Range *made;  /* what it leaves on top of the stack, for one that `makes` */
     Range *with;  /* and what is there before it, for one that takes two */
@@ -250,7 +267,12 @@ typedef struct {
     Put *puts;
     Jump *jumps;
     uint32_t nputs, njumps;
+    int *levels; /* of each block that was run level by level */
+    int64_t *answers; /* bytes that calls to the system in each block give, see ranges_answers */
 } Found;
+
+#define CIRCLE_MOST 8  /* blocks that call each other, */
+#define LEVELS_MOST 64 /* and how deep, for them to be run level by level */
 
 struct Ranges {
     const Program *p;
@@ -267,8 +289,12 @@ struct Ranges {
     State **entry[2], **leave[2]; /* of the blocks */
     Range *where[2], *what[2];    /* of the operations that store */
     Range below[2];               /* values below the known ones */
+    struct Reads *reads; /* what each block looked at in these, */
+    bool *again;         /* and has that changed since it was run? */
     uint32_t *stores;             /* those operations */
     uint32_t nstores;
+    uint8_t *sides;               /* do blocks run in the main program, in threads or both? */
+    uint8_t *tapes;               /* and which tapes do stores change? */
     /* What there is at the start, if the program was run up to some place when
      * it was built. The cells are in `where` and `what` after the stores. */
     const Start *start;
@@ -284,7 +310,20 @@ struct Ranges {
     uint32_t from, to; /* the block it is in */
     uint32_t root;     /* and the one that this walk began with */
     int nest;
+    uint32_t nested; /* calls inside it that wait for another */
     bool *active;
+
+    /* Blocks that call each other so that they get back to themselves are a circle.
+     * Each has the lowest number of a block in it, or 0 for one that is in none. */
+    uint8_t *calls;   /* 1 for each pair of blocks if the first calls the second */
+    uint32_t *circle;
+    uint8_t *place;   /* of a block in its circle */
+    uint8_t *no_levels, *tries; /* for each circle */
+    bool new_circles;
+    int64_t level_work; /* what may be spent on them */
+    uint32_t in_levels; /* the circle that is being run level by level, or 0 */
+    bool down;          /* and that is on the way down, which only looks for calls */
+    State **next, **left; /* what the next level gets and what it leaves */
     uint64_t ghosts; /* variables with what others were when a loop began */
     int64_t work, limit;
     int64_t spare; /* what may be spent on loops pass by pass */
@@ -295,13 +334,17 @@ struct Ranges {
     /* The results. */
     Found f;
     int64_t *times; /* `runs` for each operation that stores */
-    uint32_t window;
+    uint32_t window[2]; /* for the main program and for a thread */
     int cell_bits;
     int64_t cell_low, cell_high;
     int64_t own[OWN_MOST];
     int nown;
     uint8_t *owner; /* for each operation, the number of its cell in own + 1 */
+    int64_t *depth; /* for each block, the most calls that wait when it begins */
 };
+
+/* Does what is seen here hold for the whole program? */
+static bool counts(const Ranges *r) { return r->final && !r->down; }
 
 static void *get(size_t n, size_t size_of) {
     void *p = calloc(n ? n : 1, size_of);
@@ -313,13 +356,14 @@ static void copy_state(State *to, const State *from) {
     memcpy(to, from, offsetof(State, flag));
     int last = 64 - __builtin_clzll(from->used | 1);
     memcpy(to->flag, from->flag, (size_t)last * sizeof from->flag[0]);
+    memcpy(to->extra, from->extra, sizeof from->extra);
     for EACH(i, from) memcpy(to->d[i], from->d[i], (size_t)last * sizeof from->d[0][0]);
 }
 static State *new_state(const State *from) {
     State *s = malloc(sizeof *s);
     if (!s) ppmp_fatal("out of memory");
     if (from) copy_state(s, from);
-    else memset(s, 0, offsetof(State, flag)), s->dead = true;
+    else memset(s, 0, offsetof(State, flag)), memset(s->extra, 0, sizeof s->extra), s->dead = true;
     return s;
 }
 
@@ -344,20 +388,20 @@ static Side side_of(const State *s, int v, uint64_t without) {
 }
 
 /* Variable v is about to be something else. */
+static void forget_in(const State *s, Flag *f, int v) {
+    for (int i = 0; i < 2 && f->kind; i++) {
+        Side *side = i ? &f->b : &f->a;
+        if (side->var != v) continue;
+        Side other = side_of(s, v, 0);
+        side->var = other.var;
+        side->plus += other.plus;
+        if (side->var < 0 || side->plus > LARGE || side->plus < -LARGE) side->var = -1, side->plus = 0;
+    }
+}
 static void forget(State *s, int v) {
     s->flag[v].kind = NOTHING;
-    for EACH(w, s) {
-        Flag *f = &s->flag[w];
-        if (!f->kind) continue;
-        for (int i = 0; i < 2; i++) {
-            Side *side = i ? &f->b : &f->a;
-            if (side->var != v) continue;
-            Side other = side_of(s, v, 0);
-            side->var = other.var;
-            side->plus += other.plus;
-            if (side->var < 0 || side->plus > LARGE || side->plus < -LARGE) side->var = -1, side->plus = 0;
-        }
-    }
+    for EACH(w, s) forget_in(s, &s->flag[w], v);
+    for (int i = 0; i < EXTRAS; i++) forget_in(s, &s->extra[i], v);
 }
 static void drop(State *s, int v) {
     forget(s, v);
@@ -418,12 +462,9 @@ static void at_most(State *s, const Side *x, const Side *y, int n) {
     else if (x->var >= 0 && !is_none(y->hi)) refine(s, x->var, ZERO, end_of((__int128)y->hi.k + n - x->plus, y->hi.m));
     else if (y->var >= 0 && !is_none(x->neg)) refine(s, ZERO, y->var, end_of((__int128)x->neg.k + n + y->plus, x->neg.m));
 }
-/* Variable v is not 0, or it is. */
-static void test(State *s, int v, bool yes) {
-    Flag f = s->flag[v];
-    if (yes) differs(s, v, ZERO, 0);
-    else refine(s, v, ZERO, number(0)), refine(s, ZERO, v, number(0));
-    if (!f.kind || s->dead) return;
+/* What f says is true, or it is not. */
+static void test_flag(State *s, Flag f, bool yes) {
+    if (!f.kind || f.kind == QUOTIENT || s->dead) return;
     yes ^= f.not;
     if (f.kind == BROKEN) {
         if (f.a.var < 0) return;
@@ -445,6 +486,58 @@ static void test(State *s, int v, bool yes) {
     } else if (f.a.var >= 0 && f.b.var >= 0) {
         differs(s, f.a.var, f.b.var, (__int128)f.b.plus - f.a.plus);
     }
+}
+
+/* Variable v is not 0, or it is. */
+static void test(State *s, int v, bool yes) {
+    Flag f = s->flag[v];
+    if (yes) differs(s, v, ZERO, 0);
+    else refine(s, v, ZERO, number(0)), refine(s, ZERO, v, number(0));
+    if (!f.kind) return;
+    yes ^= f.flip;
+    if (f.with == (yes ? ONE_OF : ALL)) return; /* which of them it is, is not known */
+    for (;;) {
+        test_flag(s, f, yes);
+        if (!f.with || !f.next) return;
+        f = s->extra[f.next - 1];
+    }
+}
+
+static bool has_flag(const State *s, int v) { return s->flag[v].kind && s->flag[v].kind != QUOTIENT; }
+static Flag flag_of(const State *s, int v) {
+    if (has_flag(s, v)) return s->flag[v];
+    return (Flag){.kind = SAME, .not = true, .a = side_of(s, v, 0), .b = {ZERO, 0, number(0), number(0)}};
+}
+/* Puts together what it means that x is not 0 and that y is not. */
+static Flag combine(State *s, int x, int y, int with) {
+    Flag all[EXTRAS + 1];
+    int n = 0;
+    if (!has_flag(s, x) && !has_flag(s, y)) return (Flag){0};
+    for (int i = 0; i < 2; i++) {
+        Flag f = flag_of(s, i ? y : x);
+        const bool flip = f.flip;
+        /* Some of one kind in the other are left out. What is left is still true. */
+        if (f.with && ((f.with == ALL) == flip) != (with == ONE_OF)) continue;
+        for (; n < 5; f = s->extra[f.next - 1]) {
+            all[n] = f;
+            all[n].not ^= flip;
+            all[n].flip = false;
+            all[n++].with = with;
+            if (!f.with || !f.next) break;
+        }
+    }
+    if (!n) return (Flag){0};
+    uint32_t used = 0; /* the extra ones that some variable has */
+    for EACH(v, s)
+        for (const Flag *f = &s->flag[v]; f->kind && f->with && f->next; f = &s->extra[f->next - 1]) used |= UINT32_C(1) << (f->next - 1);
+    all[0].next = 0;
+    for (int i = 1; i < n; i++) {
+        int at = 0;
+        while (at < EXTRAS && used >> at & 1) at++;
+        if (at < EXTRAS) used |= UINT32_C(1) << at, s->extra[at] = all[i - 1];
+        all[i].next = at < EXTRAS ? (uint8_t)(at + 1) : 0;
+    }
+    return all[n - 1];
 }
 
 /* All that follows from what is known, after ends were taken from two states. */
@@ -505,11 +598,34 @@ static int pairs(const State *a, const State *b, int (*pair)[2]) {
 /* i - j, or what the ranges of the two say about it. */
 static End apart(const State *s, int i, int j) { return least(s->d[i][j], plus(s->d[i][ZERO], s->d[ZERO][j])); }
 
+/* For a variable of b, the one of a that stands for the same, or -1. */
+static void map_vars(int (*pair)[2], int n, int *to_a) {
+    for (int v = 0; v < VARS; v++) to_a[v] = -1;
+    for (int i = 0; i < n; i++) to_a[pair[i][1]] = pair[i][0];
+}
+/* Do flag f of a and flag g of b say the same? */
+static bool same_flag(const State *a, const Flag *f, const State *b, const Flag *g, const int *to_a) {
+    for (;;) {
+        if (f->kind != g->kind || f->not != g->not || f->with != g->with || f->flip != g->flip) return false;
+        for (int i = 0; i < 2; i++) {
+            const Side *x = i ? &f->b : &f->a, *y = i ? &g->b : &g->a;
+            if (x->var < 0 || y->var < 0 || to_a[y->var] != x->var || x->plus != y->plus) return false;
+        }
+        if (!f->with || (!f->next && !g->next)) return true;
+        if (!f->next || !g->next) return false;
+        f = &a->extra[f->next - 1], g = &b->extra[g->next - 1];
+    }
+}
+
 /* Is all of b in a? */
 static bool state_covers(const State *a, const State *b, bool later) {
     if (b->dead) return true;
     if (a->dead || a->n != b->n) return false;
-    int pair[VARS][2], n = pairs(a, b, pair);
+    int pair[VARS][2], n = pairs(a, b, pair), to_a[VARS];
+    map_vars(pair, n, to_a);
+    /* What a condition says can change although all ranges stay the same. */
+    for (int i = 0; i < n; i++)
+        if (a->flag[pair[i][0]].kind && !same_flag(a, &a->flag[pair[i][0]], b, &b->flag[pair[i][1]], to_a)) return false;
     for (int i = 0; i < n; i++)
         for (int j = 0; j < n; j++)
             if (!covers(a->d[pair[i][0]][pair[j][0]], apart(b, pair[i][1], pair[j][1]), later)) return false;
@@ -538,8 +654,7 @@ static void join(Ranges *r, State *a, State *b, bool widen, int turn) {
     keep_top(r, b, a->n);
     int pair[VARS][2], n = pairs(a, b, pair);
     int to_a[VARS];
-    memset(to_a, -1, sizeof to_a);
-    for (int i = 0; i < n; i++) to_a[pair[i][1]] = pair[i][0];
+    map_vars(pair, n, to_a);
     for (int i = 0; i < n; i++) {
         int v = pair[i][0], w = pair[i][1];
         for (int j = 0; j < n; j++) {
@@ -547,20 +662,62 @@ static void join(Ranges *r, State *a, State *b, bool widen, int turn) {
             *e = widen ? widen_end(r, *e, other, turn, i == 0 || j == 0) : larger(*e, other);
         }
         Flag *f = &a->flag[v];
-        const Flag *g = &b->flag[w];
         if (!f->kind) continue;
-        bool same = f->kind == g->kind && f->not == g->not && f->a.var >= 0 && f->b.var >= 0 && g->a.var >= 0 &&
-                    g->b.var >= 0 && to_a[g->a.var] == f->a.var && to_a[g->b.var] == f->b.var &&
-                    f->a.plus == g->a.plus && f->b.plus == g->b.plus;
-        if (!same) f->kind = NOTHING;
-        f->a.hi = f->a.neg = f->b.hi = f->b.neg = none;
+        if (!same_flag(a, f, b, &b->flag[w], to_a)) f->kind = NOTHING;
+        for (;; f = &a->extra[f->next - 1]) {
+            f->a.hi = f->a.neg = f->b.hi = f->b.neg = none;
+            if (!f->with || !f->next) break;
+        }
     }
     if (widen && turn <= SMALL_TURNS) close_state(a); /* later on this could go on for ever */
 }
 
+/* The cells that a block reads without knowing them, and does it take values from below
+ * the known ones? If something else changes, there is no need to run it again. */
+#define READS_MOST 12
+typedef struct Reads {
+    int n;
+    Range at[READS_MOST];
+    bool below;
+} Reads;
+static bool touch(Range a, Range b);
+static void reads(const Ranges *r, Range at) {
+    Reads *all = &r->reads[r->root];
+    int i = 0;
+    while (i < all->n && !touch(all->at[i], at)) i++;
+    if (i == all->n && i < READS_MOST) all->at[all->n++] = at;
+    else all->at[i % READS_MOST] = both(all->at[i % READS_MOST], at);
+}
+static void run_readers(Ranges *r, const Range *at) {
+    for (uint32_t n = 0; n <= r->p->nblocks; n++) {
+        const Reads *all = &r->reads[n];
+        if (!at) r->again[n] |= all->below;
+        for (int i = 0; at && i < all->n && !r->again[n]; i++) r->again[n] = touch(all->at[i], *at);
+    }
+}
+static void run_callers(Ranges *r, uint32_t block) {
+    const uint32_t n = r->p->nblocks + 1;
+    for (uint32_t i = 0; i < n; i++) r->again[i] |= r->calls[(size_t)i * n + block];
+}
+
+/* The main program and threads have tapes of their own, and may use the same cells for
+ * other things. */
+enum { MAIN = 1, THREAD = 2 };
+static void runs_in(Ranges *r, uint32_t block, uint8_t sides) {
+    if (!(sides & ~r->sides[block])) return;
+    r->sides[block] |= sides;
+    r->changed = r->again[block] = true;
+}
+static void stores_on(Ranges *r, uint32_t i, uint8_t tapes) {
+    if (!counts(r) || !(tapes & ~r->tapes[i])) return;
+    r->tapes[i] |= tapes;
+    r->changed = true;
+    if (r->where[0][i].any) run_readers(r, &r->where[0][i]);
+}
+
 /* Adds to a range that is kept for the whole program. */
 static void keep_range(Ranges *r, Range *pair[2], uint32_t i, Range new) {
-    if (!r->final) return;
+    if (!counts(r)) return;
     Range *old = &pair[r->mode == COLLECT][i];
     if (r->mode == COLLECT) {
         *old = both(*old, new);
@@ -571,21 +728,25 @@ static void keep_range(Ranges *r, Range *pair[2], uint32_t i, Range new) {
     if (r->mode == VERIFY) return;
     if (!old->any) {
         *old = new;
-        return;
+    } else {
+        if (old->round != r->round) old->turns++, old->round = r->round;
+        old->hi = widen_end(r, old->hi, new.hi, old->turns, true);
+        old->neg = widen_end(r, old->neg, new.neg, old->turns, true);
     }
-    if (old->round != r->round) old->turns++, old->round = r->round;
-    old->hi = widen_end(r, old->hi, new.hi, old->turns, true);
-    old->neg = widen_end(r, old->neg, new.neg, old->turns, true);
+    if (pair[0] != r->where[0] && pair[0] != r->what[0]) run_readers(r, NULL);
+    else if (r->where[0][i].any) run_readers(r, &r->where[0][i]);
 }
 
 /* The same for a state, which may get changed. */
 static void keep_state(Ranges *r, State **pair[2], uint32_t n, State *new) {
-    if (!r->final || new->dead) return;
+    if (!counts(r) || new->dead) return;
     State **old = &pair[r->mode == COLLECT][n];
     if (*old) keep_top(r, new, (*old)->n);
     if (r->mode != COLLECT && *old && state_covers(*old, new, true)) return;
     if (r->mode != COLLECT) r->changed = true;
     if (r->mode == VERIFY) return;
+    if (pair[0] == r->entry[0]) r->again[n] = true;
+    else run_callers(r, n);
     if (!*old) {
         *old = new_state(new);
         (*old)->turns = 0;
@@ -616,7 +777,7 @@ static int new_var(Ranges *r, State *s) {
 }
 static void push(Ranges *r, State *s, int v) {
     s->slot[s->n++] = (uint8_t)v;
-    if (r->final && !is_small(range_of(s, v))) r->f.large = true;
+    if (counts(r) && !is_small(range_of(s, v))) r->f.large = true;
 }
 static void push_range(Ranges *r, State *s, Range range) {
     int v = new_var(r, s);
@@ -626,6 +787,7 @@ static void push_range(Ranges *r, State *s, Range range) {
 /* Makes sure that n values are known. */
 static void want(Ranges *r, State *s, int n) {
     while (s->n < n && !s->dead) {
+        r->reads[r->root].below = true;
         if (!r->below[0].any) {
             s->dead = true; /* there are none, which is an error */
             return;
@@ -654,7 +816,7 @@ static void pop(State *s) { drop(s, s->slot[--s->n]); }
 /* ------------------------------------------------------------------ */
 
 static void note(Ranges *r, uint32_t at, Fact fact, bool yes) {
-    if (!r->final) return;
+    if (!counts(r)) return;
     r->f.seen[at] |= (uint8_t)fact;
     if (!yes) r->f.bad[at] |= (uint8_t)fact;
 }
@@ -678,24 +840,29 @@ static bool touch(Range a, Range b) {
     return (is_none(a.neg) || is_none(b.hi) || low <= most(b.hi)) && (is_none(b.neg) || is_none(a.hi) || low_b <= most(a.hi));
 }
 
+/* What there can be in these cells on such a tape. */
+static Range load_from(const Ranges *r, Range at, uint8_t tapes) {
+    Range all = from_to(0, 0);
+    reads(r, at);
+    for (uint32_t i = 0; i < r->nstores + r->nheld; i++)
+        if (r->tapes[i] & tapes && r->where[0][i].any && touch(r->where[0][i], at)) all = both(all, r->what[0][i]);
+    return all;
+}
 static Range load(const Ranges *r, const State *s) {
     int c = cell_here(r, s);
-    if (c >= 0) return range_of(s, c);
-    Range mp = range_of(s, MP), all = from_to(0, 0);
-    for (uint32_t i = 0; i < r->nstores + r->nheld; i++)
-        if (r->where[0][i].any && touch(r->where[0][i], mp)) all = both(all, r->what[0][i]);
-    return all;
+    return c >= 0 ? range_of(s, c) : load_from(r, range_of(s, MP), r->sides[r->root]);
 }
 
 /* The operation uses the cell at MP. */
 static void note_cell(Ranges *r, const State *s, uint32_t at) {
-    if (!r->final) return;
+    if (!counts(r)) return;
     note(r, at, FACT_CELL, is_small(load(r, s)));
     Range mp = range_of(s, MP);
     r->f.uses[at] = both(r->f.uses[at], mp);
     bool near = !is_none(mp.hi) && !mp.hi.m && !is_none(mp.neg) && !mp.neg.m && mp.neg.k <= PPMP_BELOW;
     int64_t high = near ? mp.hi.k : INT64_MAX;
     if (high > r->f.top[at]) r->f.top[at] = high;
+    r->f.on[at] |= r->sides[r->root];
     if (!is_one(mp) || cell_here(r, s) >= 0) return;
     int i = 0;
     while (i < r->nwanted && r->wanted[i].pos != mp.hi.k) i++;
@@ -720,7 +887,8 @@ static void store(Ranges *r, State *s, uint32_t at, int v, Range range) {
     while (r->stores[i] != at) i++;
     keep_range(r, r->what, i, range);
     keep_range(r, r->where, i, mp);
-    if (r->final) {
+    stores_on(r, i, r->sides[r->root]);
+    if (counts(r)) {
         if (r->runs > r->times[i]) r->times[i] = r->runs;
         Found *f = &r->f;
         f->puts = more(f->puts, f->nputs, sizeof *f->puts);
@@ -783,13 +951,30 @@ static void came_back(Ranges *r, State *s, const State *e, bool moves, bool tape
             if (map[i] >= 0 && map[j] >= 0) s->d[map[i]][map[j]] = least(s->d[map[i]][map[j]], e->d[i][j]);
 }
 
+static void note_jump(Ranges *r, uint32_t to, int64_t runs, uint32_t nested) {
+    Found *f = &r->f;
+    f->jumps = more(f->jumps, f->njumps, sizeof *f->jumps);
+    f->jumps[f->njumps++] = (Jump){r->root, to, runs, nested, false};
+}
+
+/* Block n of the circle gets `begin` one level further down. */
+static void next_level(Ranges *r, uint32_t n, State *begin) {
+    State **next = &r->next[r->place[n]];
+    if (!r->down) { /* the way down has seen that already */
+        if (!*next || !state_covers(*next, begin, false)) r->changed = r->again[n] = true;
+        return;
+    }
+    if (!*next) *next = new_state(NULL);
+    join(r, *next, begin, false, 0);
+}
+
 static void call(Ranges *r, State *s, uint32_t at, uint32_t n) {
     const BlockEffect *e = &r->effect[n];
     const Block *b = &r->p->blocks[n - 1];
     if (e->known) want(r, s, e->takes);
     /* With too few values the block ends in an error. Before it gets there it may
      * still use cells. */
-    const bool ends = s->dead;
+    const bool ends = s->dead, tail = r->root && at + 1 == r->to;
     if (ends) make_up(r, s, e->takes);
     note(r, b->open, FACT_LEFT, e->known && top_small(s, e->takes));
 
@@ -799,12 +984,17 @@ static void call(Ranges *r, State *s, uint32_t at, uint32_t n) {
         r->from = b->open + 1, r->to = b->close;
         r->active[n] = true;
         r->nest++;
+        r->nested += !tail;
+        if (counts(r)) note_jump(r, n, 0, r->nested); /* it may become a C function too */
         walk(r, s, r->from, r->to);
+        r->nested -= !tail;
         r->nest--;
         r->active[n] = false;
         r->from = from, r->to = to;
     } else {
-        if (r->final) {
+        const bool inner = r->in_levels && r->circle[n] == r->in_levels;
+        if (inner ? r->final : counts(r)) {
+            runs_in(r, n, r->sides[r->root]);
             State *begin = new_state(s);
             begin->used &= ~r->ghosts;
             for EACH(v, begin) begin->flag[v].kind = NOTHING;
@@ -814,15 +1004,18 @@ static void call(Ranges *r, State *s, uint32_t at, uint32_t n) {
                 memmove(begin->slot, begin->slot + less, (size_t)e->takes);
                 begin->n = e->takes;
             }
-            keep_state(r, r->entry, n, begin);
+            if (inner) next_level(r, n, begin);
+            else keep_state(r, r->entry, n, begin);
             free(begin);
-            Found *f = &r->f;
-            f->jumps = more(f->jumps, f->njumps, sizeof *f->jumps);
-            f->jumps[f->njumps++] = (Jump){r->root, n, r->limited};
+        }
+        if (counts(r)) {
+            note_jump(r, n, r->limited, r->nested + !tail);
+            uint8_t *known = &r->calls[(size_t)r->root * (r->p->nblocks + 1) + n];
+            if (!*known) *known = 1, r->new_circles = true;
         }
         if (e->known) for (int i = 0; i < e->takes; i++) pop(s);
         else keep_top(r, s, 0);
-        const State *left = r->leave[0][n];
+        const State *left = inner && !r->down ? r->left[r->place[n]] : r->leave[0][n];
         if (!left) {
             s->dead = true;
             return;
@@ -839,7 +1032,7 @@ static void call_any(Ranges *r, State *s, uint32_t at, Range which) {
     if (!is_none(which.hi) && !which.hi.m && which.hi.k < last) last = which.hi.k;
     /* A number that is no block is an error, so that has to stay a call as usual. */
     uint32_t target = first == last && is_one(which) ? (uint32_t)first : UINT32_MAX;
-    if (r->final && r->f.target[at] != target) r->f.target[at] = r->f.target[at] ? UINT32_MAX : target;
+    if (counts(r) && r->f.target[at] != target) r->f.target[at] = r->f.target[at] ? UINT32_MAX : target;
     if (first == last) {
         call(r, s, at, (uint32_t)first);
         return;
@@ -854,6 +1047,103 @@ static void call_any(Ranges *r, State *s, uint32_t at, Range which) {
     copy_state(s, all);
     free(all);
     free(one);
+}
+
+static int64_t times_or_max(int64_t a, int64_t b);
+
+/* R K and D: `at` is the range of the cell they use on the main tape. That tape can be
+ * the one of the state s, or the state is that of a thread. So its cells may change here,
+ * and nothing says that they do. And what the other threads store counts at any time, which
+ * is why R does not look at what s knows. */
+static Range load_main(const Ranges *r, Range at) { return load_from(r, at, MAIN); }
+static void main_tape(Ranges *r, State *s, uint32_t at, int kind) {
+    const Range pos = range_of(s, top(s, 0));
+    if (counts(r)) {
+        const bool near = !is_none(pos.hi) && !pos.hi.m && !is_none(pos.neg) && !pos.neg.m && pos.neg.k <= PPMP_BELOW;
+        const int64_t high = near ? pos.hi.k : INT64_MAX;
+        note(r, at, FACT_CELL, is_small(load_main(r, pos)));
+        r->f.uses[at] = both(r->f.uses[at], pos);
+        if (high > r->f.top[at]) r->f.top[at] = high;
+        r->f.on[at] = MAIN;
+    }
+    pop(s);
+    if (kind == OP_MAIN_GET) {
+        const int v = new_var(r, s);
+        set_range(s, v, load_main(r, pos));
+        refine(s, v, PEAK, number(0));
+        push(r, s, v);
+        return;
+    }
+    const int v = top(s, 0);
+    const Range is = range_of(s, v);
+    /* What D stores is what was there and this. As it was stored by another one, or by
+     * a D too, that has no end if this goes up, and else it is not above the others. */
+    const End up = most(is.hi) > 0 ? is.hi : number(0), down = most(is.neg) > 0 ? is.neg : number(0);
+    const Range sum = {most(up) > 0 ? none : number(0), most(down) > 0 ? none : number(0), true, 0, 0};
+    const Range what = kind == OP_MAIN_SET ? is : sum;
+    uint32_t i = 0;
+    while (r->stores[i] != at) i++;
+    keep_range(r, r->what, i, what);
+    keep_range(r, r->where, i, pos);
+    stores_on(r, i, MAIN);
+    if (counts(r)) {
+        if (r->runs > r->times[i]) r->times[i] = r->runs;
+        Found *f = &r->f;
+        f->puts = more(f->puts, f->nputs, sizeof *f->puts);
+        f->puts[f->nputs++] = (Put){what, kind == OP_MAIN_SET ? s->d[v][PEAK] : up, r->limited, r->root, at};
+    }
+    for (int c = CELLS; c < CELLS + r->ncells && r->sides[r->root] & MAIN; c++) {
+        const int64_t cell = r->cell[c - CELLS];
+        if (!touch(pos, from_to(cell, cell))) continue;
+        const Range was = range_of(s, c);
+        forget(s, c);
+        set_range(s, c, both(was, kind == OP_MAIN_SET ? is : (Range){plus(was.hi, up), plus(was.neg, down), true, 0, 0}));
+    }
+    pop(s);
+}
+
+/* T: all threads begin with 0 in every cell, at cell 0, and with their number on a stack
+ * of their own. */
+static void threads(Ranges *r, State *s, uint32_t n) {
+    const BlockEffect *e = &r->effect[n];
+    const Range count = range_of(s, top(s, 1));
+    pop(s);
+    pop(s);
+    if (most(count.hi) <= 0) return;
+    if (counts(r)) {
+        State *begin = new_state(NULL);
+        runs_in(r, n, THREAD);
+        memset(begin, 0, offsetof(State, d));
+        begin->used = 1;
+        begin->d[ZERO][ZERO] = number(0);
+        for (int v = MP; v < CELLS + r->ncells; v++) set_range(begin, v, from_to(0, 0));
+        set_range(begin, PEAK, (Range){none, number(0), true, 0, 0});
+        const Range number_of = {is_none(count.hi) || most(count.hi) > VAL_SMALL_MAX ? number(VAL_SMALL_MAX - 1) : plus(count.hi, number(-1)),
+                                 number(0), true, 0, 0};
+        if (!e->known || e->takes) push_range(r, begin, number_of);
+        if (e->known) make_up(r, begin, e->takes);
+        note(r, r->p->blocks[n - 1].open, FACT_LEFT, e->known && top_small(begin, e->takes));
+        keep_state(r, r->entry, n, begin);
+        free(begin);
+        note_jump(r, n, is_none(count.hi) ? INT64_MAX : times_or_max(r->limited, most(count.hi)), 1);
+        r->f.jumps[r->f.njumps - 1].threads = true;
+    }
+    /* They may have stored in the cells of the program. */
+    for (int c = CELLS; c < CELLS + r->ncells; c++) {
+        const int64_t cell = r->cell[c - CELLS];
+        Range is = range_of(s, c);
+        bool any = false;
+        reads(r, from_to(cell, cell));
+        for (uint32_t i = 0; i < r->nstores; i++) {
+            const uint8_t kind = r->p->ops[r->stores[i]].kind;
+            if ((kind != OP_MAIN_SET && kind != OP_MAIN_ADD) || !r->where[0][i].any || !touch(r->where[0][i], from_to(cell, cell))) continue;
+            is = both(is, r->what[0][i]);
+            any = true;
+        }
+        if (!any) continue;
+        forget(s, c);
+        set_range(s, c, is);
+    }
 }
 
 static void branches(Ranges *r, State *s, uint32_t at) {
@@ -976,6 +1266,11 @@ static int64_t count_passes(Ranges *r, const State *in, State *head, uint32_t at
 static int64_t times_or_max(int64_t a, int64_t b) {
     int64_t n;
     return __builtin_mul_overflow(a, b, &n) ? INT64_MAX : n;
+}
+
+static int64_t plus_or_max(int64_t a, int64_t b) {
+    int64_t n;
+    return __builtin_add_overflow(a, b, &n) ? INT64_MAX : n;
 }
 
 #define PASSES_MOST 64 /* enough to halve any small number until it is 0 */
@@ -1107,6 +1402,15 @@ static void replace(Ranges *r, State *s, int n, int v) {
     push(r, s, v);
 }
 
+/* The least that n / b + b can be, for a b above 0. It falls until b is the root of n
+ * and then grows. This is what keeps Newton's method for roots above 0. */
+static int64_t least_with_quotient(int64_t n) {
+    int64_t b = 1;
+    if (n > 1000000) n = 1000000; /* it is no less for a larger one */
+    while (n / (b + 1) + b + 1 <= n / b + b) b++;
+    return n / b + b;
+}
+
 static void add(Ranges *r, State *s, uint32_t at, bool minus) {
     int x = top(s, 1), y = top(s, 0), z = new_var(r, s);
     Range b = range_of(s, y), a = range_of(s, x);
@@ -1118,6 +1422,12 @@ static void add(Ranges *r, State *s, uint32_t at, bool minus) {
         if (minus) continue;
         up[u] = least(up[u], plus(s->d[y][u], a.hi));
         down[u] = least(down[u], plus(s->d[u][y], a.neg));
+    }
+    for (int turn = 0; turn < 2 && !minus; turn++) { /* n / b + b */
+        const Flag *f = &s->flag[turn ? y : x];
+        int64_t apart_by;
+        if (f->kind == QUOTIENT && f->b.var >= 0 && is_plus(s, turn ? x : y, f->b.var, &apart_by) && apart_by == f->b.plus)
+            down[ZERO] = least(down[ZERO], number(-least_with_quotient(f->a.plus)));
     }
     if (minus) {
         up[ZERO] = least(up[ZERO], s->d[x][y]);
@@ -1131,6 +1441,7 @@ static void add(Ranges *r, State *s, uint32_t at, bool minus) {
         s->d[u][z] = down[u];
     }
     s->d[z][z] = number(0);
+    if (!minus && above(a, -1) && above(b, -1)) s->flag[z] = combine(s, x, y, ONE_OF);
     note(r, at, FACT_RESULT, is_small(range_of(s, z)));
     replace(r, s, 2, z);
 }
@@ -1140,7 +1451,7 @@ static void compare(Ranges *r, State *s, int kind) {
     int x = top(s, 1), y = top(s, 0);
     if (kind == OP_GT) x = y, y = top(s, 1);
     uint64_t gone = UINT64_C(1) << x | UINT64_C(1) << y;
-    Flag f = {kind == OP_EQ ? SAME : LESS, false, side_of(s, x, gone), side_of(s, y, gone)};
+    Flag f = {.kind = kind == OP_EQ ? SAME : LESS, .a = side_of(s, x, gone), .b = side_of(s, y, gone)};
     int64_t up = most(s->d[x][y]), down = most(s->d[y][x]);
     int yes = -1;
     if (kind == OP_EQ) yes = up < 0 || down < 0 ? 0 : up == 0 && down == 0 ? 1 : -1;
@@ -1156,6 +1467,16 @@ static bool makes(uint8_t kind) {
            kind == OP_GET || kind == OP_WHERE;
 }
 
+/* An `I`. The texts it gives are as long as the program says, but those that the system
+ * has are not known. They are short, such as what getenv gives. */
+static void answers(Ranges *r, const State *s, uint32_t at) {
+    const PpmpSystem f = program_system(r->p, at);
+    int64_t bytes = 1000, *all = &r->f.answers[r->root];
+    for (int k = 0; k < f.count; k++) /* the last one is right below the text */
+        if (f.takes[k] == 'b') bytes = plus_or_max(bytes, k < f.count - s->n + 1 ? INT64_MAX : most(range_of(s, top(s, f.count - k)).hi));
+    *all = plus_or_max(*all, times_or_max(bytes, r->limited));
+}
+
 static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
     const Program *p = r->p;
     for (uint32_t i = from; i < to && !s->dead; i++) {
@@ -1169,7 +1490,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
         Range x = {0}, y = {0};
         if (s->n > 0) y = range_of(s, top(s, 0));
         if (s->n > 1) x = range_of(s, top(s, 1));
-        if (r->final && makes(op->kind) && op_info[op->kind].pops == 2) r->f.with[i] = both(r->f.with[i], y);
+        if (counts(r) && makes(op->kind) && op_info[op->kind].pops == 2) r->f.with[i] = both(r->f.with[i], y);
         switch ((OpKind)op->kind) {
         case OP_PUSH: {
             Val v = p->lits[op->arg];
@@ -1194,7 +1515,13 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             note(r, i, FACT_RESULT, is_small(z));
             if (op->kind == OP_DIV) note(r, i, FACT_ABOVE, above(y, 0)), note(r, i, FACT_NATURAL, above(x, -1));
             int v = new_var(r, s);
+            Side by = side_of(s, top(s, 0), 0);
+            Flag f = {0};
+            if (op->kind != OP_DIV && op->kind != OP_XOR) f = combine(s, top(s, 1), top(s, 0), op->kind == OP_OR ? ONE_OF : ALL);
             set_range(s, v, z);
+            s->flag[v] = f;
+            if (op->kind == OP_DIV && above(y, 0) && above(x, 0) && by.var >= 0)
+                s->flag[v] = (Flag){.kind = QUOTIENT, .a = {-1, -most(x.neg), none, none}, .b = by};
             replace(r, s, 2, v);
             break;
         }
@@ -1205,7 +1532,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             if (above(x, -1) && !is_none(x.hi) && above(y, 0) && most(x.hi) < -y.neg.k) set_plus(s, v, top(s, 1), 0);
             else {
                 int was = top(s, 1);
-                Flag f = {BROKEN, false, side_of(s, was, UINT64_C(1) << top(s, 0)), {ZERO, 0, number(0), number(0)}};
+                Flag f = {.kind = BROKEN, .a = side_of(s, was, UINT64_C(1) << top(s, 0)), .b = {ZERO, 0, number(0), number(0)}};
                 set_range(s, v, range_mod(x, y));
                 f.b.plus = is_one(y) ? y.hi.k : 0;
                 if (f.b.plus > 0 && f.b.plus < M_LEAST) s->flag[v] = f;
@@ -1226,8 +1553,8 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             new_var(r, s); /* makes room, before f names variables */
             int was = top(s, 0);
             Flag f = s->flag[was];
-            if (f.kind) f.not = !f.not;
-            else f = (Flag){SAME, false, side_of(s, was, 0), {ZERO, 0, number(0), number(0)}};
+            if (f.kind && f.kind != QUOTIENT) f.flip = !f.flip;
+            else f = (Flag){.kind = SAME, .a = side_of(s, was, 0), .b = {ZERO, 0, number(0), number(0)}};
             bool is_0 = most(y.hi) == 0 && most(y.neg) == 0, never = above(y, 0) || most(y.hi) < 0;
             pop(s);
             for (int j = 0; j < 2; j++) { /* that may have been one side */
@@ -1288,8 +1615,8 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             Range mp = range_of(s, MP), to_end = mp;
             if (most(y.hi) > 0) to_end.hi = plus(mp.hi, y.hi);
             if (most(y.neg) > 0) to_end.neg = plus(mp.neg, y.neg);
-            r->f.clears |= r->final && most(size(y)) > CLEAR_MOST;
-            if (r->final) r->f.uses[i] = both(r->f.uses[i], to_end);
+            r->f.clears |= counts(r) && most(size(y)) > CLEAR_MOST;
+            if (counts(r)) r->f.uses[i] = both(r->f.uses[i], to_end);
             pop(s);
             for (int c = CELLS; c < CELLS + r->ncells; c++) {
                 int64_t pos = r->cell[c - CELLS];
@@ -1384,14 +1711,19 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
         case OP_PRINT_CELL: note_cell(r, s, i); break;
         case OP_FIXED: pop(s); pop(s); break;
         case OP_SYSTEM:
+            if (counts(r)) answers(r, s, i);
             for (unsigned k = 0; k < op_pops(op); k++) pop(s);
             for (unsigned k = 0; k < op_pushes(op); k++) push_range(r, s, anything);
             break;
+        case OP_MAIN_GET:
+        case OP_MAIN_SET:
+        case OP_MAIN_ADD: main_tape(r, s, i, op->kind); break;
+        case OP_THREADS: threads(r, s, op->arg); break;
         case OP_WRITE:
         case OP_PRINT: pop(s); break;
         case OP_RETURN: case OP_LOOP_END: case OP_MLOOP_END: case OP_KINDS: break;
         }
-        if (r->final && makes(op->kind) && !s->dead) r->f.made[i] = both(r->f.made[i], range_of(s, top(s, 0)));
+        if (counts(r) && makes(op->kind) && !s->dead) r->f.made[i] = both(r->f.made[i], range_of(s, top(s, 0)));
     }
 }
 
@@ -1443,8 +1775,116 @@ static void first_state(Ranges *r, State *s) {
     for (size_t i = rt->sp > SLOTS ? rt->sp - SLOTS : 0; i < rt->sp; i++) push_range(r, s, range_of_val(rt->stack[i]));
 }
 
-/* Runs every block that is called on all it can get. */
-static void run_all(Ranges *r) {
+/* Runs block n from s, and then s is what it leaves. */
+static void run_block(Ranges *r, State *s, uint32_t n) {
+    const Program *p = r->p;
+    r->from = n ? p->blocks[n - 1].open + 1 : 0;
+    r->to = n ? p->blocks[n - 1].close : p->nops;
+    r->runs = r->limited = 1;
+    r->root = n;
+    r->active[n] = true;
+    walk(r, s, n || !r->start ? r->from : r->start->at, r->to);
+    r->active[n] = false;
+    if (!n || s->dead) return;
+    const BlockEffect *e = &r->effect[n];
+    if (e->known) {
+        want(r, s, e->leaves);
+        if (s->n > e->leaves) r->failed = true; /* does not happen */
+    }
+    for EACH(v, s) s->flag[v].kind = NOTHING;
+}
+
+/* Runs the blocks of a circle level by level. Returns false if that takes too long
+ * or does not come to an end, and then nothing was kept. */
+static bool run_levels(Ranges *r, uint32_t circle) {
+    uint32_t block[CIRCLE_MOST];
+    int n = 0, levels = 0;
+    for (uint32_t b = circle; b <= r->p->nblocks; b++)
+        if (r->circle[b] == circle) block[n++] = b;
+    State *(*in)[CIRCLE_MOST] = get(LEVELS_MOST + 2, sizeof *in), *(*out)[CIRCLE_MOST] = get(LEVELS_MOST + 2, sizeof *out);
+    bool any = false;
+    for (int i = 0; i < n; i++)
+        if (r->entry[0][block[i]]) in[0][i] = new_state(r->entry[0][block[i]]), any = true;
+    const int64_t work = r->work, limit = r->limit;
+    State *s = new_state(NULL);
+    r->in_levels = circle;
+    r->limit = work + r->level_work;
+    r->down = true;
+    for (; any && levels <= LEVELS_MOST && !r->failed; levels++) {
+        r->next = in[levels + 1];
+        any = false;
+        bool same = true; /* a level that gets all that the one above it got goes on for ever */
+        for (int i = 0; i < n; i++) {
+            if (!in[levels][i]) continue;
+            copy_state(s, in[levels][i]);
+            run_block(r, s, block[i]);
+        }
+        for (int i = 0; i < n; i++) {
+            any |= r->next[i] != NULL;
+            same &= !in[levels][i] || (r->next[i] && state_covers(r->next[i], in[levels][i], false));
+        }
+        if (same) break;
+    }
+    r->down = false;
+    bool good = !any && !r->failed;
+    for (int k = levels; good && k-- > 0;) {
+        r->next = in[k + 1], r->left = out[k + 1];
+        for (int i = 0; i < n; i++) {
+            if (!in[k][i]) continue;
+            copy_state(s, in[k][i]);
+            run_block(r, s, block[i]);
+            if (r->failed) break;
+            if (!s->dead) out[k][i] = new_state(s);
+            keep_state(r, r->leave, block[i], s);
+        }
+        good = !r->failed;
+    }
+    for (int i = 0; i < n; i++) r->f.levels[block[i]] = levels;
+    r->failed = false;
+    r->in_levels = 0;
+    r->level_work -= r->work - work;
+    r->work = work, r->limit = limit;
+    free(s);
+    for (int k = 0; k <= LEVELS_MOST + 1; k++)
+        for (int i = 0; i < n; i++) free(in[k][i]), free(out[k][i]);
+    free(in);
+    free(out);
+    return good;
+}
+
+/* Finds the circles, from all calls that were seen so far. */
+static void find_circles(Ranges *r) {
+    const uint32_t n = r->p->nblocks + 1;
+    uint32_t *way = get(n, sizeof *way);
+    uint8_t *seen = get(n, 1), *there = get(n, 1);
+    memset(r->circle, 0, n * sizeof *r->circle);
+    for (uint32_t b = 1; b < n; b++) {
+        if (r->circle[b]) continue;
+        /* All that b gets to, and then all of those that get to b. */
+        for (int back = 0; back < 2; back++) {
+            uint8_t *set = back ? there : seen;
+            uint32_t count = 0;
+            memset(set, 0, n);
+            way[count++] = b;
+            for (uint32_t i = 0; i < count; i++)
+                for (uint32_t c = 1; c < n; c++)
+                    if (!set[c] && r->calls[back ? (size_t)c * n + way[i] : (size_t)way[i] * n + c]) set[c] = 1, way[count++] = c;
+        }
+        uint32_t in = 0;
+        for (uint32_t c = b; c < n; c++)
+            if (seen[c] && there[c]) r->circle[c] = b, r->place[c] = (uint8_t)in++;
+        if (in > CIRCLE_MOST) r->no_levels[b] = true;
+    }
+    free(way);
+    free(seen);
+    free(there);
+}
+
+/* Runs every block that is called on all it can get. Without `all`, only those that can
+ * come to something else than the last time. Then r->f is not for the whole program, unless
+ * that is all of them. Returns if it is. */
+static bool run_all(Ranges *r, bool all) {
+    bool left_out = false;
     const Program *p = r->p;
     r->round++;
     r->changed = r->f.large = r->f.clears = false;
@@ -1455,34 +1895,42 @@ static void run_all(Ranges *r) {
     memset(r->f.uses, 0, p->nops * sizeof *r->f.uses);
     memset(r->f.made, 0, p->nops * sizeof *r->f.made);
     memset(r->f.with, 0, p->nops * sizeof *r->f.with);
+    memset(r->f.levels, 0, (p->nblocks + 1) * sizeof *r->f.levels);
     for (uint32_t i = 0; i < p->nops; i++) r->f.top[i] = INT64_MIN;
+    memset(r->f.on, 0, p->nops);
+    memset(r->f.answers, 0, (p->nblocks + 1) * sizeof *r->f.answers);
     r->final = true;
     State *s = new_state(NULL);
     for (uint32_t n = 0; n <= p->nblocks && !r->failed; n++) {
-        r->from = 0, r->to = p->nops;
-        r->runs = r->limited = 1;
-        r->root = n;
-        if (n) {
-            if (!r->entry[0][n]) continue;
-            copy_state(s, r->entry[0][n]);
-            r->from = p->blocks[n - 1].open + 1;
-            r->to = p->blocks[n - 1].close;
-        } else {
-            first_state(r, s);
+        const uint32_t circle = r->circle[n];
+        if (circle && !r->no_levels[circle]) {
+            bool again = all;
+            if (n > circle) continue;
+            for (uint32_t b = n; b <= p->nblocks; b++)
+                if (r->circle[b] == circle) again |= r->again[b], r->again[b] = false;
+            left_out |= !again;
+            if (!again) continue;
+            const bool same = !r->changed;
+            if (run_levels(r, circle)) {
+                /* It should not find other calls on the way up for long. */
+                if (same && r->changed && r->mode == WIDEN && ++r->tries[circle] > 20) r->no_levels[circle] = true;
+                continue;
+            }
+            r->no_levels[circle] = r->changed = true;
+            if (r->mode != WIDEN) r->failed = true;
+            continue;
         }
-        r->active[n] = true;
-        walk(r, s, n || !r->start ? r->from : r->start->at, r->to);
-        r->active[n] = false;
-        if (!n || s->dead) continue;
-        const BlockEffect *e = &r->effect[n];
-        if (e->known) {
-            want(r, s, e->leaves);
-            if (s->n > e->leaves) r->failed = true; /* does not happen */
-        }
-        for EACH(v, s) s->flag[v].kind = NOTHING;
-        keep_state(r, r->leave, n, s);
+        if (n && !r->entry[0][n]) continue;
+        left_out |= !all && !r->again[n];
+        if (!all && !r->again[n]) continue;
+        r->again[n] = false;
+        if (n) copy_state(s, r->entry[0][n]);
+        else first_state(r, s);
+        run_block(r, s, n);
+        if (n && !s->dead) keep_state(r, r->leave, n, s);
     }
     free(s);
+    return !left_out;
 }
 
 static void start_over(Ranges *r, int which) {
@@ -1495,6 +1943,7 @@ static void start_over(Ranges *r, int which) {
     memset(r->what[which], 0, (r->nstores + 1) * sizeof(Range));
     r->below[which] = (Range){0};
     keep_start(r, which);
+    if (!which) memset(r->again, true, ((size_t)r->p->nblocks + 1) * sizeof *r->again);
 }
 
 /* Picks the cells that states know: those that the program goes to most. */
@@ -1572,12 +2021,14 @@ static int64_t window_limit(const Ranges *r) {
 }
 
 static Found new_found(const Program *p) {
-    return (Found){.seen = get(p->nops, 1), .bad = get(p->nops, 1), .top = get(p->nops, sizeof(int64_t)),
+    return (Found){.seen = get(p->nops, 1), .bad = get(p->nops, 1), .top = get(p->nops, sizeof(int64_t)), .on = get(p->nops, 1),
                    .target = get(p->nops, sizeof(uint32_t)), .uses = get(p->nops, sizeof(Range)),
-                   .made = get(p->nops, sizeof(Range)), .with = get(p->nops, sizeof(Range))};
+                   .made = get(p->nops, sizeof(Range)), .with = get(p->nops, sizeof(Range)),
+                   .levels = get((size_t)p->nblocks + 1, sizeof(int)), .answers = get((size_t)p->nblocks + 1, sizeof(int64_t))};
 }
 static void free_found(Found *f) {
-    free(f->seen), free(f->bad), free(f->top), free(f->target), free(f->uses), free(f->made), free(f->with), free(f->puts), free(f->jumps);
+    free(f->seen), free(f->bad), free(f->top), free(f->on), free(f->target), free(f->uses), free(f->made), free(f->with), free(f->puts), free(f->jumps);
+    free(f->levels), free(f->answers);
 }
 
 /* How often is each block called in all? Those that call themselves, also by way
@@ -1606,10 +2057,53 @@ static int64_t *count_calls(const Ranges *r) {
     return calls;
 }
 
+/* How many calls can be waiting when a block begins? */
+static void find_depths(Ranges *r) {
+    const uint32_t n = r->p->nblocks;
+    int64_t *longest = get((size_t)n + 1, sizeof *longest); /* a call inside each circle, */
+    int64_t *inside = get((size_t)n + 1, sizeof *inside); /* and all of them that can wait */
+    if (r->failed) memset(r->f.levels, 0, ((size_t)n + 1) * sizeof *r->f.levels), r->f.njumps = 0;
+    for (uint32_t i = 0; i < r->f.njumps; i++) {
+        const Jump *j = &r->f.jumps[i];
+        const uint32_t circle = r->circle[j->to];
+        if (j->runs && !j->threads && circle && r->circle[j->from] == circle && j->nested > longest[circle]) longest[circle] = j->nested;
+    }
+    for (uint32_t b = 1; b <= n; b++)
+        if (r->circle[b] == b) inside[b] = !longest[b] ? 0 : r->f.levels[b] ? times_or_max(longest[b], r->f.levels[b]) : INT64_MAX;
+    /* A way that goes through no circle twice is no longer than n. */
+    for (uint32_t b = 0; b <= n; b++) r->depth[b] = r->failed && b ? INT64_MAX : inside[r->circle[b]];
+    for (bool again = true; again;) {
+        again = false;
+        for (uint32_t i = 0; i < r->f.njumps; i++) {
+            const Jump *j = &r->f.jumps[i];
+            const uint32_t to = r->circle[j->to];
+            int64_t depth;
+            if (!j->runs) continue;
+            if (j->threads) depth = plus_or_max(1, inside[to]);
+            else if ((to && to == r->circle[j->from]) || r->depth[j->from] == INT64_MAX) depth = r->depth[j->from];
+            else depth = plus_or_max(r->depth[j->from], plus_or_max(j->nested, inside[to]));
+            if (depth > r->depth[j->to]) r->depth[j->to] = depth, again = true;
+        }
+    }
+    /* What a block calls that was walked right where it stands counted for the block
+     * around it, so its own depth goes no further. */
+    int64_t *own = get((size_t)n + 1, sizeof *own);
+    memcpy(own, r->depth, ((size_t)n + 1) * sizeof *own);
+    for (uint32_t i = 0; i < r->f.njumps; i++) {
+        const Jump *j = &r->f.jumps[i];
+        const int64_t depth = plus_or_max(own[j->from], j->nested);
+        if (!j->runs && depth > r->depth[j->to]) r->depth[j->to] = depth;
+    }
+    free(own);
+    free(longest);
+    free(inside);
+}
+
 /* Finds the cells that can be C variables. */
 static bool uses_a_cell(uint8_t kind) {
     return kind == OP_GET || kind == OP_SET || kind == OP_CLEAR || kind == OP_MOVE_CELL || kind == OP_MLOOP_END ||
-           kind == OP_WRITE_CELL || kind == OP_PRINT_CELL || kind == OP_LINE_CELL || kind == OP_NUMBER_CELL;
+           kind == OP_WRITE_CELL || kind == OP_PRINT_CELL || kind == OP_LINE_CELL || kind == OP_NUMBER_CELL ||
+           (kind >= OP_MAIN_GET && kind <= OP_MAIN_ADD);
 }
 static void find_own(Ranges *r) {
     const Program *p = r->p;
@@ -1629,7 +2123,7 @@ static void find_own(Ranges *r) {
             if (r->where[0][k].any && touch(r->where[0][k], at)) good = is_small(r->what[0][k]);
         if (!good) continue;
         r->own[r->nown++] = at.hi.k;
-        for (uint32_t k = i; k < p->nops; k++)
+        for (uint32_t k = 0; k < p->nops; k++) /* the end of a loop can come before the first g or s */
             if (uses_a_cell(p->ops[k].kind) && r->f.uses[k].any && touch(r->f.uses[k], at)) r->owner[k] = (uint8_t)r->nown;
     }
 }
@@ -1705,14 +2199,26 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
     r->start = start;
     r->effect = effect;
     r->f = new_found(p);
+    r->sides = get((size_t)p->nblocks + 1, 1);
+    r->tapes = get((size_t)p->nops + 1 + HELD_MOST, 1);
+    r->sides[0] = MAIN;
+    r->reads = get((size_t)p->nblocks + 1, sizeof *r->reads);
+    r->again = get((size_t)p->nblocks + 1, sizeof *r->again);
     r->times = get((size_t)p->nops + 1 + HELD_MOST, sizeof *r->times);
     r->owner = get((size_t)p->nops + 1, sizeof *r->owner);
     r->active = get((size_t)p->nblocks + 1, 1);
+    r->depth = get((size_t)p->nblocks + 1, sizeof *r->depth);
+    r->circle = get((size_t)p->nblocks + 1, sizeof *r->circle);
+    r->place = get((size_t)p->nblocks + 1, 1);
+    r->no_levels = get((size_t)p->nblocks + 1, 1);
+    r->tries = get((size_t)p->nblocks + 1, 1);
     r->stores = get((size_t)p->nops + 1, sizeof *r->stores);
     for (uint32_t i = 0; i < p->nops; i++) {
         uint8_t kind = p->ops[i].kind;
-        if (kind == OP_SET || kind == OP_LINE_CELL || kind == OP_NUMBER_CELL) r->stores[r->nstores++] = i;
+        if (kind == OP_SET || kind == OP_LINE_CELL || kind == OP_NUMBER_CELL || kind == OP_MAIN_SET || kind == OP_MAIN_ADD)
+            r->stores[r->nstores++] = i;
     }
+    memset(r->tapes + r->nstores, MAIN, HELD_MOST);
     for (int k = 0; k < 2; k++) {
         r->entry[k] = get((size_t)p->nblocks + 1, sizeof(State *));
         r->leave[k] = get((size_t)p->nblocks + 1, sizeof(State *));
@@ -1720,17 +2226,30 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
         r->what[k] = get((size_t)r->nstores + 1 + HELD_MOST, sizeof(Range));
         keep_start(r, k);
     }
-    r->limit = 300000;
+    r->limit = 500000;
     r->spare = 150000;
+    r->level_work = 60000;
     r->failed = p->nblocks > 400 || p->nops > 20000;
+    r->calls = get(r->failed ? 1 : ((size_t)p->nblocks + 1) * (p->nblocks + 1), 1);
     find_ends(r);
     find_cells(r);
 
-    bool again = true;
+    bool again = true, all = true;
     for (int round = 0; again && !r->failed; round++) {
-        if (round > 60) r->failed = true;
-        run_all(r);
-        again = r->changed;
+        if (round > 200) r->failed = true; /* most are about a few blocks, and r->limit is for the work */
+        all = run_all(r, all);
+        again = r->changed || !all; /* the last one is about the whole program */
+        all = true;
+        for (uint32_t n = 0; n <= p->nblocks; n++) all &= !r->again[n] || (n && !r->entry[0][n]);
+        if (r->new_circles) {
+            /* What a circle gets from outside of it is kept apart from the calls in it. */
+            uint32_t *was = r->circle;
+            r->new_circles = false;
+            r->circle = get((size_t)p->nblocks + 1, sizeof *r->circle);
+            find_circles(r);
+            if (memcmp(was, r->circle, ((size_t)p->nblocks + 1) * sizeof *was)) start_over(r, 0), again = true;
+            free(was);
+        }
         if (round == 0 && r->nwanted && r->ncells < MAX_CELLS) {
             /* It gets to more fixed cells than one can see from its text. */
             pick_cells(r);
@@ -1745,10 +2264,10 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
         Found before = r->f;
         r->f = new_found(p);
         r->mode = COLLECT;
-        run_all(r);
+        run_all(r, true);
         exchange(r);
         r->mode = VERIFY;
-        if (!r->failed) run_all(r);
+        if (!r->failed) run_all(r, true);
         if (r->failed || r->changed) {
             free_found(&r->f);
             r->f = before;
@@ -1762,12 +2281,16 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
     if (r->failed) memset(r->f.seen, 0, p->nops);
     find_own(r);
     find_cell_bits(r);
+    find_depths(r);
 
-    int64_t most_used = -PPMP_BELOW, limit = window_limit(r);
-    for (uint32_t i = 0; i < p->nops; i++)
-        if ((r->f.seen[i] & FACT_CELL) && r->f.top[i] >= most_used && r->f.top[i] < limit)
-            most_used = r->f.top[i] > 0 ? r->f.top[i] : 0;
-    if (!r->failed && !r->f.clears) r->window = most_used < 0 ? 0 : (uint32_t)most_used + 1;
+    const int64_t limit = window_limit(r);
+    for (int thread = 0; thread < 2 && !r->failed && !r->f.clears; thread++) {
+        int64_t most_used = -PPMP_BELOW;
+        for (uint32_t i = 0; i < p->nops; i++)
+            if ((r->f.seen[i] & FACT_CELL) && r->f.on[i] & (thread ? THREAD : MAIN) && r->f.top[i] >= most_used && r->f.top[i] < limit)
+                most_used = r->f.top[i] > 0 ? r->f.top[i] : 0;
+        r->window[thread] = most_used < 0 ? 0 : (uint32_t)most_used + 1;
+    }
     return r;
 }
 
@@ -1777,7 +2300,8 @@ void ranges_free(Ranges *r) {
         free(r->entry[k]), free(r->leave[k]), free(r->where[k]), free(r->what[k]);
     }
     free_found(&r->f);
-    free(r->active), free(r->owner), free(r->times), free(r->stores), free(r->ends);
+    free(r->reads), free(r->again), free(r->sides), free(r->tapes), free(r->calls), free(r->circle), free(r->place), free(r->no_levels), free(r->tries);
+    free(r->active), free(r->depth), free(r->owner), free(r->times), free(r->stores), free(r->ends);
     free(r);
 }
 
@@ -1793,9 +2317,23 @@ static bool always(const Ranges *r, Range x, int64_t *n) {
 bool ranges_always(const Ranges *r, uint32_t at, int64_t *n) { return always(r, r->f.made[at], n); }
 bool ranges_always_with(const Ranges *r, uint32_t at, int64_t *n) { return always(r, r->f.with[at], n); }
 bool ranges_in_window(const Ranges *r, uint32_t at) {
-    return !r->failed && (r->f.seen[at] & FACT_CELL) && r->f.top[at] < (int64_t)r->window;
+    if (r->failed || !(r->f.seen[at] & FACT_CELL)) return false;
+    for (int thread = 0; thread < 2; thread++)
+        if (r->f.on[at] & (thread ? THREAD : MAIN) && (!r->window[thread] || r->f.top[at] >= (int64_t)r->window[thread])) return false;
+    return true;
 }
-uint32_t ranges_window(const Ranges *r) { return r->window; }
+bool ranges_window_is_there(const Ranges *r, uint32_t at) {
+    return !(r->f.on[at] & MAIN && r->window[0] > PPMP_SURE) && !(r->f.on[at] & THREAD && r->window[1] > PPMP_SURE);
+}
+uint32_t ranges_window(const Ranges *r, bool thread) { return r->window[thread]; }
+int64_t ranges_answers(const Ranges *r) {
+    if (r->failed) return INT64_MAX;
+    int64_t all = 0, *calls = count_calls(r);
+    for (uint32_t b = 0; b <= r->p->nblocks; b++)
+        if (r->f.answers[b]) all = plus_or_max(all, times_or_max(calls[b], r->f.answers[b]));
+    free(calls);
+    return all;
+}
 bool ranges_all_small(const Ranges *r) { return !r->failed && !r->f.large; }
 uint32_t ranges_target(const Ranges *r, uint32_t at) {
     return r->failed || r->f.target[at] == UINT32_MAX ? 0 : r->f.target[at];
@@ -1817,5 +2355,40 @@ OwnName ranges_name(const Ranges *r, uint32_t at) {
     int64_t cell;
     return ranges_own(r, at, &cell) ? ranges_cell_name(cell) : (OwnName){""};
 }
+void ranges_stored_by(const Ranges *r, uint32_t block, int64_t *low, int64_t *high) {
+    *low = INT64_MIN, *high = INT64_MAX;
+    if (!r || r->failed) return;
+    const Program *p = r->p;
+    uint8_t *reached = get((size_t)p->nblocks + 1, 1);
+    reached[block] = 1;
+    for (bool again = true; again;) {
+        again = false;
+        for (uint32_t i = 0; i < r->f.njumps; i++) {
+            const Jump *j = &r->f.jumps[i];
+            if (reached[j->from] && !reached[j->to]) reached[j->to] = 1, again = true;
+        }
+    }
+    Range all = {0};
+    uint32_t next = 0;
+    int64_t own;
+    uint32_t *around = get((size_t)p->nblocks + 1, sizeof *around); /* the blocks that operation i stands in */
+    int n = 0;
+    for (uint32_t i = 0; i < p->nops && next < r->nstores; i++) {
+        const Op *op = &p->ops[i];
+        if (op->kind == OP_BLOCK) around[n++] = op->arg;
+        if (op->kind == OP_RETURN) n--;
+        if (r->stores[next] != i) continue;
+        const Range where = r->where[0][next++];
+        if (n && reached[around[n - 1]] && where.any && op->kind != OP_MAIN_SET && op->kind != OP_MAIN_ADD && !ranges_own(r, i, &own)) all = both(all, where);
+    }
+    free(around);
+    free(reached);
+    if (!all.any) *low = 0, *high = -1;
+    else {
+        if (!is_none(all.neg)) *low = -most(all.neg);
+        if (!is_none(all.hi)) *high = most(all.hi);
+    }
+}
+int64_t ranges_depth(const Ranges *r, uint32_t block) { return r->depth[block]; }
 int ranges_cell_bits(const Ranges *r) { return r->cell_bits; }
 void ranges_cells(const Ranges *r, int64_t *low, int64_t *high) { *low = r->cell_low, *high = r->cell_high; }

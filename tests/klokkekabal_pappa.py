@@ -4,9 +4,9 @@
     python3 tests/klokkekabal_pappa.py [seeds]
 
 This one is written from the rules of the game, without any of what makes the example fast.
-For each seed both must print the same, interpreted and compiled. The example plays a
-hundred million decks, which takes too long here, so this plays fewer. One more deck lies in
-order, since no other one ever comes out.
+For each seed both must print the same, interpreted and compiled with one thread at a time
+and with many. The example plays a hundred million decks, which takes too long here, so this
+plays fewer. One more deck lies in order, since no other one ever comes out.
 """
 import concurrent.futures
 import math
@@ -19,7 +19,8 @@ import tempfile
 from klokkekabal import PPMP, ROOT, Random
 
 SOURCE = os.path.join(ROOT, "examples", "klokkekabal_pappa.ppmp")
-DECKS = 2000
+SIZES = 3, 13, 50  # rounds, threads in each and decks for each thread
+WORD = 2**64 - 1
 LOW = 2**62 - 1
 # One random number is enough for the cards from the first one down to the second one.
 PARTS = [(51, 43), (42, 32), (31, 19), (18, 1)]
@@ -69,23 +70,33 @@ def play(deck):
     return points
 
 
-def game(seed, decks, shuffled=True):
-    shuffler, deck, best, out, count = Shuffler(seed), [i % 13 + 1 for i in range(52)], 0, [], [0] * 53
-    for _ in range(decks):
-        if shuffled:
-            shuffler.shuffle(deck)
-        points = play(deck)
-        count[points] += 1
-        if points > best:
-            best = points
-            lines = [deck[:14], deck[14:27], deck[27:40], deck[40:]]
-            cards = ",\n\t".join(",".join(map(str, line)) for line in lines)
-            out.append(f"0: max poeng:      {points}\nint [] testStokk = {{{cards}}};\n")
+def threads(rng, n):
+    """What the random numbers of each thread begin with, see ppmp_thread_rng."""
+    seed = rng.draw()
+    return [Random(seed ^ i * 0xD6E8FEB86659FD93 & WORD).draw() for i in range(n)]
+
+
+def game(seed, sizes, shuffled=True):
+    rounds, players, each = sizes
+    main, best, out, count = Random(seed), 0, [], [0] * 53
+    for own_seed in [s for _ in range(rounds) for s in threads(main, players)]:
+        shuffler, deck = Shuffler(own_seed), [i % 13 + 1 for i in range(52)]
+        for _ in range(each):
+            if shuffled:
+                shuffler.shuffle(deck)
+            points = play(deck)
+            count[points] += 1
+            if points > best:
+                best = points
+                lines = [deck[:14], deck[14:27], deck[27:40], deck[40:]]
+                cards = ",\n\t".join(",".join(map(str, line)) for line in lines)
+                out.append(f"0: max poeng:      {points}\nint [] testStokk = {{{cards}}};\n")
     out.append("\n")
+    decks = math.prod(sizes)
     for points in range(53):
         share = (2 * count[points] * 10**10 + decks) // (2 * decks)
         out.append(f"{points}\t{count[points]}\t{share // 10**10}.{share % 10**10:010}\t{decks}\n")
-    out.append("\nKjøring:           0\nAntall trader:     1\n")
+    out.append(f"\nKjøring:           0\nAntall trader:     {players}\n")
     return "".join(out).encode()
 
 
@@ -94,9 +105,12 @@ def main():
     with open(SOURCE) as file:
         source = file.read()
 
-    def changed(decks, play="'shuffle 'play"):
-        text, found = re.subn(r":\d+<\n\] 'table", f":{decks}<\n] 'table", source)
-        assert found == text.count("1+ 'shuffle 'play") == 1
+    def changed(sizes, play="'shuffle 'play"):
+        text = source
+        for name, n in zip(("rounds", "threads", "decks"), sizes):
+            text, found = re.subn(rf"'{name}\{{\d+\}}", f"'{name}{{{n}}}", text)
+            assert found == 1
+        assert text.count("1+ 'shuffle 'play") == 1
         return text.replace("1+ 'shuffle 'play", "1+ " + play)
 
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(4) as pool:
@@ -106,17 +120,17 @@ def main():
             with open(path + ".ppmp", "w") as file:
                 file.write(text)
             subprocess.run([PPMP, "build", path + ".ppmp", "-o", path], check=True)
-            return [PPMP, "run", path + ".ppmp"], [path]
+            return [PPMP, "run", path + ".ppmp"], [path], [path, "--threads", "1"]
 
         def check(commands, seed, want):
             return [seed for command in commands
                     if subprocess.run(command + ["--seed", str(seed)], capture_output=True, timeout=60).stdout != want]
 
-        fewer = programs("fewer", changed(DECKS))
-        wrong = [seed for bad in pool.map(lambda seed: check(fewer, seed, game(seed, DECKS)), range(seeds)) for seed in bad]
-        want = game(0, 3, shuffled=False)
+        fewer = programs("fewer", changed(SIZES))
+        wrong = [seed for bad in pool.map(lambda seed: check(fewer, seed, game(seed, SIZES)), range(seeds)) for seed in bad]
+        want = game(0, (2, 3, 4), shuffled=False)
         assert b"max poeng:      52" in want
-        comes_out = not check(programs("in_order", changed(3, "'play")), 0, want)
+        comes_out = not check(programs("in_order", changed((2, 3, 4), "'play")), 0, want)
     print(f"klokkekabal_pappa: {seeds} seeds, {len(wrong)} wrong" + (f", such as {wrong[0]}" if wrong else "")
           + ("" if comes_out else ", and the deck in order is wrong"))
     sys.exit(bool(wrong) or not comes_out)

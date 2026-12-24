@@ -356,19 +356,58 @@ def run(cmd, some=0):
         return None if child.returncode == -9 else (out.read(), err.read(), child.returncode)
 
 
+def with_calls(rng, text, file):
+    """Calls the system here and there, and each time the file gets one more line. They
+    change nothing for the program, but making one twice shows in the file."""
+    places, quoted, note, before = [], False, False, ""
+    for i, c in enumerate(text):
+        if note:
+            note = c != "\n"
+        elif quoted:
+            quoted = c != '"' or before == "\\"
+        elif c == '"':
+            quoted = True
+        elif c == "#":
+            note = True
+        elif c in "$]" and "'" not in text:
+            places.append(i + 1)
+        before = "" if before == "\\" else c
+    text += "\n"
+    places = rng.sample(places, min(len(places), rng.randint(0, 3))) + [0, len(text)]
+    for n, i in enumerate(sorted(places, reverse=True)):
+        text = text[:i] + ' 99"%d\\n"2"write ntn"I$ ' % n + text[i:]
+    # 521 opens it to add to it. If that emptied the file, a second time would hide what it did.
+    return '"%s"521 420"open tnn"I 99"dup2 nn"I$' % file + text
+
+
+def lines_of(file):
+    """And then it begins empty for the next one."""
+    try:
+        with open(file) as f:
+            lines = f.read()
+        os.remove(file)
+        return lines
+    except FileNotFoundError:
+        return ""
+
+
 def one(seed, make=make, options=None):
     rng = random.Random(seed)
     text = make(rng)
+    calls = not options and random.Random(-seed).random() < 0.4
     if rng.random() < 0.1:
         # more output than the buffer holds, so some is written before it starts over
         text = "20000[:p32w1-:]$" + text
     flags = os.environ.get("PPMP_CFLAGS", "-O1") + " -DPPMP_TELL"
     with tempfile.TemporaryDirectory() as folder:
-        path, exe = os.path.join(folder, "t.ppmp"), os.path.join(folder, "t")
+        path, exe, file = os.path.join(folder, "t.ppmp"), os.path.join(folder, "t"), os.path.join(folder, "lines")
+        if calls:
+            text = with_calls(random.Random(-seed), text, file)
         with open(path, "w") as f:
             f.write(text)
         args = ["--seed", "1", "--max-memory", "64M"]
         want = run([PPMP, "run", path] + args)
+        want_lines = lines_of(file)
         if want is None or b"memory" in want[1]:
             return "skipped"
         built = subprocess.run([PPMP, "build", path, "-o", exe] + (options(rng) if options else []), capture_output=True,
@@ -376,13 +415,16 @@ def one(seed, make=make, options=None):
         if built.returncode:
             return "seed %d does not build\n%s\n%s" % (seed, text, built.stderr.decode()[-2000:])
         got = run([exe] + args, rng.choice([2, 3] if "{c0[" in text else [0, 0, 0, 0, 1, 2, 3]))
+        got_lines = lines_of(file)
+        if got is not None and got_lines != want_lines:
+            return "seed %d calls the system differently\n%s\n  run:   %s\n  build: %s" % (seed, text, want_lines[-300:], got_lines[-300:])
     over = got is not None and MARK in got[1]
     if over:
         got = got[0], got[1].replace(MARK, b""), got[2]
     if got != want:
         return "seed %d differs%s\n%s\n  run:   %s\n  build: %s" % (
             seed, " after starting over" if over else "", text, [str(x)[-300:] for x in want], got and [str(x)[-300:] for x in got])
-    return ("error" if want[2] else "ok") + (" after starting over" if over else "")
+    return ("error" if want[2] else "ok") + (" with calls" if calls else "") + (" after starting over" if over else "")
 
 
 def main(make=make, options=None):

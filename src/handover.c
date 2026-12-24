@@ -54,18 +54,28 @@ void handover_read(Rt *rt) {
     state.len += (size_t)k;
 }
 
+/* The compiler is another process, and while it runs a program that makes or waits for its
+ * own could come across it. */
+static bool worth_it(const Program *p) { return CAN_LOAD && p->nops <= OPS_MOST && !program_forks(p); }
+
+/* Calls to the system are not made once more, so it is noted what they gave. */
+static PpmpAnswers answers = {.give_up = fast_never_replace};
+void handover_watch(Interp *in) {
+    if (program_uses(in->prog, OP_SYSTEM) && worth_it(in->prog)) in->rt.answers = &answers;
+}
+
+void handover_threads(int n) { state.threads = n; }
+
 /* On the thread that runs the program, between two of its instructions. */
 static void take_over(void) {
     state.seed = running->seed;
     if (tell) fputs("taking over\n", stderr);
+    if (running->rt.answers) answers.again = true, state.answers = &answers;
     /* What the interpreter has not written yet is written by the other. */
     ppmp_show_end();
     ppmp_destroy(&running->rt);
     compiled(&state);
 }
-
-/* Calls to the system cannot be made once more. */
-static bool worth_it(const Program *p) { return CAN_LOAD && p->nops <= OPS_MOST && !program_uses(p, OP_SYSTEM); }
 
 static void *compile_thread(void *arg) {
     (void)arg;
@@ -73,6 +83,7 @@ static void *compile_thread(void *arg) {
     nanosleep(&wait, NULL);
     compiled = compile_in_memory(running->prog);
     if (compiled) fast_replace(take_over);
+    else __atomic_store_n(&answers.useless, true, __ATOMIC_RELAXED);
     return NULL;
 }
 
@@ -90,5 +101,6 @@ void handover_start(Interp *in, bool say) {
 
 void handover_now(Interp *in) {
     running = in;
+    if (program_uses(in->prog, OP_SYSTEM) && !in->rt.answers) return;
     if (worth_it(in->prog) && (compiled = compile_in_memory(in->prog))) take_over();
 }

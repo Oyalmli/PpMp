@@ -12,8 +12,17 @@
 
 static const PpmpProgram *program_of;
 
+#if PPMP_THREADS
+static Rt *rt_of(const PpmpProgram *p) { return p->rt ? p->rt : &ppmp_threads_main()->rt; }
+#else
+static Rt *rt_of(const PpmpProgram *p) { return p->rt; }
+#endif
+
 PPMP_RARE void ppmp_stop(const char *msg) {
-    Rt *rt = program_of->rt;
+#if PPMP_THREADS
+    worker_stop(msg);
+#endif
+    Rt *rt = rt_of(program_of);
     ppmp_flush(rt);
     ppmp_host_error(program_of->file, program_of->pos[rt->at][0], program_of->pos[rt->at][1], msg);
     exit(1);
@@ -21,6 +30,9 @@ PPMP_RARE void ppmp_stop(const char *msg) {
 
 static void start_fatal(const char *msg) {
     static bool again;
+#if PPMP_THREADS
+    worker_stop(msg);
+#endif
     if (again) _exit(1);
     again = true;
     ppmp_mem_set_limit(0);
@@ -44,6 +56,11 @@ static uint64_t start_shown;   /* and those that were really written, from any s
 static PpmpTakeover start_input; /* all input so far */
 static size_t start_at;          /* how much of it this start has read */
 
+/* What calls to the system gave, since they are not made again. There are not many in a
+ * program that can start over, see src/emit.c. */
+static bool start_keep(void) { return false; }
+static PpmpAnswers start_answers;
+
 PPMP_RARE void ppmp_start_over(void) {
 #ifdef PPMP_TELL /* for tests */
     fputs("starting over\n", stderr);
@@ -60,7 +77,7 @@ static void start_write(void *ctx, const uint8_t *p, size_t n) {
 }
 
 PPMP_FN void ppmp_read_more(void) {
-    Rt *rt = program_of->rt;
+    Rt *rt = rt_of(program_of);
     static uint8_t buf[65536];
     ssize_t k;
     if (start_at < start_input.len) {
@@ -113,8 +130,11 @@ PPMP_FN void ppmp_start_key(Rt *rt, Val key, Val v) {
 }
 
 static void *start_thread(void *arg) {
+#if PPMP_THREADS
+    ppmp_threads_begin();
+#endif
     const PpmpProgram *p = program_of;
-    Rt *rt = p->rt;
+    Rt *rt = rt_of(p);
     (void)arg;
     if (start_last) {
         p->program();
@@ -131,6 +151,10 @@ static void *start_thread(void *arg) {
     ppmp_init(rt, start_seed);
     ppmp_mem_count(ppmp_mem_used(), start_base);
     rt->out_fn = start_write;
+    rt->answers = start_input.answers;
+    rt->answers->at = 0;
+    rt->answers->again = true;
+    rt->answers->goes_on = false;
     tape_use_window(&rt->tape);
     start_last = true;
     start_at = 0;
@@ -141,13 +165,36 @@ static void *start_thread(void *arg) {
     return NULL;
 }
 
+/* The same on a thread of its own. If the program became two, the thread that waits for
+ * this one is only in the first. */
+static void *start_apart(void *arg) {
+    const pid_t first = getpid();
+    start_thread(arg);
+    if (getpid() != first) {
+        ppmp_flush(rt_of(program_of));
+        exit(0);
+    }
+    return NULL;
+}
+
 static void start_program(const PpmpProgram *p, uint64_t seed, size_t limit) {
-    Rt *rt = p->rt;
+#if PPMP_THREADS
+    ppmp_threads_begin();
+    ppmp_threads_most(start_input.threads);
+#endif
+    Rt *rt = rt_of(p);
     program_of = p;
     start_last = !p->plain;
     ppmp_set_fatal(start_fatal);
     ppmp_init(rt, seed);
     rt->out_fn = start_last && !start_shown ? ppmp_host_write : start_write;
+    if (!start_last) {
+        if (!start_input.answers) start_input.answers = &start_answers;
+        start_input.answers->goes_on = true;
+        start_input.answers->give_up = start_keep;
+    }
+    rt->answers = start_input.answers;
+    if (rt->answers) rt->answers->round = 0;
     ppmp_show(rt);
     tape_use_window(&rt->tape);
     p->literals();
@@ -160,8 +207,9 @@ static void start_program(const PpmpProgram *p, uint64_t seed, size_t limit) {
      * large enough for PPMP_MAX_DEPTH of them. */
     pthread_attr_t attr;
     pthread_t thread;
-    if (p->calls && pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, (size_t)256 << 20) == 0 &&
-        pthread_create(&thread, &attr, start_thread, NULL) == 0)
+    /* It is one of the workers of its own threads, with as many calls again. */
+    if (p->calls && pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, (size_t)(PPMP_THREADS ? 512 : 256) << 20) == 0 &&
+        pthread_create(&thread, &attr, start_apart, NULL) == 0)
         pthread_join(thread, NULL);
     else
         start_thread(NULL);
@@ -174,9 +222,11 @@ PPMP_FN int ppmp_main(const PpmpProgram *p, int argc, char **argv) {
     size_t limit = 0;
     for (int i = 1; i < argc; i++) {
         int known = ppmp_host_option(argc, argv, &i, argv[0], &seed, &have_seed, &limit);
+        if (PPMP_THREADS && !known) known = ppmp_host_threads(argc, argv, &i, argv[0], &start_input.threads);
         if (known < 0) return 2;
         if (!known) {
-            fprintf(stderr, "%s: unknown argument %s\nusage: %s [--seed N] [--max-memory SIZE]\n", argv[0], argv[i], argv[0]);
+            fprintf(stderr, "%s: unknown argument %s\nusage: %s [--seed N] [--max-memory SIZE]%s\n", argv[0], argv[i], argv[0],
+                    PPMP_THREADS ? " [--threads N]" : "");
             return 2;
         }
     }

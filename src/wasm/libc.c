@@ -42,6 +42,11 @@ int strcmp(const char *a, const char *b) {
     return (unsigned char)*a - (unsigned char)*b;
 }
 
+int strncmp(const char *a, const char *b, size_t n) {
+    for (; n && *a && *a == *b; a++, b++) n--;
+    return n ? (unsigned char)*a - (unsigned char)*b : 0;
+}
+
 /* The compiler calls this to multiply 128-bit numbers. */
 __int128 __multi3(__int128 a, __int128 b);
 __int128 __multi3(__int128 a, __int128 b) {

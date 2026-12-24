@@ -11,6 +11,7 @@
 /* The runtime, compiled for cells of so many bits. */
 typedef struct {
     int bits, sign;
+    bool threads;
     const char *bytes;
     size_t size;
 } RuntimeObject;

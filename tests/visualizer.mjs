@@ -206,9 +206,15 @@ const tests = {
         await p.run("$('play').click()");
         await p.until("ppmp.state.step > 3000000");
         await p.click("play");
-        const shown = await p.text("output"), fewer = join(mkdtempSync(join(tmpdir(), "ppmp-fewer-")), "fewer.ppmp");
-        writeFileSync(fewer, readFileSync(file, "utf8").replace(/:\d+<\n\] 'table/, ":200000<\n] 'table"));
-        ok(shown.length > 300 && native(fewer, "", "--seed", "42").startsWith(shown), "the first decks are the same");
+        eq(await p.text("output"), "", "nothing is shown before a round is over");
+        const fewer = join(mkdtempSync(join(tmpdir(), "ppmp-fewer-")), "fewer.ppmp"), text = readFileSync(file, "utf8")
+          .replace("'rounds{100}  'threads{1000}  'decks{1000}", "'rounds{2}  'threads{5}  'decks{20}");
+        writeFileSync(fewer, text);
+        await p.load(text);
+        await p.click("play");
+        await p.until("ppmp.state.ended");
+        const shown = await p.text("output");
+        ok(shown.length > 1000 && native(fewer, "", "--seed", "42") === shown, "all is the same with fewer decks");
         rmSync(join(fewer, ".."), { recursive: true });
         continue;
       }
@@ -234,7 +240,7 @@ const tests = {
   // boxes must then show the state.
   async movements_end_in_the_right_state(p) {
     const sources = [];
-    for (const f of readdirSync(join(root, "tests")).filter((n) => /^(ops|spec|errors|map)\.test$/.test(n))) {
+    for (const f of readdirSync(join(root, "tests")).filter((n) => /^(ops|spec|errors|map|threads)\.test$/.test(n))) {
       for (const c of readFileSync(join(root, "tests", f), "utf8").split(/^### /m).slice(1)) {
         if (/^--- norun|--max-memory/m.test(c)) continue;
         const [head, ...rest] = c.split(/^--- /m);
@@ -370,6 +376,19 @@ const tests = {
     await p.mouse(...await p.spot("s.tape.spot(0)", "tape"));
     await p.until("$('value')");
     eq([await p.text("value-title"), await p.text("value-text")], ["Cell 0", "Hi\\n\nthere\n(8 bytes)"]);
+  },
+
+  async it_tells_which_thread_runs(p) {
+    await p.load("5 3K 2{ 3D }T 3Rp");
+    const line = () => p.run("return $('status').textContent.replace(/^.*(?=Step)/s, '')");
+    for (const want of ["Step 0", "Step 1", "Step 2", "Step 3", "Step 4", "Step 5", "Step 6, thread 0 of 2", "Step 7, thread 0 of 2", "Step 8, thread 0 of 2",
+      "Step 9, thread 1 of 2", "Step 10, thread 1 of 2", "Step 11, thread 1 of 2", "Step 12"]) {
+      eq(await line(), want);
+      await p.click("step");
+    }
+    await p.speed(Infinity);
+    await p.click("play");
+    eq(await p.text("output"), "6");
   },
 
   async the_map_has_a_panel_if_there_is_one(p) {

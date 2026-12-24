@@ -20,6 +20,8 @@ typedef enum {
 
     OP_MAP_GET, OP_MAP_SET, OP_MAP_ADD,
 
+    OP_MAIN_GET, OP_MAIN_SET, OP_MAIN_ADD, /* R K D  the main tape */
+
     OP_BLOCK,     /* {  arg is the block number */
     OP_RETURN,    /* }  arg is the block number */
     OP_CALL,      /* @ */
@@ -35,6 +37,8 @@ typedef enum {
     OP_WRITE, OP_WRITE_CELL, OP_PRINT, OP_PRINT_CELL, OP_FIXED,
     OP_LINE, OP_LINE_CELL, OP_NUMBER, OP_NUMBER_CELL,
     OP_SYSTEM,    /* I  arg is what it takes and leaves, see op_pops */
+
+    OP_THREADS,   /* T  arg is the number of the block right before it */
 
     OP_KINDS
 } OpKind;
@@ -105,6 +109,10 @@ bool program_parse_after(Program *p, const Function *known, uint32_t nknown, con
 void program_free(Program *p);
 
 bool program_uses(const Program *p, OpKind kind);
+/* What the `I` at this operation calls. */
+PpmpSystem program_system(const Program *p, uint32_t at);
+/* Does it call something that makes or waits for other processes, or becomes another one? */
+bool program_forks(const Program *p);
 
 /* True if the operation g at index `at` reads a cell that the program sets
  * before anything else can look at it, as in `g "x" & s`. */

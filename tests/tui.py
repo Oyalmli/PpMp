@@ -792,9 +792,29 @@ def test_open():
     eq(t.stack(), ["4"])
 
 
+def test_threads():
+    t = View("a.ppmp", files={"a.ppmp": "5 3K 2{ 3D }T 3Rp"})
+    for step in range(1, 13):
+        t.enter(".step")
+        assert t.rows()[0].count("thread") == (6 <= step <= 11), t.rows()[0]
+        if step in (6, 11):
+            has(t.rows()[0], "step %d   thread %d of 2" % (step, step == 11))
+    eq(t.cells()["3"], "6")
+    t.enter(".back 1")
+    has(t.rows()[0], "step 11   thread 1 of 2")
+    eq((t.stack(), t.cells()["0"]), ([], "[0]"))
+    t.enter(".run")
+    t.until("ended")
+    # A line can come in between a block and its T.
+    t.write("a.ppmp", "2{ 3D }T")
+    t.until("loaded")
+    t.enter(".reset", ".step 2", "100000000000000000000", ".step")
+    has(t.message(), "a.ppmp:1:8: error: this is not the block right before T")
+
+
 def test_help():
     t = View()
-    for arg, want in [("+", "Add"), ("'gcd", "makes a function"), ("I", "system"), (":", "Duplicate the top"), (";", "If-else"), ("5", "Push a number"),
+    for arg, want in [("+", "Add"), ("'gcd", "makes a function"), ("I", "system"), (":", "Duplicate the top"), (";", "If-else"), ("5", "Push a number"), ("T", "in n threads"),
                       (".step", "One step forward"), ("step", "One step forward")]:
         t.enter(".help " + arg)
         has(t.message(), want)

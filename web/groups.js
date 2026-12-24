@@ -8,7 +8,7 @@ export const GROUPS = {
   flow: { name: "Flow", color: "#c4b4ff" },
   text: { name: "Text, input and output", color: "#fda5d5" },
 };
-export const GROUP_OF = { math: "+-*/%_&|~=<>!u", stack: ":$zor", tape: "gsxmt^vjJ", map: "GSA", flow: "{}@?;[]()'", text: ",likhbawWpPfcCnNI" };
+export const GROUP_OF = { math: "+-*/%_&|~=<>!u", stack: ":$zor", tape: "gsxmt^vjJRKD", map: "GSA", flow: "{}@?;[]()'T", text: ",likhbawWpPfcCnNI" };
 
 /** What an operation does. A function, as in 'gcd, is one key for two of them. */
 export function helpOf(op, kind) {

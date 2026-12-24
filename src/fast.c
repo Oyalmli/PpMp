@@ -136,7 +136,7 @@ enum { AT_0, AT_D, AT_S, AT_A, AT_C };
     X(MP_D) X(MP_S) X(MP_A) X(MP_C) X(MOVE_MP)                              \
     X(CELL_0) X(CELL_D)                                                     \
     X(PUT) X(MOVE) X(COPY) X(SWAP) X(DROP_S) X(DROP_A)                      \
-    X(RT) X(CHECK) X(BLOCK_CHECK) X(ENTER) X(JMP)                           \
+    X(RT) X(THREADS) X(CHECK) X(BLOCK_CHECK) X(ENTER) X(JMP)                           \
     X(CALL) X(TAIL_CALL) X(LINK) X(CAREFUL_CALL) X(CAREFUL_TAIL_CALL) X(CALL_S) X(CALL_A) X(IF) X(IF_ELSE)       \
     X(RET) X(END) X(REPLACED) SLOW_WAYS(X)
 /* Kept apart, so that what they need does not get in the way of the others. */
@@ -258,9 +258,11 @@ struct Fast {
     void (*need_input)(Rt *rt);
     Unit *units;
     uint8_t *role;     /* for each { and [, see find_shapes */
+    const Ins **threads_ret; /* what `ret` is for threads, or NULL */
 };
 
 static Ins *unit_code(Fast *f, uint32_t unit, bool careful);
+static int run_threads(Fast *f, uint32_t block, uint32_t depth);
 
 /* A block with this many calls around it that have become jumps is called in
  * the usual way, so that depth can be checked once for all of them. */
@@ -426,18 +428,39 @@ static bool enter(Fast *f, uint32_t pc, uint32_t depth) {
     return true;
 }
 
+/* The same for operations that come right after each other, where a T is one of them
+ * with all that its threads do. */
+static RARE int run_these(Fast *f, uint64_t n, uint32_t depth) {
+    Interp *in = f->in;
+    const Program *p = f->prog;
+    const Op *ops = p->ops;
+    while (n) {
+        uint64_t k = 0;
+        for (uint32_t pc = in->pc; k < n && ops[pc].kind != OP_THREADS; k++)
+            pc = ops[pc].kind == OP_BLOCK ? p->blocks[ops[pc].arg - 1].close + 1 : pc + 1;
+        int st = k ? run_exact(f, k) : INTERP_MORE;
+        if (st != INTERP_MORE || !(n -= k)) return st;
+        const uint32_t pc = in->pc;
+        in->last = pc;
+        if (run_threads(f, ops[pc].arg, depth) != PPMP_OK) return INTERP_ERROR;
+        in->pc = pc + 1;
+        n--;
+    }
+    return INTERP_MORE;
+}
+
 /* The start of a block when its stack is too short or too full. */
-static RARE int slow_block(Fast *f, const Ins *ip, Val **sp, int64_t *mp) {
+static RARE int slow_block(Fast *f, const Ins *ip, Val **sp, int64_t *mp, uint32_t depth) {
     Rt *rt = f->rt;
     *sp = place(*sp, ip->d);
     bool few = (char *)*sp - (char *)f->lo < ip->a;
     rt->sp = (size_t)(place(*sp, ip[1].a) - rt->stack);
     rt->mp = *mp;
     f->in->pc = ip->pc;
-    int st = run_exact(f, (uint64_t)ip[1].d);
+    int st = run_these(f, (uint64_t)ip[1].d, depth);
     /* With too few values, one of the operations fails. If it was none of
      * these, it is the one that ends the block. */
-    if (st == INTERP_MORE && few) st = run_exact(f, 1);
+    if (st == INTERP_MORE && few) st = run_these(f, 1, depth);
     if (st == INTERP_ERROR) return st;
     stack_moved(f);
     *sp = rt->stack + rt->sp - ip[1].b / (int32_t)sizeof(Val);
@@ -850,6 +873,16 @@ RUN(RT) {
     NEXT;
 }
 
+RUN(THREADS) {
+    Rt *rt = f->rt;
+    rt->sp = (size_t)(place(sp, ip->a) - rt->stack);
+    rt->mp = mp;
+    f->in->pc = ip->pc;
+    if (run_threads(f, (uint32_t)ip->raw, depth + ip->level) != PPMP_OK) return INTERP_ERROR;
+    ip++;
+    NEXT;
+}
+
 #define DO_CHECK                                                            \
     {                                                                       \
         Val *top = place(sp, ip->d);                                        \
@@ -873,7 +906,7 @@ RUN(BLOCK_CHECK) {
     NEXT;
 }
 RUN(block_slow) {
-    if (slow_block(f, ip, &sp, &mp) != INTERP_MORE) return INTERP_ERROR;
+    if (slow_block(f, ip, &sp, &mp, depth + ip->level) != INTERP_MORE) return INTERP_ERROR;
     ip = (Ins *)((char *)ip + ip->t);
     NEXT;
 }
@@ -1899,6 +1932,7 @@ static int (*const rt_fn[OP_KINDS])(Rt *) = {
     [OP_PRINT] = ppmp_print, [OP_PRINT_CELL] = ppmp_print_cell, [OP_FIXED] = ppmp_fixed,
     [OP_LINE] = ppmp_line, [OP_LINE_CELL] = ppmp_line_cell, [OP_NUMBER] = ppmp_number,
     [OP_NUMBER_CELL] = ppmp_number_cell, [OP_SYSTEM] = ppmp_system,
+    [OP_MAIN_GET] = ppmp_main_get, [OP_MAIN_SET] = ppmp_main_set, [OP_MAIN_ADD] = ppmp_main_add,
 };
 
 /* One operation that does not jump. */
@@ -2022,8 +2056,9 @@ static void translate_op(Trans *t, const Op *op, uint32_t pc) {
     }
     default: {
         settle(t);
-        ins = emit(t, R_RT, pc);
-        ins->fn = rt_fn[op->kind];
+        ins = emit(t, op->kind == OP_THREADS ? R_THREADS : R_RT, pc);
+        if (op->kind == OP_THREADS) ins->raw = op->arg;
+        else ins->fn = rt_fn[op->kind];
         ins->a = t->h * WORD;
         t->h -= op_pops(op);
         set_need(t, -t->h);
@@ -2235,16 +2270,24 @@ static void translate(Trans *t) {
  * The lock is for the list of what there is, not for the code itself. */
 static pthread_mutex_t replacing = PTHREAD_MUTEX_INITIALIZER;
 static Fast *running;
+static bool never_replaced;
 
 static void replace(const Unit *u, int careful) {
     if (u->code[careful])
         for (uint32_t i = 0; i < u->n[careful]; i++) __atomic_store_n(&u->code[careful][i].run, runs[R_REPLACED], __ATOMIC_RELAXED);
 }
 
+bool fast_never_replace(void) {
+    pthread_mutex_lock(&replacing);
+    never_replaced = !replaced;
+    pthread_mutex_unlock(&replacing);
+    return never_replaced;
+}
+
 void fast_replace(void (*with)(void)) {
     pthread_mutex_lock(&replacing);
-    replaced = with;
-    if (running)
+    if (!never_replaced) replaced = with;
+    if (running && replaced)
         for (uint32_t i = 0; i <= running->nblocks; i++) replace(&running->units[i], 0), replace(&running->units[i], 1);
     pthread_mutex_unlock(&replacing);
 }
@@ -2271,6 +2314,43 @@ static Ins *unit_code(Fast *f, uint32_t unit, bool careful) {
     free(t->arrivals);
     free(t);
     return u->code[careful];
+}
+
+/* T: the threads run one after another. The number of them and the block are on the
+ * stack, and `depth` calls are waiting. */
+static __attribute__((noinline)) int run_threads(Fast *f, uint32_t block, uint32_t depth) {
+    Rt *rt = f->rt;
+    Interp *in = f->in;
+    bool any;
+    if (f->limited) { /* interp.c knows how much memory it takes */
+        const size_t nret = in->nret;
+        in->nret = depth;
+        do
+            if (interp_run(in, 1) == INTERP_ERROR) return PPMP_ERROR;
+        while (ppmp_in_thread(rt));
+        in->nret = nret;
+        stack_moved(f);
+        set_deep(f);
+        return PPMP_OK;
+    }
+    if (ppmp_threads(rt, block, &any)) return PPMP_ERROR;
+    if (!any) return PPMP_OK;
+    if (!f->threads_ret) f->threads_ret = need_mem(malloc((PPMP_MAX_DEPTH + MAX_LEVEL + 1) * sizeof *f->ret));
+    const Ins **ret = f->ret;
+    /* The block goes back to here, as if it had been called. */
+    Ins back[2] = {{.level = 0}, {.pc = in->pc}};
+    back[1].run = runs[R_END];
+    f->ret = f->threads_ret;
+    f->ret[0] = &back[0];
+    int st;
+    do {
+        stack_moved(f);
+        st = run_code(f, unit_code(f, block, false), rt->stack + rt->sp, VAL_ZERO, 0, 1);
+    } while (st == INTERP_DONE && ppmp_threads_next(rt));
+    f->ret = ret;
+    if (st != INTERP_DONE) return PPMP_ERROR;
+    stack_moved(f);
+    return PPMP_OK;
 }
 
 int fast_run(Interp *in, bool limited, void (*need_input)(Rt *rt)) {
@@ -2307,6 +2387,7 @@ int fast_run(Interp *in, bool limited, void (*need_input)(Rt *rt)) {
     free(f.units);
     free(f.entry);
     free(f.ret);
+    free(f.threads_ret);
     free(f.role);
     return st;
 }

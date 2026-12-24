@@ -3,6 +3,12 @@
 # more points than all before it, and at the end how many decks got how many points: the
 # number, their share and the number of all decks. The decks are new ones each time.
 #
+# Threads play them, a million decks at a time. Each has a deck, random numbers and a tape of
+# its own, and only the main tape has what lasts: how many decks got how many points, and the
+# decks that got more than all before this round. When all threads of a round are done, the
+# main program looks through those in order. So what comes out does not depend on how many
+# threads run at the same time, or on which is done first.
+#
 # The rules: the deck is in the hand, and there are 13 places, as the hours of a clock with
 # one in the middle. Count from 1 to 13 again and again, and put the next card on each
 # place. If it is the card of that place (ace is 1, jack 11, queen 12, king 13), it is worth
@@ -11,14 +17,21 @@
 # again and the count starts over from 1. The game ends when the hand is empty, and the
 # deck comes out with 52 points. That takes the last 13 cards in order, so do not wait for it.
 #
-# It is written for speed. The cells, where a card and a place are 0 to 12:
+# It is written for speed. The cells of a thread, where a card and a place are 0 to 12:
 #   0     the hand: the deck, and after it the cards that go back, never more than 316 in all
 #   512   where each card of the hand goes: the place, and 16 times how far the count is.
 #         A place that got a card and is still open comes again at the end of this list.
 #   1024  the cards on the places, by how far the count was
 #   2100  the end of the list of places, 2101 that of the hand, 2102 the points, 2103 the
-#         most points so far, 2104 the card where a part of the shuffle ends, and 2105 what
-#         the random numbers are made from
+#         most points so far, 2104 the card where a part of the shuffle ends, 2105 what the
+#         random numbers are made from, and 2106 where its decks go on the main tape
+#   2200  how many decks got 0 points, 1 point and so on
+# And those of the main tape:
+#   0     a deck to show, with its points in 2102
+#   3000  how many decks got 0 points, 1 point and so on
+#   3100  the most points so far
+#   4096  53 cells for each thread: the deck that got it so many points, if that was more
+#         than all before. It is one large number, with a digit from 0 to 12 for each card.
 # Most of the & change nothing. They tell the compiler how large a number can get, so that
 # it can leave out tests.
 
@@ -68,19 +81,40 @@
 }
 'table{                                           # (decks)
   10w 0[
-    :p9w :Gp9w
-    :G10000000000*  r:2/ r+o/ 10f 9w              # the share, rounded to 10 decimals
+    :p9w :3000+tgp9w
+    :3000+tg10000000000*  r:2/ r+o/ 10f 9w        # the share, rounded to 10 decimals
     :p10w  z1+:53<
   ]$$
-  "\nKjøring:           0\nAntall trader:     1\n"w
+  "\nKjøring:           0\nAntall trader:     "w 'threads p10w
 }
 
-2100t0s 'open
-0x3FFFFFFFFFFFFFFFu 2105ts
-0[ :13%ots 1+:52<]$                               # a new deck
-0[
-  1+ 'shuffle 'play
-  1 2102tgA$                                      # the map has how many decks got that
-  2102tg2103tg>{ 2102tg2103ts 'show }?
-  :100000000<
-] 'table
+'rounds{100}  'threads{1000}  'decks{1000}        # so many for each thread
+'keep{                                            # the deck was the best one so far
+  0 0[ :tgr13*+ z1+:52<]$  2106tg2102tg63&+K
+}
+'thread{                                          # (thread)
+  53*4096+2106ts
+  0x3FFFFFFFFFFFFFFFu 2105ts
+  3100R 2103ts
+  'open  0[ :13%ots 1+:52<]$                      # a new deck
+  0[
+    1+ 'shuffle 'play
+    2102tg63&2200+tg1+s
+    2102tg2103tg>{ 2102tg2103ts 'keep }?
+    :'decks<
+  ]$
+  0[ :2200+tg o3000+D 1+:53<]$
+}
+'look{                                            # at what they kept, from the first one on
+  0[
+    :53%3100tg>{                                  # (thread and points, 53 for each)
+      :4096+tg:{                                  # (deck)
+        51[ o13%ots z13/z 1-:0<!]$$
+        :53%:3100ts2102ts 'show 0
+      }?$
+    }?
+    1+:'threads 53*<
+  ]$
+}
+
+0[ 'threads {'thread}T 'look 1+:'rounds< ] 'threads*'decks* 'table

@@ -127,8 +127,12 @@ void interp_trace(Interp *in, TraceFn fn, void *ctx) {
 typedef struct Before {
     int64_t mp;
     uint32_t depth;
-    Val key; /* what S or A is about to take, or else 0 */
+    int64_t thread;
+    Val key; /* what S, A, K or D is about to take, or else 0 */
 } Before;
+
+/* The number of the thread that runs, or -1. */
+static int64_t thread_of(const Rt *rt) { return ppmp_in_thread(rt) ? rt->side->thread : -1; }
 
 static void trace_step(Interp *in, const Op *op, uint32_t next, int st,
                        const Before *was) {
@@ -170,6 +174,21 @@ static void trace_step(Interp *in, const Op *op, uint32_t next, int st,
             put_val(b, map_get_any(&rt->map, was->key));
             put(b, "]");
         }
+        if (op->kind == OP_MAIN_SET || op->kind == OP_MAIN_ADD) {
+            int64_t pos = 0;
+            val_to_i64(was->key, &pos);
+            put(b, ", \"main\": [");
+            put_pos(b, pos);
+            put(b, ", ");
+            put_val(b, tape_get(ppmp_in_thread(rt) ? &rt->side->tape : &rt->tape, pos));
+            put(b, "]");
+        }
+        if (was->thread != thread_of(rt)) {
+            /* A thread begins, or the main program goes on. */
+            put(b, ", \"thread\": ");
+            if (thread_of(rt) < 0) put(b, "null");
+            else put_u64(b, (uint64_t)thread_of(rt));
+        }
         if (rt->cleared) {
             put(b, ", \"clear\": [");
             put_pos(b, rt->clear_first);
@@ -177,11 +196,11 @@ static void trace_step(Interp *in, const Op *op, uint32_t next, int st,
             put_pos(b, rt->clear_last);
             put(b, "]");
         }
-        if (rt->mp != was->mp) {
+        if (rt->mp != was->mp && was->thread == thread_of(rt)) {
             put(b, ", \"mp\": ");
             put_pos(b, rt->mp);
         }
-        if (rt->depth != was->depth) {
+        if (rt->depth != was->depth && was->thread == thread_of(rt)) {
             put(b, ", \"depth\": ");
             put_u64(b, rt->depth);
         }
@@ -255,11 +274,13 @@ int interp_run(Interp *in, uint64_t max_steps) {
         uint32_t next = pc + 1, target = 0;
         int st = PPMP_OK;
 
-        Before was = {rt->mp, rt->depth, VAL_ZERO};
+        Before was = {rt->mp, rt->depth, -1, VAL_ZERO};
         if (tracing) {
             in->tee.len = 0;
             rt->cleared = false;
-            if ((op->kind == OP_MAP_SET || op->kind == OP_MAP_ADD) && rt->sp) was.key = val_keep(rt->stack[rt->sp - 1]);
+            was.thread = thread_of(rt);
+            if (((op->kind >= OP_MAP_SET && op->kind <= OP_MAP_ADD) || (op->kind >= OP_MAIN_SET && op->kind <= OP_MAIN_ADD)) && rt->sp)
+                was.key = val_keep(rt->stack[rt->sp - 1]);
         }
         rt->at = pc;
 
@@ -307,14 +328,37 @@ int interp_run(Interp *in, uint64_t max_steps) {
             break;
         }
 
+        case OP_MAIN_GET: st = ppmp_main_get(rt); break;
+        case OP_MAIN_SET: case OP_MAIN_ADD: {
+            const uint64_t key = rt->sp ? map_id(rt->stack[rt->sp - 1]) : 0;
+            st = op->kind == OP_MAIN_SET ? ppmp_main_set(rt) : ppmp_main_add(rt);
+            if (st == PPMP_OK) in->key = key;
+            break;
+        }
+
         case OP_BLOCK:
             st = ppmp_push(rt, val_of_small(op->arg));
             next = p->blocks[op->arg - 1].close + 1;
             break;
         case OP_RETURN:
+            if (ppmp_in_thread(rt) && in->nret == rt->side->calls) {
+                /* A thread ends, and the next one begins. */
+                const uint32_t at = rt->side->at;
+                next = ppmp_threads_next(rt) ? p->blocks[ops[at].arg - 1].open + 1 : at + 1;
+                break;
+            }
             next = in->ret[--in->nret];
             ppmp_leave(rt);
             break;
+        case OP_THREADS: {
+            bool any;
+            st = ppmp_threads(rt, op->arg, &any);
+            if (st == PPMP_OK && any) {
+                rt->side->calls = in->nret;
+                next = p->blocks[op->arg - 1].open + 1;
+            }
+            break;
+        }
         case OP_CALL:
         case OP_IF:
         case OP_IF_ELSE: {

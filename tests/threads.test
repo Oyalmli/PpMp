@@ -1,0 +1,174 @@
+Threads: T, and the main tape: R K D.
+
+### threads-main-tape
+5 3K 3Rp 32w 7 3D 3Rp 32w 3t gp 32w 9s 3Rp 32w 100_ 3D 3Rp 32w 3t gp 32w 4Rp
+--- out
+5 12 12 9 -91 -91 0\c
+### threads-main-tape-numbers-of-any-size
+123456789012345678901234567890 7K 7Rp 10w 1 7D 7Rp 10w 123456789012345678901234567891_ 7D 7Rp 10w
+4611686018427387903 8K 1 8D 8Rp 10w 8R 8D 8Rp 10w 9223372036854775808_ 8D 8Rp
+--- out
+123456789012345678901234567890
+123456789012345678901234567891
+0
+4611686018427387904
+9223372036854775808
+0\c
+### threads-main-tape-far-cells
+6 1_K 7 100000000000K 8 100000000000_D 1_Rp 32w 100000000000Rp 32w 100000000000_Rp 32w 1_tgp 32w 100000000000tgp
+--- out
+6 7 8 6 7\c
+### threads-each-has-its-number
+5{ p "\n"w }T
+--- out
+0
+1
+2
+3
+4
+### threads-none
+0{ "a"w }T 3_{ "b"w }T "c"w
+--- out
+c\c
+### threads-share-the-main-tape
+# Squares by threads, and their sum.
+10{ ::* z K }T
+0 0[ :R r + z 1+ :10< ]$ p
+--- out
+285\c
+### threads-add
+1000{ 7D 1 8D }T 7Rp 32w 8Rp
+--- out
+499500 1000\c
+### threads-add-large-numbers
+8{ 1+ 1000000000000000000000* 0D 4611686018427387900 1D }T 0Rp 32w 1Rp
+--- out
+36000000000000000000000 36893488147419103200\c
+### threads-have-their-own-tape-and-stack
+11 22 5t 9s
+3{ g p mp :t g p 77s 1 2 3 }T
++ p 32w mp 32w gp
+--- out
+00000000033 5 9\c
+### threads-have-their-own-map
+4 "a"S
+3{ "a"Gp 1+ "a"S "a"Gp 32w }T
+"a"Gp
+--- out
+01 02 03 4\c
+### threads-output-in-order
+# The first has the most to do.
+4{ :4z- 100000* 0[ 1+ oo> ]$$ :p 32w :p 32w p "\n"w }T
+--- out
+0 0 0
+1 1 1
+2 2 2
+3 3 3
+### threads-with-a-function
+'square{ ::* z K }
+9{'square}T 8Rp
+--- out
+64\c
+### threads-in-a-function
+'run{ 5{ 0D }T }
+'run 'run 0Rp
+--- out
+20\c
+### threads-loop-of-threads
+0[ 4{ 1 1D $ }T 1+ :10< ]$ 1Rp
+--- out
+40\c
+### threads-random --seed 7
+3{ $ 1000up 32w 1000up "\n"w }T 1000up
+--- out
+376 840
+140 248
+513 838
+540\c
+### threads-error
+4{ :p 32w :2= {0/} {} ; }T "never"w
+--- out
+0 1 2 \c
+--- err
+t.ppmp:1:17: error: division by zero
+--- exit 1
+### threads-error-in-the-lowest
+9{ : 3> {0/} {0[ 1+ :300000< ]$ "ok "w} ; }T "never"w
+--- out
+ok ok ok ok \c
+--- err
+t.ppmp:1:11: error: division by zero
+--- exit 1
+### threads-cannot-read
+2{ $cw }T
+--- in
+a
+--- err
+t.ppmp:1:5: error: a thread cannot read input
+--- exit 1
+### threads-cannot-start-threads
+2{ 2{$}T }T
+--- err
+t.ppmp:1:8: error: a thread cannot start threads
+--- exit 1
+### threads-block-right-before
+2 {p} 1$ T
+--- err
+t.ppmp:1:10: error: T needs a block right before it, as in 100{...}T
+--- exit 2
+### threads-too-many
+100000000000000000000{$}T
+--- err
+t.ppmp:1:25: error: too many threads
+--- exit 1
+### threads-main-tape-too-far
+1 100000000000000000000K
+--- err
+t.ppmp:1:24: error: the number of a cell must fit in 64 bits
+--- exit 1
+### threads-write-far-cells
+200{ :100000000* 5+ o z K }T
+0 0[ :100000000* 5+ R r + z 1+ :200< ]$ p
+--- out
+19900\c
+### threads-trace --seed 1
+2{ 1+ }T
+--- trace
+{"ppmp": 2, "file": "t.ppmp", "seed": "1", "source": "2{ 1+ }T\n", "ops": [{"line": 1, "col": 1, "text": "2"}, {"line": 1, "col": 2, "text": "{"}, {"line": 1, "col": 4, "text": "1"}, {"line": 1, "col": 5, "text": "+"}, {"line": 1, "col": 7, "text": "}"}, {"line": 1, "col": 8, "text": "T"}], "blocks": [{"start": 1, "end": 4}]}
+{"step": 1, "op": 0, "next": 1, "push": ["0x2"]}
+{"step": 2, "op": 1, "next": 5, "push": ["0x1"]}
+{"step": 3, "op": 5, "next": 2, "pop": 2, "thread": 0}
+{"step": 4, "op": 2, "next": 3, "push": ["0x1"]}
+{"step": 5, "op": 3, "next": 4, "pop": 2, "push": ["0x1"]}
+{"step": 6, "op": 4, "next": 2, "thread": 1}
+{"step": 7, "op": 2, "next": 3, "push": ["0x1"]}
+{"step": 8, "op": 3, "next": 4, "pop": 2, "push": ["0x2"]}
+{"step": 9, "op": 4, "next": 6, "thread": null}
+### threads-ends-all-calls
+3{ {{ p "." w }@}@ }T
+--- out
+0.1.2.\c
+### threads-memory-all-together --max-memory 18M
+# There is enough for one of the maps.
+0[ :1zS 1+ :200000< ]$ "a"w
+1{ 0[ :1zS 1+ :200000< ]$ }T "b"w
+--- out
+a\c
+--- anyerr
+--- exit 1
+### threads-of-one-number --threads 1
+4{ p }T
+--- out
+0123\c
+### threads-add-read-and-keep-the-same-cell
+3{0ts 5 0tg1000+D 0tg1000+Rp 7 0tg1000+K 1 0tg1000+D 0tg1000+Rp 2 0tg1064+D 0tg1000+Rp 3 0tg1000+D 0tg1064+Rp 0tg1000+Rp" "w}T 1000Rp1066tgp
+--- out
+588211 588211 588211 112\c
+### threads-add-to-many-cells
+100000{:1000%200_+D}T 200_Rp" "w0Rp" "w799Rp
+--- out
+4950000 4970000 5049900\c
+### threads-add-large-numbers
+40{4611686018427387903 5D 4611686018427387903_ 6D 9223372036854775807 131005D}T 5tgp" "w6tgp" "w131005tgp
+--- out
+184467440737095516120 -184467440737095516120 368934881474191032280\c

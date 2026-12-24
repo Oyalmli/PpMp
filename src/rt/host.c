@@ -82,39 +82,49 @@ PPMP_FN void ppmp_host_error(const char *file, uint32_t line, uint32_t col,
             (unsigned)col, msg);
 }
 
+/* Is this the option `name`? Then *value is what comes after it, or NULL with an error,
+ * and *i moves past it. */
+PPMP_FN bool ppmp_host_value(int argc, char **argv, int *i, const char *prog, const char *name, const char **value) {
+    const char *arg = argv[*i];
+    const size_t n = strlen(name);
+    if (strncmp(arg, name, n) != 0 || (arg[n] && arg[n] != '=')) return false;
+    *value = arg[n] ? arg + n + 1 : *i + 1 < argc ? argv[++*i] : NULL;
+    if (!*value) fprintf(stderr, "%s: %s needs a value\n", prog, name);
+    return true;
+}
+
 /* Reads --seed and --max-memory, each as `--name value` or `--name=value`.
- * args[*i] is the argument to look at. Returns 1 if it was one of the two
+ * argv[*i] is the argument to look at. Returns 1 if it was one of the two
  * (and moves *i past its value), 0 if it was something else, and -1 if the
  * value was missing or wrong, after printing why. */
 PPMP_FN int ppmp_host_option(int argc, char **argv, int *i, const char *prog,
                              uint64_t *seed, bool *have_seed, size_t *limit) {
-    static const char *const names[] = {"--seed", "--max-memory"};
-    for (int k = 0; k < 2; k++) {
-        size_t n = strlen(names[k]);
-        const char *arg = argv[*i], *value;
-        if (strncmp(arg, names[k], n) != 0) continue;
-        if (arg[n] == '=') {
-            value = arg + n + 1;
-        } else if (arg[n] == 0) {
-            if (*i + 1 >= argc) {
-                fprintf(stderr, "%s: %s needs a value\n", prog, names[k]);
-                return -1;
-            }
-            value = argv[++*i];
-        } else {
-            continue;
-        }
-        bool ok = k == 0 ? ppmp_host_parse_seed(value, seed)
-                         : ppmp_host_parse_size(value, limit);
-        if (!ok) {
-            fprintf(stderr, k == 0
-                    ? "%s: the seed must be a whole number from 0 to 18446744073709551615, not '%s'\n"
-                    : "%s: the memory limit must be a size such as 512M, not '%s'\n",
-                    prog, value);
-            return -1;
-        }
-        if (k == 0) *have_seed = true;
-        return 1;
+    const char *value;
+    if (ppmp_host_value(argc, argv, i, prog, "--seed", &value)) {
+        if (!value) return -1;
+        *have_seed = true;
+        if (ppmp_host_parse_seed(value, seed)) return 1;
+        fprintf(stderr, "%s: the seed must be a whole number from 0 to 18446744073709551615, not '%s'\n", prog, value);
+        return -1;
+    }
+    if (ppmp_host_value(argc, argv, i, prog, "--max-memory", &value)) {
+        if (!value) return -1;
+        if (ppmp_host_parse_size(value, limit)) return 1;
+        fprintf(stderr, "%s: the memory limit must be a size such as 512M, not '%s'\n", prog, value);
+        return -1;
     }
     return 0;
+}
+/* The same for --threads. */
+PPMP_FN int ppmp_host_threads(int argc, char **argv, int *i, const char *prog, int *threads) {
+    const char *value;
+    uint64_t n;
+    if (!ppmp_host_value(argc, argv, i, prog, "--threads", &value)) return 0;
+    if (!value) return -1;
+    if (!ppmp_host_parse_seed(value, &n) || !n || n > 256) {
+        fprintf(stderr, "%s: the number of threads must be from 1 to 256, not '%s'\n", prog, value);
+        return -1;
+    }
+    *threads = (int)n;
+    return 1;
 }

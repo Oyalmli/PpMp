@@ -22,6 +22,10 @@
 #ifndef PPMP_FN
 #define PPMP_FN
 #endif
+/* 1 for a compiled program that runs threads. */
+#ifndef PPMP_THREADS
+#define PPMP_THREADS 0
+#endif
 #ifdef PPMP_APART
 #define PPMP_IN static __attribute__((unused))
 #else
@@ -69,6 +73,20 @@ PPMP_FN void ppmp_reserve_reset(void *p, size_t size); /* back to unused zeros *
 PPMP_FN void ppmp_mem_count(size_t old_size, size_t size);
 /* Is so much memory a small part of what is left under the limit? */
 PPMP_FN bool ppmp_mem_plenty(size_t size);
+
+/* For what all threads of a compiled program share, see threads.c. */
+#if PPMP_THREADS
+PPMP_FN void ppmp_lock(void);
+PPMP_FN void ppmp_unlock(void);
+PPMP_FN void ppmp_fork(bool before, bool child);
+PPMP_FN void ppmp_mem_share(void);
+PPMP_FN void ppmp_mem_give_back(void);
+PPMP_FN void ppmp_mem_drop(void);
+PPMP_FN void ppmp_mem_unshare(void);
+#else
+PPMP_HOT void ppmp_lock(void) {}
+PPMP_HOT void ppmp_unlock(void) {}
+#endif
 
 /* Called for errors that cannot be reported by returning, such as running
  * out of memory in the middle of a multiplication. It must not return. */
@@ -192,6 +210,10 @@ __attribute__((noinline)) PPMP_FN Val val_text_prepend(Val rest, uint8_t c);
 
 /* Draws a number from 0 to n-1 with SplitMix64. n must be at least 1. */
 PPMP_FN Val val_random(uint64_t *state, Val n);
+/* Threads have random numbers of their own. A `T` takes one from the program that starts
+ * them, and makes the state of each from that and its number. */
+PPMP_FN uint64_t ppmp_threads_seed(uint64_t *state);
+PPMP_FN uint64_t ppmp_thread_rng(uint64_t seed, int64_t thread);
 
 /* ------------------------------------------------------------------ */
 /* Tape                                                                */
@@ -310,6 +332,7 @@ typedef struct Tape {
     Far far;
 } Tape;
 #define PPMP_BELOW 16384 /* cells below cell 0 that are in the window */
+#define PPMP_SURE 4096 /* and a window of so many above it is there if a program needs it */
 #define PPMP_ABOVE (1u << 17) /* cells above it that may always be in it */
 /* A compiled program can open a window of up to this many cells without knowing
  * how many of them it will use. That takes no memory until they are used, but a
@@ -385,6 +408,9 @@ PPMP_HOT Val tape_take(Tape *t, int64_t pos) {
     return v;
 }
 PPMP_FN void tape_clear(Tape *t, int64_t first, int64_t last);
+/* Sets all cells to 0, for the next thread. It holds on to memory that it has. No cell
+ * outside first..last can have anything in it. */
+PPMP_FN void tape_restart(Tape *t, int64_t first, int64_t last);
 /* dst is uninitialised, and src has no window. */
 PPMP_FN void tape_copy(Tape *dst, const Tape *src);
 PPMP_FN bool tape_next(const Tape *t, size_t *at, Row *row); /* as far_next */
@@ -531,6 +557,44 @@ typedef struct PpmpSystemLog {
     volatile bool calling;
 } PpmpSystemLog;
 
+/* What such calls gave, for a program that starts over in compiled code and must not
+ * make them twice. For each call v has one number that is made from what the call
+ * got, times 256 and with how many values it left, and then those values. */
+typedef struct PpmpAnswers {
+    Val *v;
+    size_t n, cap, at;
+    size_t bytes;          /* in the large values */
+    bool again;            /* the answers from `at` on are used, and no call is made until there are no more */
+    bool goes_on;          /* and then more are noted, since the program may start over once more */
+    bool useless;          /* nobody will want them, which another thread may say */
+    bool (*give_up)(void); /* asked if there are too many. If it says no, they are wanted at once */
+    /* Where threads make calls, there are two numbers more before those in a `T`, and
+     * before those of each thread, see answers_part. */
+    uint64_t round;        /* how many `T` there were */
+    size_t of_round, of_thread; /* where the last such pairs are, plus 1 */
+} PpmpAnswers;
+
+/* `T` runs a block many times, each time as a thread with its own stack, tape and map,
+ * which are gone when it ends. Compiled programs run them at the same time, see
+ * threads.c. The interpreters run one after another in the order of their numbers, and
+ * what the main program has waits in here. With `on` false it is what the last one had. */
+typedef struct PpmpSide {
+    bool on;
+    Val *stack;
+    size_t sp, cap;
+    Tape tape;
+    int64_t mp;
+    Map map;
+    uint64_t rng;
+    uint32_t depth;
+
+    int64_t thread, threads; /* the one that runs, of how many */
+    uint64_t seed;           /* for their random numbers */
+    uint32_t at;             /* the `T` */
+    size_t calls;            /* for interp.c: how many are waiting in the main program */
+    bool child;              /* the thread made another process, and this is that one */
+} PpmpSide;
+
 typedef struct Rt {
     Val *stack;
     size_t sp, cap;
@@ -563,6 +627,8 @@ typedef struct Rt {
     char errbuf[96];
     uint32_t at; /* the operation running, for error positions */
     PpmpSystemLog *log; /* of a session, or NULL */
+    PpmpAnswers *answers; /* or NULL */
+    PpmpSide *side; /* or NULL if there were no threads */
 } Rt;
 
 PPMP_FN void ppmp_init(Rt *rt, uint64_t seed);
@@ -740,7 +806,23 @@ PPMP_FN int ppmp_map_get(Rt *rt); /* G */
 PPMP_FN int ppmp_map_set(Rt *rt); /* S */
 PPMP_FN int ppmp_map_add(Rt *rt); /* A */
 
-PPMP_FN int ppmp_join(Rt *rt);    /* & */
+PPMP_FN int ppmp_main_get(Rt *rt); /* R */
+PPMP_FN int ppmp_main_set(Rt *rt); /* K */
+PPMP_FN int ppmp_main_add(Rt *rt); /* D */
+/* T, one after another. The first says whether there are any, and then the state is that
+ * of thread 0. The second is for when one ends: if it says no, that was the last one, and
+ * the state is that of the main program again. */
+PPMP_FN int ppmp_threads(Rt *rt, uint32_t block, bool *any);
+PPMP_FN bool ppmp_threads_next(Rt *rt);
+PPMP_FN void ppmp_threads_end(Rt *rt); /* stops them */
+#if PPMP_THREADS
+/* T, at the same time. The threads run this block, and store in no other cells of their
+ * tapes than these. */
+PPMP_FN int ppmp_run(Rt *rt, uint32_t block, int64_t low, int64_t high);
+#endif
+PPMP_HOT bool ppmp_in_thread(const Rt *rt) { return rt->side && rt->side->on; }
+
+PPMP_FN int ppmp_join(Rt *rt);    /* , */
 PPMP_FN int ppmp_length(Rt *rt);  /* l */
 PPMP_FN int ppmp_to_int(Rt *rt);  /* i */
 PPMP_FN int ppmp_split(Rt *rt);   /* k */
@@ -830,5 +912,70 @@ PPMP_HOT bool ppmp_cell_test(Rt *rt) { /* ) */
     return !val_is_zero(tape_get(&rt->tape, rt->mp));
 }
 PPMP_HOT void ppmp_leave(Rt *rt) { rt->depth--; }
+
+#if PPMP_THREADS
+/* ------------------------------------------------------------------ */
+/* Threads of compiled programs                                        */
+/* ------------------------------------------------------------------ */
+
+#define PPMP_OWN_MOST 64 /* cells that are C variables */
+/* It is as large as a Val but not the same type, so storing a cell of the tape does
+ * not make the C compiler read these again. */
+#ifdef __APPLE__
+typedef unsigned long PpmpOwn;
+#else
+typedef unsigned long long PpmpOwn;
+#endif
+
+/* What a worker has added to a cell of the main tape, but not put there yet. If all cores
+ * added to the same cell all the time, they would mostly wait for each other. It comes to
+ * the same as if the threads had done it at another moment. */
+typedef struct {
+    uint64_t cell; /* its number as a Val, and 1 more. 0 if there is none */
+    int64_t sum;   /* a Val too */
+} PpmpAdd;
+#define PPMP_ADDS 64
+
+/* What each thread has for itself. mem.c has more of it. */
+typedef struct PpmpHere {
+    Rt rt;
+    PpmpAdd adds[PPMP_ADDS];
+    bool worker; /* and not the main program */
+    PpmpOwn own[PPMP_OWN_MOST];
+    Val *lits;      /* the large numbers and texts that stand in the program */
+    int64_t *waits; /* what the loops know about sweeps, see src/emit.c */
+} PpmpHere;
+
+/* Where that is. On this system a thread_local variable takes a call each time, and
+ * this is a slot of pthread_getspecific. */
+#if defined __APPLE__ && defined __aarch64__ && !defined PPMP_PLAIN_THREADS /* for tests */
+#define PPMP_HERE_SLOT 1
+static unsigned long ppmp_here_slot; /* this file has its own, see ppmp_threads_begin */
+PPMP_HOT PpmpHere *ppmp_here(void) {
+    uintptr_t slots;
+    __asm__("mrs %0, TPIDRRO_EL0" : "=r"(slots));
+    return *(PpmpHere **)((slots & ~(uintptr_t)7) + ppmp_here_slot);
+}
+#else
+#define PPMP_HERE_SLOT 0
+extern _Thread_local PpmpHere *ppmp_here_at;
+PPMP_HOT PpmpHere *ppmp_here(void) { return ppmp_here_at; }
+#endif
+#define HERE ppmp_here()
+
+/* For the main program, once for each thread it runs on. Returns ppmp_here_slot. */
+PPMP_FN unsigned long ppmp_threads_begin(void);
+#if PPMP_HERE_SLOT
+#define ppmp_here_begin() ((void)(ppmp_here_slot = ppmp_threads_begin()))
+#else
+#define ppmp_here_begin() ((void)ppmp_threads_begin())
+#endif
+PPMP_FN void ppmp_threads_most(int n); /* workers, 0 for as many as there are cores */
+PPMP_FN PpmpHere *ppmp_threads_main(void);
+PPMP_FN void ppmp_adds_begin(PpmpAdd *a, Val v, Val n);
+PPMP_FN void ppmp_adds_end(PpmpAdd *a);
+PPMP_FN void ppmp_adds_end_all(void);
+#define PPMP_WORKERS 256 /* there are never more */
+#endif
 
 #endif

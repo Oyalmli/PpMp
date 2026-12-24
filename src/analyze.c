@@ -117,7 +117,7 @@ typedef struct State {
 
     uint32_t fills;  /* stores into cells the pass had not looked at */
     uint32_t maybe;  /* stores into cells that may or may not be in use */
-    uint32_t maps;   /* stores in the map under keys that may be new */
+    uint32_t maps;   /* stores in the map under keys that may be new, or by a thread on the main tape */
     uint32_t writes; /* stores of any kind */
 } State;
 
@@ -221,6 +221,8 @@ typedef struct An {
     uint32_t *log_at;
     uint32_t tentative;
     bool alone;
+    bool in_thread;  /* the state is that of a thread */
+    bool keeps;      /* there are K or D in the program */
 
     Frame *frame;
     uint32_t depth;
@@ -1722,6 +1724,54 @@ static void branch(An *an, State *S, AV f, AV p, bool has_q, AV q, uint32_t pc) 
     join(an, S, &T, has_q ? W_IF_ELSE : W_IF, pc);
 }
 
+/* R K and D, as g and s at another place. For a thread that is a tape of which nothing
+ * is known, and the state S has its own. */
+static void main_tape(An *an, State *S, uint8_t kind, uint32_t pc) {
+    if (!ensure(an, S, op_info[kind].pops)) return;
+    const AV at = pop(an, S), v = kind == OP_MAIN_GET ? K(0) : pop(an, S);
+    if (an->in_thread) {
+        if (kind == OP_MAIN_GET) push(S, sym(an, false));
+        else if (!is_zero(v) && !is_const(at)) S->maps++;
+        return;
+    }
+    const uint32_t mbase = S->mbase;
+    const int64_t moff = S->moff;
+    if (is_const(at)) S->mbase = 0, S->moff = at.k;
+    else new_mbase(an, S, W_GOTO, pc);
+    if (kind == OP_MAIN_GET) push(S, cell_read(an, S));
+    else cell_write(an, S, kind == OP_MAIN_SET ? v : sym(an, false));
+    S->mbase = mbase;
+    S->moff = moff;
+}
+
+/* T: all threads start in the same way, from nothing but a number. */
+static void threads(An *an, State *S, uint32_t block) {
+    if (!ensure(an, S, 2)) return;
+    pop(an, S);
+    const AV n = pop(an, S);
+    if (an->in_thread) {
+        st_free(S); /* that is an error */
+        return;
+    }
+    if (is_const(n) && n.k <= 0) return;
+    State T;
+    st_dead(&T);
+    T.dead = false;
+    T.floor = T.rest_zero = true;
+    push(&T, is_const(n) && n.k == 1 ? K(0) : sym(an, false));
+    Frame *frame = an->frame;
+    an->frame = NULL;
+    an->in_thread = true;
+    block_visit(an, &T, block, false);
+    st_free(&T);
+    an->in_thread = false;
+    an->frame = frame;
+    if (!an->keeps) return;
+    S->nfacts = 0;
+    S->rest_zero = false;
+    S->writes++;
+}
+
 static void run(An *an, State *S, uint32_t from, uint32_t to) {
     const Program *p = an->p;
     for (uint32_t pc = from; pc < to && !S->dead; pc++) {
@@ -1852,6 +1902,15 @@ static void run(An *an, State *S, uint32_t from, uint32_t to) {
                 if (!is_zero(v) && !is_const(key)) S->maps++;
                 if (op->kind == OP_MAP_ADD) push(S, sym(an, false));
             }
+            break;
+
+        case OP_MAIN_GET:
+        case OP_MAIN_SET:
+        case OP_MAIN_ADD:
+            main_tape(an, S, op->kind, pc);
+            break;
+        case OP_THREADS:
+            threads(an, S, op->arg);
             break;
 
         case OP_BLOCK:
@@ -2042,7 +2101,8 @@ static void reason_text(const An *an, const Finding *f, bool block, char *buf, s
         snprintf(buf, n, "each pass moves MP %s %lld and stores into cells that may or may not be in use already", dir, b);
         break;
     case R_MAP:
-        snprintf(buf, n, "each %s may store in the map under a new key", unit);
+        snprintf(buf, n, an->keeps ? "each %s may store in the map under a new key or in a new cell of the main tape"
+                                   : "each %s may store in the map under a new key", unit);
         break;
     case R_TANGLED:
         snprintf(buf, n, "the code is too tangled to follow");
@@ -2151,6 +2211,7 @@ unsigned memory_check(const Program *p, FILE *out, bool warnings, bool explain) 
     memset(&an, 0, sizeof an);
     an.p = p;
     ppmp_init(&an.rt, 0);
+    an.keeps = program_uses(p, OP_MAIN_SET) || program_uses(p, OP_MAIN_ADD);
     an.slot = xalloc(p->nops * sizeof *an.slot);
     for (uint32_t i = 0; i < p->nops; i++) {
         an.slot[i] = an.nfind;

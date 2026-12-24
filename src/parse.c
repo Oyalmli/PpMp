@@ -41,6 +41,10 @@ const OpInfo op_info[OP_KINDS] = {
     [OP_MAP_SET]   = {'S', 2, 0, "a k -> -",         "Store a in the map for the key k. 0 takes k out of the map"},
     [OP_MAP_ADD]   = {'A', 2, 1, "n k -> a",         "Add n to what the map has for the key k, and push the sum"},
 
+    [OP_MAIN_GET]  = {'R', 1, 1, "n -> a",           "Push cell n of the main tape, which all threads share"},
+    [OP_MAIN_SET]  = {'K', 2, 0, "a n -> -",         "Store a in cell n of the main tape"},
+    [OP_MAIN_ADD]  = {'D', 2, 0, "a n -> -",         "Add a to cell n of the main tape. No other thread can come in between"},
+
     [OP_BLOCK]     = {'{', 0, 1, "- -> p",           "Push a pointer to this block, then skip past its }"},
     [OP_RETURN]    = {'}', 0, 0, "-",                "Return from the block"},
     [OP_CALL]      = {'@', 1, 0, "p -> -",           "Call the block p"},
@@ -69,6 +73,8 @@ const OpInfo op_info[OP_KINDS] = {
     [OP_NUMBER]      = {'n', 0, 1, "- -> a",         "Read a number"},
     [OP_NUMBER_CELL] = {'N', 0, 0, "-",              "Read a number into the cell"},
     [OP_SYSTEM]      = {'I', 1, 1, "... f -> r",     "Call the function f of the operating system, as in \"close n\"I"},
+
+    [OP_THREADS]   = {'T', 2, 0, "n p -> -",         "Run the block p in n threads, and wait for all of them. Each has its number from 0 to n-1 on a stack of its own, and a tape and a map of its own"},
 };
 
 /* ------------------------------------------------------------------ */
@@ -364,6 +370,19 @@ static bool parse_system(Parser *ps, uint32_t index) {
     return true;
 }
 
+/* The operation at `index` is a `T`. Its block stands right before it, so that it is
+ * known which blocks run in threads. */
+static bool parse_threads(Parser *ps, uint32_t index) {
+    const Program *p = ps->p;
+    Op *op = &p->ops[index];
+    if (!index || op[-1].kind != OP_RETURN) {
+        msg_str(ps->err, "T needs a block right before it, as in 100{...}T");
+        return fail(ps, op->line, op->col);
+    }
+    op->arg = op[-1].arg;
+    return true;
+}
+
 static bool in_name(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
@@ -476,6 +495,7 @@ static bool parse_all(Parser *ps) {
             else if (op->kind == OP_RETURN && ps->src[ps->p->ops[ps->p->blocks[op->arg - 1].open].start] == '\'')
                 add_op(ps, OP_DROP, line, col, start);
             else if (op->kind == OP_SYSTEM && !parse_system(ps, index)) return false;
+            else if (op->kind == OP_THREADS && !parse_threads(ps, index)) return false;
         } else {
             /* Show the whole character, or its code if it cannot be shown. */
             char shown[8] = {0};
@@ -541,6 +561,25 @@ bool program_parse_after(Program *p, const Function *known, uint32_t nknown, con
 bool program_uses(const Program *p, OpKind kind) {
     for (uint32_t i = 0; i < p->nops; i++)
         if (p->ops[i].kind == kind) return true;
+    return false;
+}
+PpmpSystem program_system(const Program *p, uint32_t at) {
+    const Val text = p->lits[p->ops[at - 1].arg];
+    uint8_t s[PPMP_SYSTEM_TEXT];
+    const size_t n = val_text_len(text);
+    PpmpSystem f;
+    val_text_copy(text, s, 0, n);
+    ppmp_system_parse(&f, s, n); /* parse_system has seen that it is right */
+    return f;
+}
+bool program_forks(const Program *p) {
+    static const char *const those[] = {"wait", "fork", "vfork", "daemon", "exec", "posix_spawn"};
+    for (uint32_t i = 1; i < p->nops; i++) {
+        if (p->ops[i].kind != OP_SYSTEM) continue;
+        const PpmpSystem f = program_system(p, i);
+        for (size_t k = 0; k < sizeof those / sizeof *those; k++)
+            if (!strncmp(f.name, those[k], strlen(those[k]))) return true;
+    }
     return false;
 }
 

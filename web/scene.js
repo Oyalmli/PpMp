@@ -797,6 +797,16 @@ export class Scene extends View {
       });
       break;
     }
+    case "R": case "K": case "D": {
+      // A thread has the main tape out of sight.
+      const at = tape.rel(box(0).box.value), there = was.threads || Math.abs(at - tape.middle) > 40 ? null : () => this.#onTape(tape.spot(at));
+      if (ch === "R" && there) flyIn(added[0], left, there, 0.4, DONE);
+      if (ch === "R" && !there) popIn(added[0], left, 0.4, DONE);
+      if (ch !== "R" && there) flyTo(box(1), there, 0.2, 0.8, 1);
+      if (ch !== "R" && !there) fadeAway(box(1), 0.2, 0.8);
+      liftOff(box(0), 0, 0.4);
+      break;
+    }
     case "G": case "S": case "A": {
       // The key and the value go to the map, and what it has comes back.
       flyTo(box(0), map, 0.03, ch === "S" ? 0.8 : 0.5, 0.5);

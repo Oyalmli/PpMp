@@ -40,7 +40,23 @@ static const char *const op_fn[OP_KINDS] = {
     [OP_LINE] = "ppmp_line", [OP_LINE_CELL] = "ppmp_line_cell",
     [OP_NUMBER] = "ppmp_number", [OP_NUMBER_CELL] = "ppmp_number_cell",
     [OP_SYSTEM] = "ppmp_system",
+    [OP_MAIN_GET] = "ppmp_main_get", [OP_MAIN_SET] = "ppmp_main_set", [OP_MAIN_ADD] = "ppmp_main_add",
 };
+
+/* The call for one of these, or for a `T`. */
+typedef struct { char s[128]; } OpCall;
+static OpCall op_call(const Program *p, const Ranges *ranges, uint32_t i) {
+    const Op *op = &p->ops[i];
+    OpCall call;
+    int64_t low, high;
+    if (op->kind != OP_THREADS) {
+        snprintf(call.s, sizeof call.s, "%s(&R)", op->kind == OP_GET && cell_is_replaced(p, i) ? "ppmp_get_last" : op_fn[op->kind]);
+        return call;
+    }
+    ranges_stored_by(ranges, op->arg, &low, &high);
+    snprintf(call.s, sizeof call.s, "(R.at = %u, ppmp_run(&R, %u, INT64_C(%lld), INT64_C(%lld)))", (unsigned)i, (unsigned)op->arg, (long long)low, (long long)high);
+    return call;
+}
 
 static bool reads_input(uint8_t kind) {
     return kind == OP_LINE || kind == OP_LINE_CELL || kind == OP_NUMBER ||
@@ -52,9 +68,12 @@ static bool uses_mp(uint8_t kind) {
            kind == OP_PRINT_CELL || kind == OP_LINE_CELL || kind == OP_NUMBER_CELL;
 }
 
-static bool does_io(uint8_t kind) { return kind >= OP_WRITE && kind <= OP_SYSTEM; }
+/* T is not, but the threads can. */
+static bool does_io(uint8_t kind) { return kind >= OP_WRITE && kind <= OP_THREADS; }
 
 static bool uses_map(uint8_t kind) { return kind >= OP_MAP_GET && kind <= OP_MAP_ADD; }
+
+static bool uses_main(uint8_t kind) { return kind >= OP_MAIN_GET && kind <= OP_MAIN_ADD; }
 
 static bool is_math(uint8_t kind) {
     return (kind >= OP_ADD && kind <= OP_MOD) || kind == OP_EQ || kind == OP_LT || kind == OP_GT;
@@ -67,7 +86,7 @@ static bool is_bits(uint8_t kind) { return kind >= OP_AND && kind <= OP_XOR; }
 static bool has_fast(uint8_t kind) {
     return is_math(kind) || kind == OP_NEG || kind == OP_NOT || is_bits(kind) || kind == OP_JOIN ||
            kind == OP_LENGTH || kind == OP_FIRST || kind == OP_PREPEND || kind == OP_WRITE || kind == OP_PRINT ||
-           kind == OP_WHERE || uses_map(kind);
+           kind == OP_WHERE || uses_map(kind) || uses_main(kind);
 }
 
 static void indent(FILE *out, int depth) {
@@ -151,8 +170,7 @@ static void emit_plain(const Program *p, const Ranges *ranges, FILE *out, int de
                         (unsigned)op->line, (unsigned)op->col);
                 continue;
             }
-            fprintf(out, "%s(%u, %s(&R));", reads_input(op->kind) ? "READ" : "OP",
-                    (unsigned)i, op->kind == OP_GET && cell_is_replaced(p, i) ? "ppmp_get_last" : op_fn[op->kind]);
+            fprintf(out, "%s(%u, %s);", reads_input(op->kind) ? "READ" : "OP", (unsigned)i, op_call(p, ranges, i).s);
             break;
         }
         fprintf(out, " /* %u:%u */\n", (unsigned)op->line, (unsigned)op->col);
@@ -382,10 +400,13 @@ typedef struct {
 
     /* What goes before the function being written, and its extra variables. */
     FILE *sweeps, *more_vars;
+    bool threads;     /* does the program use any? */
+    uint32_t nwaits;  /* then each has so many numbers about sweeps for itself */
 
     Ranges *ranges;
     uint32_t *target; /* the block that the call at i always calls, or 0 */
     bool wide; /* the function counts on a window with all that `sure` says */
+    bool unsure; /* which may not be there */
     bool opens; /* some function does */
 
     /* How MP moves, see src/emit_mp.h. */
@@ -420,6 +441,7 @@ static bool sure(Gen *g, uint32_t at, Check what) {
     }
     if (!ranges_in_window(g->ranges, at)) return false;
     g->wide = true;
+    g->unsure |= !ranges_window_is_there(g->ranges, at);
     return true;
 }
 
@@ -750,7 +772,8 @@ static bool stays_on_cell(const Program *p, uint32_t from, uint32_t to, bool *us
         case OP_CLEAR: case OP_GOTO: case OP_UP: case OP_DOWN: case OP_MOVE:
         case OP_MOVE_CELL: case OP_CALL: case OP_WRITE: case OP_WRITE_CELL:
         case OP_PRINT: case OP_PRINT_CELL: case OP_FIXED: case OP_LINE:
-        case OP_LINE_CELL: case OP_NUMBER: case OP_NUMBER_CELL: case OP_SYSTEM: return false;
+        case OP_LINE_CELL: case OP_NUMBER: case OP_NUMBER_CELL: case OP_SYSTEM:
+        case OP_MAIN_GET: case OP_MAIN_SET: case OP_MAIN_ADD: case OP_THREADS: return false;
         default: break;
         }
     return true;
@@ -1548,11 +1571,15 @@ static void sweep(Gen *g, const Held *h, uint32_t at) {
         free(names);
         return;
     }
-    g->wide |= sweep_needs_window();
+    if (sweep_needs_window()) {
+        g->wide = true;
+        for (uint32_t i = at; i <= g->p->ops[at].arg; i++) g->unsure |= !ranges_window_is_there(g->ranges, i);
+    }
     id = (unsigned)place_of(g, at, false);
     /* What it knows about sweeps stays, for a block that is called many times
      * and never runs its loop for long. */
-    if (g->block) fprintf(g->more_vars, "    static int64_t wait%u;\n    int64_t left%u = wait%u;\n", id, id, id);
+    if (g->block && g->threads) fprintf(g->more_vars, "    int64_t *const wait%u = &HERE->waits[%u], left%u = *wait%u;\n", id, g->nwaits++, id, id);
+    else if (g->block) fprintf(g->more_vars, "    static int64_t wait%u;\n    int64_t left%u = wait%u;\n", id, id, id);
     else fprintf(g->more_vars, "    int64_t left%u = 0, wait%u = 0;\n", id, id);
     line(g, at, "if (RARELY(left%u-- <= 0) && depth < PPMP_MAX_DEPTH - 16) {", id);
     g->depth++;
@@ -1572,7 +1599,7 @@ static void sweep(Gen *g, const Held *h, uint32_t at) {
     free(names);
     line(g, at, "{");
     line(g, at, "int64_t all[] = {%smp};", all);
-    line(g, at, "left%u = %s(all, &wait%u);", id, name, id);
+    line(g, at, "left%u = %s(all, %swait%u);", id, name, g->block && g->threads ? "" : "&", id);
     for (int i = 0; i < h->n; i++)
         if (changes[i]) line(g, at, h->v[i].bare ? "i%d = all[%d] >> 1;" : "v%d = (Val)all[%d];", (int)h->v[i].n, i);
     if (changes[h->n]) line(g, at, "mp = all[%d];", h->n);
@@ -2440,7 +2467,9 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         bool uses_cell = uses_mp(op->kind);
         if (g->collect && h->mp.known && (op->kind == OP_LINE_CELL || op->kind == OP_NUMBER_CELL))
             add_name(g, h->mp.pos, 0);
-        if (op->kind == OP_CLEAR || op->kind == OP_LINE_CELL || op->kind == OP_NUMBER_CELL) forget_facts(h);
+        if (op->kind == OP_CLEAR || op->kind == OP_LINE_CELL || op->kind == OP_NUMBER_CELL || op->kind == OP_MAIN_SET ||
+            op->kind == OP_MAIN_ADD || op->kind == OP_THREADS)
+            forget_facts(h);
         WANT(pops);
         if (op->kind == OP_WHERE && h->n == MAX_HELD && !g->sure) flush(g, h, i);
         g->reads |= reads_input(op->kind);
@@ -2449,9 +2478,9 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         if (done == NO_ROOM) return LOST;
         if (done == DONE) continue;
         if (uses_cell) leave_cell(g, h, i);
-        if (does_io(op->kind)) store_cell(g, h);
-        if (!has_fast(op->kind)) leave_cell(g, h, i); /* the slow version may do it */
-        g->tape |= uses_cell || does_io(op->kind);
+        if (does_io(op->kind) || op->kind == OP_MAIN_GET) store_cell(g, h);
+        if (!has_fast(op->kind) || op->kind == OP_MAIN_SET || op->kind == OP_MAIN_ADD) leave_cell(g, h, i); /* the slow version may do it */
+        g->tape |= uses_cell || does_io(op->kind) || uses_main(op->kind);
         g->moves |= op->kind == OP_MOVE_CELL;
         Held was = *h;
         h->n -= pops;
@@ -2475,7 +2504,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         Item got[PPMP_SYSTEM_MOST + 1];
         results(g, h, i, pushes, got);
 
-        const char *name = op_fn[op->kind] + strlen("ppmp_");
+        const char *name = op_fn[op->kind] ? op_fn[op->kind] + strlen("ppmp_") : "";
         /* a * b % n is one step, since a * b may well not be small. */
         Val by = op->kind == OP_MUL && i + 2 < to && op[1].kind == OP_PUSH && op[2].kind == OP_MOD
                      ? p->lits[op[1].arg] : VAL_ZERO;
@@ -2527,6 +2556,10 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             line(g, i, "f_not(%s, &%s);", expr(in[0]).s, expr(got[0]).s);
         } else if (g->fast && op->kind == OP_WHERE) {
             line(g, i, "FAST(%s, f_where(mp, &x_), %s);", expr(got[0]).s, slow(g, &was, i, false).s);
+        } else if (g->fast && (op->kind == OP_MAIN_GET || op->kind == OP_MAIN_SET) && in[0].kind != LITERAL && in[pops - 1].kind != LITERAL &&
+                   sure(g, i, IS_SMALL) && sure(g, i, IN_WINDOW)) {
+            if (pushes) line(g, i, "%s = u_main_get(%s);", expr(got[0]).s, expr(in[0]).s);
+            else line(g, i, "u_main_set(%s, %s);", expr(in[0]).s, expr(in[1]).s);
         } else if (g->fast && has_fast(op->kind)) {
             char function[32];
             snprintf(function, sizeof function, "f_%s", name);
@@ -2551,7 +2584,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
              * costs little next to what they do. */
             for (int j = 0; j < pops; j++) line(g, i, "r_push(%u, %s);", at, expr(in[j]).s);
             if (uses_cell) line(g, i, "R.mp = mp;");
-            line(g, i, "%s(%u, %s(&R));", reads_input(op->kind) ? "READ" : "OP", at, op_fn[op->kind]);
+            line(g, i, "%s(%u, %s);", reads_input(op->kind) ? "READ" : "OP", at, op_call(p, g->ranges, i).s);
             if (op->kind == OP_MOVE_CELL) line(g, i, "mp = R.mp;"), mp_lost(h);
             for (int j = pushes; j-- > 0;) line(g, i, "%s = r_pop();", expr(got[j]).s);
         }
@@ -2981,7 +3014,13 @@ static void emit_variables(Gen *g, FILE *out, int takes, const char *more_vars, 
     g->opens |= g->wide;
     if (g->wide || g->framed) fprintf(out, "    Near *%scell0 = R.tape.cell0;\n", g->framed ? "" : "const ");
     if (g->framed) fprintf(out, "    enum { FRAME_LOW = %lld, FRAME_HIGH = %lld };\n", (long long)g->frame_low, (long long)g->frame_high);
-    if (g->wide) fprintf(out, "    const bool shallow = depth + %d < u_deepest;\n", g->deepest);
+    /* The program itself has the test always. It runs only once, and knowing that the
+     * fast version comes first makes C compilers take its loops apart. */
+    const bool may_fail = g->wide && (!g->block || g->unsure);
+    if (g->ranges && ranges_depth(g->ranges, g->block) <= PPMP_MAX_DEPTH - g->deepest) {
+        fprintf(out, "    const bool shallow = %s;\n", may_fail ? "u_deepest > 0" : "true");
+        fprintf(out, "    SURE(depth <= %d);\n", (int)ranges_depth(g->ranges, g->block));
+    } else if (may_fail) fprintf(out, "    const bool shallow = depth + %d < u_deepest;\n", g->deepest);
     else fprintf(out, "    const bool shallow = depth <= PPMP_MAX_DEPTH - %d;\n", g->deepest);
     if (!g->regs) fprintf(out, "    enum { STACKED = %d };\n    Val *sp, *bot, *lim;\n", g->stacked);
 }
@@ -3032,11 +3071,11 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
         g->vars = takes;
         g->deepest = 0;
         g->text_vars = g->wide_vars = g->bare_vars = 0;
-        g->wide = g->framed = g->again = g->split = false;
+        g->wide = g->unsure = g->framed = g->again = g->split = false;
         if (to - from <= MAX_TWICE) {
             learn_texts(g, from, to);
             weigh(g, from, to);
-            g->stacked = g->wide = g->framed = false;
+            g->stacked = g->wide = g->unsure = g->framed = false;
             emit_version(g, true, from, to);
             g->split = splits(g, from, takes);
         }
@@ -3192,12 +3231,37 @@ static const char postlude[] =
     "    own_clear();\n"
     "    restore();\n"
     "}\n"
+    "#if PPMP_THREADS\n"
+    "static void first(void) {\n"
+    "    literals();\n"
+    "    HERE->waits = ppmp_alloc((WAITS + 1) * sizeof(int64_t));\n"
+    "    for (int i = 0; i <= WAITS; i++) HERE->waits[i] = 0;\n"
+    "}\n"
+    "/* These are not for the main program, so what HERE says there does not count here. */\n"
+    "static __attribute__((noinline)) void begin(void) {\n"
+    "    first();\n"
+    "    if (THREAD_WINDOW) u_open(THREAD_WINDOW);\n"
+    "}\n"
+    "static __attribute__((noinline)) void thread(uint32_t block) {\n"
+    "    own_clear();\n"
+    "    run_block(block);\n"
+    "}\n"
+    "static const PpmpProgram all = {NULL, ppmp_file, ppmp_pos, first, fresh, program, PLAIN, NBLOCKS > 0, USES_RANDOM, begin, thread};\n"
+    "#else\n"
+    "#define u_main_begin() ((void)0)\n"
     "static const PpmpProgram all = {&R, ppmp_file, ppmp_pos, literals, fresh, program, PLAIN, NBLOCKS > 0, USES_RANDOM};\n"
+    "#endif\n"
     "\n"
     "#if TAKES_OVER\n"
-    "void ppmp_take_over(const PpmpTakeover *from) { ppmp_main_from(&all, from); }\n"
+    "void ppmp_take_over(const PpmpTakeover *from) {\n"
+    "    u_main_begin();\n"
+    "    ppmp_main_from(&all, from);\n"
+    "}\n"
     "#else\n"
-    "int main(int argc, char **argv) { return ppmp_main(&all, argc, argv); }\n"
+    "int main(int argc, char **argv) {\n"
+    "    u_main_begin();\n"
+    "    return ppmp_main(&all, argc, argv);\n"
+    "}\n"
     "#endif\n";
 
 /* All functions of the program. */
@@ -3243,6 +3307,8 @@ static void emit_program(Gen *g, FILE *out, uint32_t from) {
     emit_body(g, out, "__attribute__((noinline)) static void program(void)", from, p->nops);
 }
 
+#define ANSWERS_MOST 16000000 /* bytes, for a program that has to note what the system gave */
+
 /* For writing them once more, so that the program never has to start over. */
 static void count_on_nothing(Gen *g) {
     g->assume = false;
@@ -3285,7 +3351,15 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
     fprintf(out, "#define NBLOCKS %u\n#define TAKES_OVER %d\n", (unsigned)p->nblocks, kind == C_TAKEOVER);
     int64_t low, high;
     ranges_cells(g.ranges, &low, &high);
-    fprintf(out, "#define PPMP_CELL_BITS %d\n#define PPMP_CELL_SIGN %d\n", ranges_cell_bits(g.ranges), low < 0);
+    const bool threads = program_uses(p, OP_THREADS) || program_uses(p, OP_MAIN_GET) || program_uses(p, OP_MAIN_SET) || program_uses(p, OP_MAIN_ADD);
+    int bits = ranges_cell_bits(g.ranges);
+    bool sign = low < 0;
+    /* There is not a runtime for each kind of cell for these. */
+    if (threads && bits == 32 && !sign) bits = 64;
+    else if (threads && bits < 32 && (bits == 16 || sign)) bits = 32, sign = true;
+    fprintf(out, "#define PPMP_THREADS %d\n", threads);
+    if (threads) fprintf(out, "#define PPMP_USES_D %d\n", program_uses(p, OP_MAIN_ADD));
+    fprintf(out, "#define PPMP_CELL_BITS %d\n#define PPMP_CELL_SIGN %d\n", bits, sign && bits < 64);
     fputs("#ifdef PPMP_CHECK\n#define PPMP_OWNED(first, last) (0", out);
     for (int k = 0; k < ranges_owned(g.ranges); k++) {
         long long cell = ranges_owned_cell(g.ranges, k);
@@ -3313,7 +3387,8 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
     fputs(prelude, out);
 
     /* Numbers and texts too large for one word are built once at the start. */
-    fprintf(out, "static Val L[%u];\n\n", (unsigned)p->nlits + 1);
+    if (threads) fputs("#define L (HERE->lits)\n\n", out);
+    else fprintf(out, "static Val L[%u];\n\n", (unsigned)p->nlits + 1);
     for (uint32_t i = 0; i < p->nlits; i++) {
         Val v = p->lits[i];
         if (val_is_small(v)) continue;
@@ -3324,6 +3399,7 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
         fputs("\n};\n", out);
     }
     fputs("\nstatic void literals(void) {\n", out);
+    if (threads) fprintf(out, "    L = ppmp_alloc(%u * sizeof(Val));\n", (unsigned)p->nlits + 1);
     for (uint32_t i = 0; i < p->nlits; i++)
         if (!val_is_small(p->lits[i]))
             fprintf(out, "    L[%u] = val_from_bytes(lit%u, sizeof lit%u);\n",
@@ -3335,8 +3411,11 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
     for (int k = 0; k < ranges_owned(g.ranges); k++)
         fprintf(out, ", at_%s = %lld", ranges_cell_name(ranges_owned_cell(g.ranges, k)).s, (long long)ranges_owned_cell(g.ranges, k));
     fputs(" };\n", out);
-    for (int k = 0; k < ranges_owned(g.ranges); k++)
-        fprintf(out, "static Val %s;\n", ranges_cell_name(ranges_owned_cell(g.ranges, k)).s);
+    for (int k = 0; k < ranges_owned(g.ranges); k++) {
+        const OwnName name = ranges_cell_name(ranges_owned_cell(g.ranges, k));
+        if (threads) fprintf(out, "#define %s (HERE->own[%d])\n", name.s, k);
+        else fprintf(out, "static Val %s;\n", name.s);
+    }
     fputs("static void own_clear(void) {", out);
     for (int k = 0; k < ranges_owned(g.ranges); k++)
         fprintf(out, "\n    %s = VAL_ZERO;", ranges_cell_name(ranges_owned_cell(g.ranges, k)).s);
@@ -3345,11 +3424,15 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
     memset(g.effect, 0, ((size_t)p->nblocks + 1) * sizeof *g.effect);
     find_names(&g);
     g.assume = true;
-    /* A program that talks to the system cannot start over, since that would do things
-     * twice. So it may count on something only if that needs no test. */
+    /* A program that starts over must not call the system twice, so what the calls gave is
+     * noted. If that can be much, the program may count on something only if that needs no
+     * test. A thread cannot start over either, and what the program stores in a cell is
+     * not on its tape. */
+    if (threads) g.threads = true, count_on_nothing(&g);
     char *text = NULL;
     size_t size = 0;
-    FILE *aside = program_uses(p, OP_SYSTEM) ? open_memstream(&text, &size) : NULL;
+    const bool twice = program_uses(p, OP_SYSTEM) && (program_forks(p) || ranges_answers(g.ranges) > ANSWERS_MOST);
+    FILE *aside = twice ? open_memstream(&text, &size) : NULL;
     emit_program(&g, aside ? aside : out, from);
     if (aside) {
         fclose(aside);
@@ -3357,7 +3440,8 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
         else fwrite(text, 1, size, out);
         free(text);
     }
-    fprintf(out, "\n#define PLAIN %s\n", g.assumed ? "xprogram" : "0");
+    if (threads) g.assumed = false;
+    fprintf(out, "\n#define PLAIN %s\n#define WAITS %u\n", g.assumed ? "xprogram" : "0", (unsigned)g.nwaits);
     if (g.assumed) {
         /* The same without counting on anything, under other names. */
         fputs("#define blocks xblocks\n#define run_block xrun_block\n#define program xprogram\n", out);
@@ -3370,10 +3454,11 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
         emit_program(&g, out, from);
         fputs("#undef program\n", out);
     }
-    fprintf(out, "#define WINDOW %u\n", g.opens ? (unsigned)ranges_window(g.ranges) : 0);
+    fprintf(out, "#define WINDOW %u\n", g.opens ? (unsigned)ranges_window(g.ranges, false) : 0);
+    if (threads) fprintf(out, "#define THREAD_WINDOW %u\n", g.opens ? (unsigned)ranges_window(g.ranges, true) : 0);
     emit_start(&g, out);
     const RuntimeObject *object = ppmp_runtime_objects;
-    while (object->bits && (object->bits != ranges_cell_bits(g.ranges) || object->sign != (low < 0))) object++;
+    while (object->bits && (object->bits != bits || object->sign != (sign && bits < 64) || object->threads != threads)) object++;
     ranges_free(g.ranges);
     free(g.target);
     free(g.shift);

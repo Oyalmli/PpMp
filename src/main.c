@@ -17,7 +17,7 @@ enum { EXIT_RUNTIME = 1, EXIT_COMPILE = 2 };
 
 static const char usage[] =
     "usage: ppmp [FILE] [--seed N] [--max-memory SIZE]\n"
-    "       ppmp run FILE [--seed N] [--max-memory SIZE] [--trace FILE]\n"
+    "       ppmp run FILE [--seed N] [--max-memory SIZE] [--threads N] [--trace FILE]\n"
     "       ppmp build FILE [-o NAME] [--precompute N] [--emit-c FILE]\n"
     "                       [--explain-memory] [--no-memory-warnings]\n"
     "\n"
@@ -28,6 +28,8 @@ static const char usage[] =
     "\n"
     "  --seed N            sets the random seed, from 0 to 2^64 - 1\n"
     "  --max-memory SIZE   stops the program if it uses more, as in 512M\n"
+    "  --threads N         runs up to N threads of the program at the same time, once it\n"
+    "                      is compiled. Without it that is one for each core\n"
     "  --trace FILE        writes one line of JSON to FILE for every step\n"
     "  --precompute N      runs the start of the program while building, for up to N\n"
     "                      steps, as in 100M, so that the result goes on from there\n"
@@ -131,9 +133,11 @@ static int cmd_run(int argc, char **argv) {
     uint64_t seed = 0;
     bool have_seed = false;
     size_t limit = 0;
+    int threads = 0;
 
     for (int i = 0; i < argc; i++) {
         int known = ppmp_host_option(argc, argv, &i, "ppmp", &seed, &have_seed, &limit);
+        if (!known) known = ppmp_host_threads(argc, argv, &i, "ppmp", &threads);
         if (known < 0) return EXIT_COMPILE;
         if (known) continue;
         if (!strcmp(argv[i], "--trace")) {
@@ -177,6 +181,8 @@ static int cmd_run(int argc, char **argv) {
     run_in.rt.out_fn = hands_over ? handover_write : ppmp_host_write;
     ppmp_show(&run_in.rt);
     if (hands_over) {
+        handover_watch(&run_in);
+        handover_threads(threads);
         if (when && *when >= '0' && *when <= '9') { /* after so many steps, for tests */
             uint64_t steps = strtoull(when, NULL, 10);
             for (;;) {

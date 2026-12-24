@@ -1,6 +1,7 @@
 /* Runtime state and the operations that are not input or output. */
 #include "ppmp.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define NEED(n)                                                     \
@@ -14,6 +15,9 @@
 static const char err_text[] = "negative number used as text";
 static const char err_byte[] = "byte outside 0-255";
 static const char err_mp[] = "MP moved outside the signed 64-bit range";
+#if !PPMP_THREADS
+static const char err_cell[] = "the number of a cell must fit in 64 bits";
+#endif
 
 PPMP_FN void ppmp_init(Rt *rt, uint64_t seed) {
     memset(rt, 0, sizeof *rt);
@@ -24,6 +28,9 @@ PPMP_FN void ppmp_init(Rt *rt, uint64_t seed) {
     rt->rng = seed;
 }
 
+#if !PPMP_THREADS
+static void side_free(Rt *rt);
+#endif
 PPMP_FN void ppmp_destroy(Rt *rt) {
     for (size_t i = 0; i < rt->sp; i++) val_drop(rt->stack[i]);
     ppmp_free(rt->stack, rt->cap * sizeof *rt->stack);
@@ -31,6 +38,9 @@ PPMP_FN void ppmp_destroy(Rt *rt) {
     ppmp_free(rt->in, rt->in_cap);
     tape_free(&rt->tape);
     map_free(&rt->map);
+#if !PPMP_THREADS
+    side_free(rt);
+#endif
     memset(rt, 0, sizeof *rt);
 }
 
@@ -254,6 +264,140 @@ PPMP_FN int ppmp_map_add(Rt *rt) {
     rt->sp--;
     return PPMP_OK;
 }
+
+/* ------------------------------------------------------------------ */
+/* Threads                                                             */
+/* ------------------------------------------------------------------ */
+
+#if !PPMP_THREADS /* else see threads.c */
+
+static Tape *main_tape(Rt *rt) { return ppmp_in_thread(rt) ? &rt->side->tape : &rt->tape; }
+
+PPMP_FN int ppmp_main_get(Rt *rt) {
+    NEED(1);
+    int64_t pos;
+    if (!val_to_i64(TOP(0), &pos)) return ppmp_fail(rt, err_cell);
+    val_drop(TOP(0));
+    TOP(0) = val_keep(tape_get(main_tape(rt), pos));
+    return PPMP_OK;
+}
+
+PPMP_FN int ppmp_main_set(Rt *rt) {
+    NEED(2);
+    int64_t pos;
+    if (!val_to_i64(TOP(0), &pos)) return ppmp_fail(rt, err_cell);
+    val_drop(TOP(0));
+    rt->sp -= 2;
+    tape_set(main_tape(rt), pos, rt->stack[rt->sp]);
+    return PPMP_OK;
+}
+
+PPMP_FN int ppmp_main_add(Rt *rt) {
+    NEED(2);
+    int64_t pos;
+    if (!val_to_i64(TOP(0), &pos)) return ppmp_fail(rt, err_cell);
+    val_drop(TOP(0));
+    rt->sp -= 2;
+    Tape *t = main_tape(rt);
+    const Val was = tape_take(t, pos);
+    tape_set(t, pos, val_add(was, rt->stack[rt->sp]));
+    return PPMP_OK;
+}
+
+/* What the main program has, and what the thread has. */
+static void change_sides(Rt *rt) {
+    PpmpSide *s = rt->side, was = *s;
+    s->stack = rt->stack, s->sp = rt->sp, s->cap = rt->cap;
+    s->tape = rt->tape, s->mp = rt->mp, s->map = rt->map;
+    s->rng = rt->rng, s->depth = rt->depth;
+    rt->stack = was.stack, rt->sp = was.sp, rt->cap = was.cap;
+    rt->tape = was.tape, rt->mp = was.mp, rt->map = was.map;
+    rt->rng = was.rng, rt->depth = was.depth;
+    s->on = !was.on;
+}
+
+static void side_free(Rt *rt) {
+    PpmpSide *s = rt->side;
+    if (!s) return;
+    while (s->sp) val_drop(s->stack[--s->sp]);
+    ppmp_free(s->stack, s->cap * sizeof *s->stack);
+    tape_free(&s->tape);
+    map_free(&s->map);
+    ppmp_free(s, sizeof *s);
+    rt->side = NULL;
+}
+
+static void thread_begin(Rt *rt) {
+    const PpmpSide *s = rt->side;
+    rt->stack[rt->sp++] = val_of_small(s->thread);
+    rt->mp = 0;
+    rt->depth = 1;
+    rt->rng = ppmp_thread_rng(s->seed, s->thread);
+}
+
+/* Drops what a thread had. */
+static void thread_over(Rt *rt) {
+    while (rt->sp) val_drop(rt->stack[--rt->sp]);
+    tape_restart(&rt->tape, INT64_MIN, INT64_MAX);
+    map_free(&rt->map);
+}
+
+PPMP_FN int ppmp_threads(Rt *rt, uint32_t block, bool *any) {
+    NEED(2);
+    /* That is what the operation before it left, unless a line came in between. */
+    if (TOP(0) != val_of_small(block)) return ppmp_fail(rt, "this is not the block right before T");
+    const Val n = TOP(1);
+    if (ppmp_in_thread(rt)) return ppmp_fail(rt, "a thread cannot start threads");
+    if (!val_is_small(n) && !val_is_neg(n)) return ppmp_fail(rt, "too many threads");
+    const int64_t threads = val_is_small(n) ? val_small(n) : 0;
+    const uint64_t seed = ppmp_threads_seed(&rt->rng);
+    val_drop(n);
+    rt->sp -= 2;
+    if (rt->answers) rt->answers->round++;
+    *any = threads > 0;
+    if (!*any) return PPMP_OK;
+    if (!rt->side) {
+        rt->side = ppmp_alloc(sizeof *rt->side);
+        memset(rt->side, 0, sizeof *rt->side);
+        rt->side->cap = 256;
+        rt->side->stack = ppmp_alloc(256 * sizeof(Val));
+        if (rt->tape.nmax) tape_use_window(&rt->side->tape);
+    }
+    change_sides(rt);
+    rt->side->thread = 0;
+    rt->side->threads = threads;
+    rt->side->seed = seed;
+    rt->side->at = rt->at;
+    thread_begin(rt);
+    return PPMP_OK;
+}
+
+PPMP_FN bool ppmp_threads_next(Rt *rt) {
+#ifndef __wasm__
+    if (rt->side->child) { /* only the first process goes on with the others */
+        ppmp_flush(rt);
+        exit(0);
+    }
+#endif
+    if (rt->side->thread + 1 == rt->side->threads) {
+        ppmp_threads_end(rt);
+        return false;
+    }
+    thread_over(rt);
+    rt->side->thread++;
+    thread_begin(rt);
+    return true;
+}
+
+PPMP_FN void ppmp_threads_end(Rt *rt) {
+    if (!ppmp_in_thread(rt)) return;
+    thread_over(rt);
+    change_sides(rt);
+    /* A session must come to the same place with the same memory each time. */
+    if (!rt->tape.nmax) side_free(rt);
+}
+
+#endif
 
 PPMP_FN int ppmp_split(Rt *rt) {
     NEED(2);

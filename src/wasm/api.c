@@ -224,7 +224,8 @@ static void put_map(void) {
 }
 
 /* The state, with the top `most` values of the stack, top last, and the
- * cells near MP that are not 0. "map" is there only if the program has used it. */
+ * cells near MP that are not 0. "map" is there only if the program has used it, and
+ * "thread" and "threads" only while one runs. All the rest is then that of the thread. */
 EXPORT(view) void view(size_t most) {
     const Interp *in = &S.in;
     Rt *rt = &S.in.rt;
@@ -235,6 +236,12 @@ EXPORT(view) void view(size_t most) {
     put_num(in->pc);
     put(",\"ended\":");
     put(session_ended(&S) ? "true" : "false");
+    if (ppmp_in_thread(rt)) {
+        put(",\"thread\":");
+        put_int(rt->side->thread);
+        put(",\"threads\":");
+        put_int(rt->side->threads);
+    }
     put(",\"sp\":");
     put_num(rt->sp);
     put(",\"stack\":[");

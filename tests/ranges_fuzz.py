@@ -5,8 +5,10 @@
 
 The programs have loops with counters on the stack and in cells, tables, ifs
 that keep an index inside its table, sums, loops that multiply or divide until
-they end, and blocks that call themselves, all with numbers close to 2^62 and positions close to the ends of the window. Most
-run without an error. They are built with -DPPMP_CHECK, with which every place
+they end, conditions put together with & and |, and blocks that call themselves
+and each other, some of them up to the 100000 calls that may wait. All have
+numbers close to 2^62 and positions close to the ends of the window. Most run
+without an error. They are built with -DPPMP_CHECK, with which every place
 that leaves out a test looks whether that was right, and once as usual, and have
 to do the same as in `ppmp run`. The last line also says how many of the tests
 in the C code were left out. PPMP names the ppmp binary to test.
@@ -226,6 +228,10 @@ def sort(rng):
         start, int(start) + n - 1, lit(int(start)), n)
 
 
+def k_or_edge(r):
+    return r.choice([0, 3, 9, 1000, 2**20, 2**40, 2**50, SMALL_MAX // 100])
+
+
 class Edges:
     """Values whose ends are known, used where the end just fits or just does not."""
 
@@ -264,9 +270,13 @@ class Edges:
         n, step, k = r.choice([3, 5, 8, 16, 33]), r.choice([1, 1, 2, 3]), r.randint(0, 9)
         self.cell += 3
         c, top = lit(self.cell), (n - 1) // step * step
-        kind = r.randrange(37)
-        if r.random() < 0.25:
+        kind = r.randrange(38)
+        if r.random() < 0.2:
             return self.by_factors(c)
+        if r.random() < 0.2:
+            return self.by_calls(c)
+        if r.random() < 0.1:
+            return self.by_conditions()
         u = self.uses
         if kind == 0:
             return "%d[%s1-:]$" % (n, u(1, n))
@@ -369,11 +379,128 @@ class Edges:
             if r.random() < 0.6:
                 return "0 %sts[%stg%d<%stg%d+s{%stg%s$}?%stg40<]" % (c, c, n, c, step, c, u(step, top + step), c)
             return "0[:%sts%stg%d<%stg%d+s{%stg%s$}?1+:40<]$" % (c, c, n, c, step, c, u(step, n - 1 + step))
+        if kind == 37:
+            # a flag about a cell that changes places with another one in a loop
+            a, b, k = c, lit(self.cell + 1), r.randint(1, 8)
+            swap = b + "tg" + a + "tg" + b + "ts" + a + "ts"
+            return "%du%sts%du%sts%s%stg%d%s[:{%stg%s$}?%s%s]$" % (
+                r.randint(9, 12), a, r.randint(9, 12), b, swap, a, k, "<", a, u(0, k - 1), swap, r.choice(["10u", "10u", "3u"]))
         if kind == 21:
             # two numbers that keep their distance
             return "%d 0[oo-%s$z%d+z%d+:%d<]$$" % (k, u(k, k), step, step, n * step)
         # a cell that is cleared or set to another value in some passes
         return "%d %sts%d[%stg%s$:2%%{%st%s}?1-:]$" % (k, c, n, c, u(0, k), c, r.choice(["1x", "%d_s" % step, "%d s" % (k + 1), "g1+s", "0s"]))
+
+    def by_calls(self, c):
+        """Blocks that call themselves, or each other, with all that they get and leave."""
+        r, u = self.rng, self.uses
+        self.cell += 3
+        other, call, call_other = lit(self.cell), c + "tg@", lit(self.cell) + "tg@"
+        got, left, kind = set(), set(), r.randrange(8)
+        few = lambda values: u(min(values), max(values))
+        if kind < 2:
+            # two calls, such as for Fibonacci numbers
+            end, op, n = r.randint(1, 4), r.choice("+++-*"), r.randint(1, 15)
+            i, j, base = r.randint(1, end), r.randint(1, end), r.choice([None, 1, 2, k_or_edge(r)])
+
+            def f(n):
+                got.add(n)
+                if n < end:
+                    return n if base is None else base
+                a, b = f(n - i), f(n - j)
+                left.add(a + b if op == "+" else a - b if op == "-" else a * b)
+                if max(left) > 2**70:
+                    raise OverflowError
+                return a + b if op == "+" else a - b if op == "-" else a * b
+
+            while True:
+                got.clear(), left.clear()
+                try:
+                    result = f(n)
+                    break
+                except OverflowError:
+                    n -= 1
+            return "{:%s$:%d<{%s}{:%d-%sz%d-%s%s%s};}%sts%d %s%s$" % (
+                few(got), end, "" if base is None else "$" + lit(base), i, call, j, call, op, few(left) if left else "", c, n, call, u(result, result))
+        if kind == 2:
+            # two numbers, whose difference counts too
+            n, k, apart = r.randint(2, 9), r.randint(0, 9), set()
+
+            def g(n, k):
+                got.add(n), apart.add(n - k)
+                left.add(1 if n == k or not k else g(n - 1, k) + g(n - 1, k - 1))
+                return 1 if n == k or not k else g(n - 1, k) + g(n - 1, k - 1)
+
+            result = g(n, min(n, k))
+            return "{oo-%s$o%s$oo=o!%s{$$1}{z1-zoo%srr1-%s+};}%sts%d %d %s%s$" % (
+                few(apart), few(got), r.choice("+|"), call, call, c, n, min(n, k), call, few(left))
+        if kind == 3:
+            # a circle of two
+            n, i, j, a, b, end = r.randint(0, 20), r.randint(1, 3), r.randint(1, 3), r.randint(0, 9), r.randint(0, 9), r.randint(0, 3)
+            seen, x, turn = (set(), set()), n, 0
+            while True:
+                seen[turn].add(x)
+                if x < end:
+                    break
+                x, turn = x - (j if turn else i), 1 - turn
+            seen[1].add(seen[1].pop() if seen[1] else 0)
+            return "{:%s$:%d<{$%d}{%d-%s1+};}%sts{:%s$:%d<{$%d}{%d-%s2+};}%sts%d %sp" % (
+                few(seen[0]), end, a, i, call_other, c, few(seen[1]), end, b, j, call, other, n, call)
+        if kind == 4:
+            # a cell that counts how deep it is
+            n = r.randint(0, 12)
+            return "{%stg1+s%stg%s$:{1-%s}{$};%stg%s1-%sts}%sts0 %sts%d %s" % (
+                other, other, u(1, n + 1), call, other, u(1, n + 1) if r.random() < 0.7 else "", other, c, other, n, call)
+        if kind == 5:
+            # by a factor, with something to do after each call
+            n, d = r.choice([1, 9, 100, 1023, 1024, 99999, SMALL_MAX]), r.choice([2, 3, 10])
+            x, digits = n, []
+            while x:
+                digits.append(x % d)
+                x //= d
+            sums = [sum(digits[i:]) for i in range(len(digits))]
+            return "{:%s$:{:%d%%z%d/%s+%s}?}%sts%d %s%s$" % (u(0, n), d, d, call, u(min(sums), max(sums)), c, n, call, u(sum(digits), sum(digits)))
+        if kind == 6:
+            # a call for each pass of a loop, which adds up in a cell
+            n, m = r.randint(1, 4), r.randint(1, 4)
+            return "{:%s$:%d={$%stg1+s}{0[o1+%s1+:%d<]$$};}%sts0 %sts0 %s%stg%s$" % (
+                u(0, n), n, other, call, m, c, other, call, other, u(m ** n, m ** n))
+        # the last thing it does, so that they do not wait for each other
+        n, step = r.choice([5, 40, 63, 64, 65, 66, 200, 150000]), r.randint(1, 3)
+        use = u(-step + 1, n) if n <= 200 else "" # with more it would get to the cell of the block
+        return "{:%s$:0>{%d-%s}{$};}%sts%d %s" % (use, step, call, c, n, call)
+
+    def by_conditions(self):
+        """Conditions put together, and numbers that depend on two others."""
+        r, u = self.rng, self.uses
+        lo, hi, n = r.randint(-5, 5), r.randint(5, 12), 20
+        if r.random() < 0.3:
+            # n / b + b
+            k, first, last = r.choice([1, 2, 3, 7, 12, 20, 99, 1000, 2**40]), r.randint(1, 4), r.choice([5, 12, 100, 300])
+            values = [k // b + b for b in range(first, last)]
+            if r.random() < 0.5:
+                return "%d[%do/o+%s$1+:%d<]$" % (first, k, u(min(values), max(values)), last)
+            x, seen = k // 2 + 1, []
+            while True:
+                seen.append(x)
+                y = (x + k // x) // 2
+                if y >= x:
+                    break
+                x = y
+            return "%d[%s%do/o+2/oo>{z$1}{$0};]%s$" % (k // 2 + 1, u(min(seen), max(seen)), k, u(x, x))
+        other = r.randint(0, 9)
+        below, over = ":%s<" % lit(lo), "o%s>" % lit(hi)
+        inside = [":%s<!" % lit(lo) + "o%s>!" % lit(hi) + r.choice("&*"), ":%s>" % lit(lo - 1) + "o%s<" % lit(hi + 1) + r.choice("&*"),
+                  below + over + r.choice("|+") + "!", below + "!" + over + "!" + r.choice("&*") + "!!",
+                  below + over + r.choice("|+") + "o%d=" % other + r.choice("|+") + "!",
+                  ":%d=" % other + "o%s<" % lit(lo) + "|" + over + "o%s=" % lit(hi + 1) + "||!",
+                  below + "!" + over + "!&" + "o%d=&" % other]
+        test, both = r.choice(inside), None
+        if test.endswith("=&"):
+            both = (other, other) if lo <= other <= hi else (0, 0)
+        yes, no = u(*(both or (lo, hi))), u(-n, n)
+        turned = r.random() < 0.5
+        return "%d_[%s{%s}{%s};1+:%d<]$" % (n, test + ("!" if turned else ""), no if turned else yes, yes if turned else no, n + 1)
 
     def by_factors(self, c):
         """Loops that end since a number gets smaller or larger by a factor, or after a few passes."""
@@ -483,8 +610,11 @@ def one(seed):
             return "skipped", 0, 0
         for flags in (FLAGS + " -DPPMP_CHECK", FLAGS):
             env = dict(os.environ, PPMP_CFLAGS=flags)
-            built = subprocess.run([PPMP, "build", path, "-o", exe, "--emit-c", exe + ".c", "--no-memory-warnings"],
-                                   capture_output=True, env=env)
+            try:
+                built = subprocess.run([PPMP, "build", path, "-o", exe, "--emit-c", exe + ".c", "--no-memory-warnings"],
+                                       capture_output=True, env=env, timeout=60)
+            except subprocess.TimeoutExpired:
+                return "seed %d takes too long to build\n%s" % (seed, text), 0, 0
             if built.returncode:
                 return "seed %d does not build\n%s\n%s" % (seed, text, built.stderr.decode()[-2000:]), 0, 0
             got = run([exe] + args)

@@ -84,13 +84,15 @@ PPMP_FN int ppmp_system(Rt *rt) { return ppmp_fail(rt, "I needs an operating sys
 /* Finds the function. False if the system has none with that name. */
 PPMP_FN bool ppmp_system_find(PpmpSystem *f) {
     static void *all; /* what the program itself can call */
+    ppmp_lock();
     if (!all) all = dlopen(NULL, RTLD_LAZY);
+    ppmp_unlock();
     f->at = dlsym(all, f->name);
     return f->at;
 }
 
 /* The function that this text is about, or NULL after an error. */
-static const PpmpSystem *system_of(Rt *rt, Val text) {
+static const PpmpSystem *system_of(Rt *rt, Val text, PpmpSystem *found) {
     /* The ones used so far. Reading the text takes less time than any call. */
     static struct { size_t n; uint8_t text[PPMP_SYSTEM_TEXT]; PpmpSystem f; } known[32];
     uint8_t s[PPMP_SYSTEM_TEXT];
@@ -102,7 +104,11 @@ static const PpmpSystem *system_of(Rt *rt, Val text) {
     val_text_copy(text, s, 0, n);
     for (size_t i = 0; i < n; i++) hash = hash * 31 + s[i];
     hash = (hash ^ hash >> 7) % (sizeof known / sizeof *known);
-    if (n && known[hash].n == n && !memcmp(known[hash].text, s, n)) return &known[hash].f;
+    ppmp_lock();
+    const bool there = n && known[hash].n == n && !memcmp(known[hash].text, s, n);
+    if (there) *found = known[hash].f;
+    ppmp_unlock();
+    if (there) return found;
     PpmpSystem f;
     const char *wrong = ppmp_system_parse(&f, s, n);
     if (!wrong && !ppmp_system_find(&f)) {
@@ -113,10 +119,13 @@ static const PpmpSystem *system_of(Rt *rt, Val text) {
         ppmp_fail(rt, wrong);
         return NULL;
     }
+    ppmp_lock();
     known[hash].n = n;
     memcpy(known[hash].text, s, n);
     known[hash].f = f;
-    return &known[hash].f;
+    ppmp_unlock();
+    *found = f;
+    return found;
 }
 
 PPMP_FN bool ppmp_system_waits(Rt *rt) {
@@ -124,7 +133,8 @@ PPMP_FN bool ppmp_system_waits(Rt *rt) {
         "accept", "read", "recv", "recvfrom", "recvmsg", "connect", "poll", "select", "kevent", "epoll_wait", "sleep",
         "usleep", "nanosleep", "pause", "wait", "waitpid", "system", "getchar", "flock",
     };
-    const PpmpSystem *f = rt->sp ? system_of(rt, rt->stack[rt->sp - 1]) : NULL;
+    PpmpSystem found;
+    const PpmpSystem *f = rt->sp ? system_of(rt, rt->stack[rt->sp - 1], &found) : NULL;
     for (size_t i = 0; f && i < sizeof those / sizeof *those; i++)
         if (!strcmp(f->name, those[i])) return true;
     return false;
@@ -212,13 +222,90 @@ static void system_note(Rt *rt, const PpmpSystem *f, const Val *left) {
     log->at = ++log->n;
 }
 
+/* Answers for a program that will start over. See src/handover.c. */
+#define ANSWERS_MOST ((size_t)64 << 20) /* bytes */
+
+static uint64_t answers_mix(const Rt *rt, int takes) {
+    uint64_t mix = 0;
+    for (int i = 0; i < takes; i++) {
+        const Val v = rt->stack[rt->sp - (size_t)(takes - i)];
+        mix = (mix ^ (val_is_small(v) ? v : val_is_neg(v) ? 1 : val_text_len(v))) * UINT64_C(0x9E3779B97F4A7C15);
+        mix ^= mix >> 32;
+    }
+    return mix << 8;
+}
+static void answers_drop(Rt *rt) {
+    PpmpAnswers *a = rt->answers;
+    rt->answers = NULL;
+    for (size_t i = 0; i < a->n;) {
+        if ((a->v[i] & 255) == 255) i += 2;
+        else for (size_t k = a->v[i++] & 255; k; k--) val_drop(a->v[i++]);
+    }
+    free(a->v);
+    a->v = NULL;
+    a->n = a->cap = 0;
+}
+/* A pair of numbers before the calls in a `T`, or before those of one thread: which it
+ * is, with 255 as the lowest byte, and how many numbers come after the pair, times 256. */
+static size_t answers_part(PpmpAnswers *a, uint64_t which) {
+    a->v[a->n++] = which << 8 | 255;
+    a->v[a->n++] = 0;
+    return a->n;
+}
+static void answers_note(Rt *rt, int takes, const Val *left, int leaves) {
+    PpmpAnswers *a = rt->answers;
+    if (__atomic_load_n(&a->useless, __ATOMIC_RELAXED)) {
+        answers_drop(rt);
+        return;
+    }
+    if (a->n * sizeof *a->v + a->bytes > ANSWERS_MOST && a->give_up()) {
+        answers_drop(rt);
+        return;
+    }
+    if (a->cap - a->n < PPMP_SYSTEM_MOST + 6) {
+        a->cap = a->cap * 2 + 256;
+        a->v = realloc(a->v, a->cap * sizeof *a->v);
+        if (!a->v) ppmp_fatal("out of memory");
+    }
+    const bool thread = ppmp_in_thread(rt);
+    if (thread) {
+        if (!a->of_round || a->v[a->of_round - 2] != (a->round << 8 | 255)) a->of_round = answers_part(a, a->round), a->of_thread = 0;
+        const uint64_t number = (uint64_t)rt->side->thread;
+        if (!a->of_thread || a->v[a->of_thread - 2] != (number << 8 | 255)) a->of_thread = answers_part(a, number);
+    }
+    a->v[a->n++] = answers_mix(rt, takes) | (uint64_t)leaves;
+    for (int i = 0; i < leaves; i++) {
+        a->v[a->n++] = val_keep(left[i]);
+        if (!val_is_small(left[i])) a->bytes += val_is_neg(left[i]) ? 16 : val_text_len(left[i]);
+    }
+    if (thread) {
+        a->v[a->of_round - 1] = (a->n - a->of_round) << 8;
+        a->v[a->of_thread - 1] = (a->n - a->of_thread) << 8;
+    }
+}
+/* The next answer. The list keeps its values, which are from the memory of the
+ * interpreter, so that the program never frees one. */
+static int answers_next(Rt *rt, int takes, int leaves) {
+    PpmpAnswers *a = rt->answers;
+    if (a->v[a->at++] != (answers_mix(rt, takes) | (uint64_t)leaves)) return ppmp_fail(rt, "the compiled program makes other calls to the system, which is a bug in ppmp");
+    Val left[PPMP_SYSTEM_MOST + 1];
+    for (int i = 0; i < leaves; i++) left[i] = val_keep(a->v[a->at++]);
+    return system_leave(rt, takes, left, leaves);
+}
+
 PPMP_FN int ppmp_system(Rt *rt) {
     if (!rt->sp) return ppmp_too_few(rt);
-    const PpmpSystem *f = system_of(rt, rt->stack[rt->sp - 1]);
+    PpmpSystem found;
+    const PpmpSystem *f = system_of(rt, rt->stack[rt->sp - 1], &found);
     if (!f) return PPMP_ERROR;
     const int takes = f->count + 1, leaves = f->rooms + 1;
     if (rt->sp < (size_t)takes) return ppmp_too_few(rt);
     const Val *in = &rt->stack[rt->sp - (size_t)takes];
+    if (rt->answers && rt->answers->again) {
+        if (rt->answers->at < rt->answers->n) return answers_next(rt, takes, leaves);
+        if (rt->answers->goes_on) rt->answers->again = false;
+        else rt->answers = NULL;
+    }
     if (rt->log && system_again(rt, takes)) return PPMP_OK;
     if (rt->log && rt->log->off) return ppmp_fail(rt, "calls the system");
 
@@ -273,9 +360,11 @@ PPMP_FN int ppmp_system(Rt *rt) {
         static bool first = true;
         /* Writing to somebody who has left is an error for the program to look at, and
          * not the end of it. */
-        if (first) signal(SIGPIPE, SIG_IGN);
-        first = false;
+        if (__atomic_exchange_n(&first, false, __ATOMIC_RELAXED)) signal(SIGPIPE, SIG_IGN);
         ppmp_flush(rt);
+#if PPMP_THREADS
+        ppmp_adds_end_all(); /* it may tell another thread that this one got so far */
+#endif
         /* The clock and the window of the terminal view must not end the call. */
         sigset_t wait, before;
         if (rt->log) {
@@ -285,9 +374,18 @@ PPMP_FN int ppmp_system(Rt *rt) {
             sigprocmask(SIG_BLOCK, &wait, &before);
             rt->log->calling = true;
         }
+        const bool forks = ppmp_in_thread(rt) && !strcmp(f->name, "fork");
+#if PPMP_THREADS
+        if (forks) ppmp_fork(true, false);
+#endif
         errno = 0;
         int64_t got = system_call(f, v);
         const int error = errno;
+#if PPMP_THREADS
+        if (forks) ppmp_fork(false, !got);
+#else
+        if (forks && !got) rt->side->child = true;
+#endif
         if (rt->log) {
             rt->log->calling = false;
             sigprocmask(SIG_SETMASK, &before, NULL);
@@ -301,6 +399,7 @@ PPMP_FN int ppmp_system(Rt *rt) {
         const char *text = f->gives == 't' && got > 0 ? (const char *)(intptr_t)got : "";
         left[k] = f->gives == 't' ? val_from_bytes((const uint8_t *)text, strlen(text)) : val_from_i64(got);
         if (rt->log) system_note(rt, f, left);
+        if (rt->answers) answers_note(rt, takes, left, leaves);
         system_leave(rt, takes, left, leaves);
     }
     for (int i = 0; i < f->count; i++) free(mem[i]);

@@ -11,4 +11,5 @@
 #include "system.c"
 #include "host.c"
 #include "show.c"
+#include "threads.c"
 #include "start.c"

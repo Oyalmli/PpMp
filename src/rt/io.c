@@ -235,8 +235,11 @@ static Val from_digits(const uint8_t *digits, const uint8_t *end, uint64_t n, bo
     return val_from_dec((const char *)digits, (size_t)(end - digits), neg);
 }
 
+static const char err_thread[] = "a thread cannot read input";
+
 /* Reads up to and including the next newline. Gives 0 at the end of input. */
 static int read_line(Rt *rt, Val *out) {
+    if (ppmp_in_thread(rt)) return ppmp_fail(rt, err_thread);
     const uint8_t *start = rt->in + rt->in_pos;
     size_t avail = rt->in_len - rt->in_pos;
     const uint8_t *nl = avail > rt->in_scan
@@ -259,6 +262,7 @@ static int read_line(Rt *rt, Val *out) {
 /* Skips whitespace, reads an optional - and digits, and takes the newline
  * right after them if there is one. Gives 0 at the end of input. */
 static int read_number(Rt *rt, Val *out) {
+    if (ppmp_in_thread(rt)) return ppmp_fail(rt, err_thread);
     const uint8_t *p = rt->in + rt->in_pos, *end = rt->in + rt->in_len;
     while (p < end && is_space(*p)) p++;
     if (p == end) {

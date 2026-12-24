@@ -1438,6 +1438,12 @@ static uint64_t splitmix64(uint64_t *state) {
     return z ^ (z >> 31);
 }
 
+PPMP_FN uint64_t ppmp_threads_seed(uint64_t *state) { return splitmix64(state); }
+PPMP_FN uint64_t ppmp_thread_rng(uint64_t seed, int64_t thread) {
+    uint64_t state = seed ^ (uint64_t)thread * 0xd6e8feb86659fd93ull;
+    return splitmix64(&state);
+}
+
 PPMP_FN Val val_random(uint64_t *state, Val n) {
     Val top = val_sub(val_keep(n), VAL_ONE);
     uint64_t k = val_bit_len(top); /* bits needed for n - 1 */

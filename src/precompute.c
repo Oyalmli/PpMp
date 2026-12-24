@@ -77,7 +77,7 @@ bool precompute(const Program *p, uint64_t most, Start *s) {
     cut = find_cuts(p);
     stop = calloc((size_t)p->nops + 1, sizeof *stop);
     if (!stop) ppmp_fatal("out of memory");
-    for (uint32_t i = 0; i < p->nops; i++) stop[i] = cut[i] || p->ops[i].kind == OP_RAND || p->ops[i].kind == OP_SYSTEM;
+    for (uint32_t i = 0; i < p->nops; i++) stop[i] = cut[i] || p->ops[i].kind == OP_RAND || p->ops[i].kind == OP_SYSTEM || p->ops[i].kind == OP_THREADS;
 
     /* Once to see how far it gets, */
     memset(s, 0, sizeof *s);
@@ -94,7 +94,7 @@ bool precompute(const Program *p, uint64_t most, Start *s) {
             st = interp_run(&s->in, most - s->in.steps);
             const uint32_t pc = s->in.pc;
             if (st == INTERP_DONE || (st == INTERP_BREAK && cut[pc])) good = s->in.steps, at = pc;
-            if (st == INTERP_BREAK && (p->ops[pc].kind == OP_RAND || p->ops[pc].kind == OP_SYSTEM)) break;
+            if (st == INTERP_BREAK && (p->ops[pc].kind == OP_RAND || p->ops[pc].kind == OP_SYSTEM || p->ops[pc].kind == OP_THREADS)) break;
             s->in.brk_pass = s->in.steps;
         }
         stopped = false;

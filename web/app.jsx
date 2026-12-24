@@ -307,7 +307,7 @@ function Status({ codeOpen }) {
         : message ? <p>{message}</p>
         : state?.ended ? <p>The program has ended.</p>
         : kind && <p className="truncate"><b className="mr-2 font-mono font-semibold">{short(op.text ?? "", 24)}</b>{helpOf(op, kind)}</p>}
-      {state && <p className="truncate text-xs text-muted-foreground tabular-nums">Step {state.step.toLocaleString("en")}{state.depth > 0 && `, ${state.depth.toLocaleString("en")} waiting call${state.depth === 1 ? "" : "s"}`}</p>}
+      {state && <p className="truncate text-xs text-muted-foreground tabular-nums">Step {state.step.toLocaleString("en")}{state.threads && `, thread ${state.thread.toLocaleString("en")} of ${state.threads.toLocaleString("en")}`}{state.depth > 0 && `, ${state.depth.toLocaleString("en")} waiting call${state.depth === 1 ? "" : "s"}`}</p>}
     </div>
   );
 }

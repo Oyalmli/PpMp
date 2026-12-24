@@ -9,11 +9,13 @@ error message and the exit code for a random program. The trace itself takes
 memory, so the place where a memory limit is reached can only be compared with
 a ppmp binary that always runs step by step. PPMP_STEPS names one, and then
 each program also runs under several memory limits.
-PPMP names the ppmp binary to test.
+With PPMP_BUILD=1 the program is compiled too, and must also do the same. PPMP_CFLAGS
+names other options for the C compiler. PPMP names the ppmp binary to test.
 """
 import concurrent.futures
 import os
 import random
+import subprocess
 import sys
 import tempfile
 
@@ -22,6 +24,7 @@ from analysis_fuzz import PPMP
 from build_fuzz import level, make, run, tidy
 
 STEPS = os.environ.get("PPMP_STEPS")
+BUILD = os.environ.get("PPMP_BUILD") == "1"
 
 
 def deep(rng):
@@ -48,12 +51,12 @@ def soup(rng, depth=2):
         if depth and pick < 0.2:
             a, b = soup(rng, depth - 1), soup(rng, depth - 1)
             out.append(rng.choice(["{%s}?" % a, "{%s}@" % a, "{%s}{%s};" % (a, b), "{%s}{};" % a, "{}{%s};" % a,
-                                   "{%s}" % a, "3[%s1_tg1-:s]$" % a, "3s([%s0]1_tg1-s)" % a, "{%s}z@" % a]))
+                                   "{%s}" % a, "3{%s}T" % a, "2{$4 5 6%s}T" % a, "3[%s1_tg1-:s]$" % a, "3s([%s0]1_tg1-s)" % a, "{%s}z@" % a]))
         elif pick < 0.45:
             out.append(rng.choice(["0 ", "1 ", "2 ", "3 ", "7 ", "8 ", "1_", "2_", "256 ", "4611686018427387903 ",
                                    "4611686018427387904_", "9223372036854775807 ", "99999999999999999999 ", '"text"']))
         else:
-            out.append(rng.choice("+-*/%_&|~=<>!:$zorgsxmt^vj:zorgs+-*/%<=>!:zorgst^vgstgs1+@?;J,lbakhuwpGGSAA"))
+            out.append(rng.choice("+-*/%_&|~=<>!:$zorgsxmt^vj:zorgs+-*/%<=>!:zorgst^vgstgs1+@?;J,lbakhuwpGGSAARKD"))
     return "".join(out)
 
 
@@ -80,7 +83,26 @@ def one(seed):
                 return "seed %d differs with %s\n%s\n  steps: %s\n  fast:  %s" % (
                     seed, option, text, [str(x)[-300:] for x in want], got and [str(x)[-300:] for x in got])
             errors += want[2] != 0
+        wrong = built(path, seed, text) if BUILD else None
+        if wrong:
+            return wrong
     return "error" if errors == len(options) else "error at some limit" if errors else "ok"
+
+
+def built(path, seed, text):
+    """The same for `ppmp build`. Where memory runs out is up to each, but it must."""
+    limit = ["--seed", "1", "--max-memory", "60M"]
+    want = run([PPMP, "run", path, "--trace", os.devnull] + limit)
+    if want is None or b"memory" in want[1]:
+        return None
+    exe = path[:-len(".ppmp")]
+    done = subprocess.run([PPMP, "build", path, "-o", exe, "--no-memory-warnings"], capture_output=True)
+    if done.returncode:
+        return "seed %d does not build\n%s\n%s" % (seed, text, done.stderr.decode()[-2000:])
+    got = run([exe] + limit)
+    if got is not None and got != want:
+        return "seed %d differs\n%s\n  run:   %s\n  build: %s" % (seed, text, list(map(repr, want)), list(map(repr, got)))
+    return None
 
 
 def main():

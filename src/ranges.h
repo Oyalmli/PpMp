@@ -38,9 +38,16 @@ bool ranges_always(const Ranges *r, uint32_t at, int64_t *n);
 bool ranges_always_with(const Ranges *r, uint32_t at, int64_t *n);
 
 /* The operation finds MP in the window, if that has ranges_window cells from
- * cell 0 up. That is 0 if there is no need to make it larger. */
+ * cell 0 up. That is 0 if there is no need for one, and then it may not be there at all.
+ * Threads have a window of their own. */
 bool ranges_in_window(const Ranges *r, uint32_t at);
-uint32_t ranges_window(const Ranges *r);
+uint32_t ranges_window(const Ranges *r, bool thread);
+/* And that is small enough to be sure of it. */
+bool ranges_window_is_there(const Ranges *r, uint32_t at);
+
+/* How many bytes is it at most, to note what all calls to the system give? INT64_MAX if
+ * nobody knows. */
+int64_t ranges_answers(const Ranges *r);
 
 /* No value on the stack is ever large. */
 bool ranges_all_small(const Ranges *r);
@@ -57,6 +64,9 @@ void ranges_cells(const Ranges *r, int64_t *low, int64_t *high);
  * g, an s or a ). It only gets small numbers, and *cell is its position. */
 #define OWN_MOST 64 /* such cells */
 bool ranges_own(const Ranges *r, uint32_t at, int64_t *cell);
+/* The cells of its own tape that a thread stores in, if it runs this block. That is none
+ * if *low is above *high. */
+void ranges_stored_by(const Ranges *r, uint32_t block, int64_t *low, int64_t *high);
 /* They have the numbers from 0 to ranges_owned - 1. */
 int ranges_owned(const Ranges *r);
 int64_t ranges_owned_cell(const Ranges *r, int n);
@@ -68,5 +78,9 @@ OwnName ranges_name(const Ranges *r, uint32_t at);
 
 /* The block that a call always calls, or 0 if there can be several. */
 uint32_t ranges_target(const Ranges *r, uint32_t at);
+
+/* The most nested calls that can be waiting when this block begins, or INT64_MAX if
+ * that is not known. */
+int64_t ranges_depth(const Ranges *r, uint32_t block);
 
 #endif

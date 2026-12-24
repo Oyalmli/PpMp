@@ -7,7 +7,28 @@
 #define PPMP_FN PPMP_IN
 #endif
 
+#if PPMP_THREADS
+/* No function of the program goes on in another thread than it began in. So this says that
+ * it always comes to the same, and then the C compiler does it once in each function. */
+#if PPMP_HERE_SLOT
+PPMP_HOT PpmpHere *here_same(void) {
+    PpmpHere *here;
+    __asm__("mrs %0, TPIDRRO_EL0\n\tldr x16, [%1]\n\tand %0, %0, #0xfffffffffffffff8\n\tldr %0, [%0, x16]"
+            : "=&r"(here) : "r"(&ppmp_here_slot) : "x16");
+    return here;
+}
+#undef HERE
+#define HERE here_same()
+#endif
+#define R (HERE->rt)
+static Tape *u_main; /* the main tape */
+static void u_main_begin(void) {
+    ppmp_here_begin();
+    u_main = &ppmp_threads_main()->rt.tape;
+}
+#else
 static Rt R;
+#endif
 
 /* Stops the program with the error in R.err. */
 PPMP_RARE void r_fail(uint32_t at) {
@@ -604,11 +625,76 @@ PPMP_HOT bool f_frame(int64_t mp, int64_t low, int64_t high, Near **cell0) {
     return true;
 }
 
+#if PPMP_THREADS
+/* R K and D for small numbers and cells in the window. All threads may do this at the
+ * same time, and ppmp_main_get and the others too, see threads.c. Only D has to come out
+ * right if two of them use the same cell. */
+PPMP_HOT Near *f_main_cell(Val n) { return &u_main->cell0[val_small(n)]; }
+/* D may have kept something for this cell, see PpmpAdd. */
+PPMP_HOT PpmpAdd *f_main_kept(Val n) { return &HERE->adds[val_small(n) & (PPMP_ADDS - 1)]; }
+PPMP_HOT void f_main_now(Val n) {
+#if PPMP_USES_D
+    PpmpAdd *a = f_main_kept(n);
+    if (RARELY(a->cell == (n | 1))) ppmp_adds_end(a);
+#endif
+}
+PPMP_HOT bool f_main_get(Val n, Val *out) {
+    f_main_now(n);
+    if (!tape_in_window(u_main, val_small(n))) return false;
+    *out = near_val(__atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED));
+    return val_is_small(*out);
+}
+PPMP_HOT Val u_main_get(Val n) {
+    f_main_now(n);
+    SURE(tape_in_window(u_main, val_small(n)));
+    const Val v = near_val(__atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED));
+    SURE(val_is_small(v));
+    return v;
+}
+PPMP_HOT void u_main_set(Val v, Val n) {
+    f_main_now(n);
+    SURE(tape_in_window(u_main, val_small(n)) && near_val(near_of(v)) == v);
+    __atomic_store_n(f_main_cell(n), near_of(v), __ATOMIC_RELAXED);
+}
+PPMP_HOT bool f_main_set(Val v, Val n) {
+    f_main_now(n);
+    if (!tape_in_window(u_main, val_small(n))) return false;
+    if (PPMP_CELL_BITS == 64 && !val_is_small(near_val(__atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED)))) return false;
+    u_main_set(v, n);
+    return true;
+}
+PPMP_HOT bool f_main_add(Val v, Val n) {
+    PpmpAdd *a = f_main_kept(n);
+    if (a->cell == (n | 1)) {
+        int64_t sum;
+        if (__builtin_add_overflow(a->sum, (int64_t)v, &sum)) return false;
+        a->sum = sum;
+        return true;
+    }
+    if (!tape_in_window(u_main, val_small(n))) return false;
+    if (HERE->worker) {
+        ppmp_adds_begin(a, v, n);
+        return true;
+    }
+#if PPMP_CELL_BITS < 64
+    __atomic_fetch_add(f_main_cell(n), (Near)v, __ATOMIC_RELAXED);
+#else
+    Val old = __atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED), sum;
+    do {
+        if (!val_is_small(old) || __builtin_add_overflow((int64_t)old, (int64_t)v, (int64_t *)&sum)) return false;
+    } while (!__atomic_compare_exchange_n(f_main_cell(n), &old, sum, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+#endif
+    return true;
+}
+#endif
+
 /* Fast versions that count on a window of a certain size run with fewer nested
- * calls than this, which is none if there is no such window. */
+ * calls than this, which is none if there is no such window. A small one is always there. */
 static uint32_t u_deepest = PPMP_MAX_DEPTH + 1;
 PPMP_FN void u_open(uint32_t cells) {
-    if (cells && !tape_open(&R.tape, cells)) u_deepest = 0;
+    if (!cells || tape_open(&R.tape, cells)) return;
+    if (cells <= PPMP_SURE) ppmp_fatal("out of memory");
+    u_deepest = 0;
 }
 
 /* Output that has room in the buffer. */

@@ -10,7 +10,7 @@
  * PPMP_FN, PPMP_RARE or PPMP_LONG get no body, and system files are left out. A
  * program that is linked with the runtime needs no more of them.
  *
- *   embed -objects DIR/rt_BITS_SIGN.o...  >  out.c
+ *   embed -objects DIR/rt_BITS_SIGN.o... DIR/rt_BITS_SIGN_t.o...  >  out.c
  *
  * writes a table of RuntimeObject, see src/compile.h.
  */
@@ -61,8 +61,10 @@ static int objects(int argc, char **argv) {
     for (int i = 2; i < argc; i++) {
         const char *name = strrchr(argv[i], '/');
         int bits, sign;
-        if (sscanf(name ? name + 1 : argv[i], "rt_%d_%d.o", &bits, &sign) != 2) return 1;
-        printf("    {%d, %d, object%d, sizeof object%d - 1},\n", bits, sign, i, i);
+        char end[2];
+        const int found = sscanf(name ? name + 1 : argv[i], "rt_%d_%d_%1[t]", &bits, &sign, end);
+        if (found < 2) return 1;
+        printf("    {%d, %d, %s, object%d, sizeof object%d - 1},\n", bits, sign, found == 3 ? "true" : "false", i, i);
     }
     printf("    {0},\n};\n");
     return 0;

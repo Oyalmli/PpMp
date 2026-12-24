@@ -20,7 +20,7 @@ typedef struct Interp {
     uint32_t pc;    /* the operation PP points to */
     uint32_t end;   /* the program ends when PP gets here */
     uint32_t last;  /* the operation that ran last */
-    uint64_t key;   /* map_id of the key that G S or A had last */
+    uint64_t key;   /* map_id of the key that G S or A had last, or of the cell of K or D */
     uint32_t *ret;  /* where each waiting call returns to */
     size_t nret, ret_cap;
     uint64_t steps; /* operations run so far */

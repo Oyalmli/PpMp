@@ -10,7 +10,7 @@ BUILD   := build
 # The runtime, in the order it is pasted into compiled programs.
 RT_H    := src/rt/ppmp.h src/rt/host.h
 # These parts are only for them. The last ones work on values outside the stack.
-RT_START := src/rt/start.c
+RT_START := src/rt/threads.c src/rt/start.c
 RT_REGS := src/rt/regs.h src/rt/text.h src/rt/wide.h
 RT_C    := src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/system.c src/rt/host.c src/rt/show.c
 
@@ -21,6 +21,8 @@ OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o $(BUILD)/runtime_ob
 # whether it can be below 0. A program that is linked with that has the heads of
 # these files only.
 CELLS   := 64_0 32_0 32_1 16_0 16_1 8_0 8_1
+# And once more for programs that use threads, for some of them.
+CELLS_T := 64_0 32_1 8_0
 RT_HEAD := src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/host.c
 
 ppmp: $(OBJ)
@@ -44,8 +46,13 @@ $(CELLS:%=$(BUILD)/rt_%.o): $(BUILD)/rt_%.o: src/rt/all.c $(RT_H) $(RT_C) $(RT_S
 	@mkdir -p $(BUILD)
 	$(CC) -O3 -w -fPIE -ffunction-sections -DPPMP_APART -DPPMP_CELL_BITS=$(word 1,$(subst _, ,$*)) -DPPMP_CELL_SIGN=$(word 2,$(subst _, ,$*)) -c -o $@ $<
 
-$(BUILD)/runtime_objects.c: $(BUILD)/embed $(CELLS:%=$(BUILD)/rt_%.o)
-	$(BUILD)/embed -objects $(CELLS:%=$(BUILD)/rt_%.o) > $@
+$(CELLS_T:%=$(BUILD)/rt_%_t.o): $(BUILD)/rt_%_t.o: src/rt/all.c $(RT_H) $(RT_C) $(RT_START)
+	@mkdir -p $(BUILD)
+	$(CC) -O3 -w -fPIE -ffunction-sections -DPPMP_APART -DPPMP_THREADS=1 -DPPMP_CELL_BITS=$(word 1,$(subst _, ,$*)) -DPPMP_CELL_SIGN=$(word 2,$(subst _, ,$*)) -c -o $@ $<
+
+RT_OBJ  := $(CELLS:%=$(BUILD)/rt_%.o) $(CELLS_T:%=$(BUILD)/rt_%_t.o)
+$(BUILD)/runtime_objects.c: $(BUILD)/embed $(RT_OBJ)
+	$(BUILD)/embed -objects $(RT_OBJ) > $@
 
 $(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o: $(BUILD)/%.o: $(BUILD)/%.c src/compile.h
 	$(CC) -O1 -c -o $@ $<
