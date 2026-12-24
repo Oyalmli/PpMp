@@ -6,7 +6,8 @@
 This one is written from the rules of the game, without any of what makes the example fast.
 For each seed both must print the same, interpreted and compiled with one thread at a time
 and with many. The example plays a hundred million decks, which takes too long here, so this
-plays fewer. One more deck lies in order, since no other one ever comes out.
+plays fewer. One more deck lies in order, since no other one ever comes out. The two lines
+about the time are different each time, but must fit each other and how long it really took.
 """
 import concurrent.futures
 import math
@@ -15,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from klokkekabal import PPMP, ROOT, Random
 
@@ -122,15 +124,24 @@ def main():
             subprocess.run([PPMP, "build", path + ".ppmp", "-o", path], check=True)
             return [PPMP, "run", path + ".ppmp"], [path], [path, "--threads", "1"]
 
-        def check(commands, seed, want):
-            return [seed for command in commands
-                    if subprocess.run(command + ["--seed", str(seed)], capture_output=True, timeout=60).stdout != want]
+        def right(command, seed, want, decks):
+            start = time.monotonic()
+            out = subprocess.run(command + ["--seed", str(seed)], capture_output=True, timeout=60).stdout
+            took = time.monotonic() - start
+            end = re.fullmatch(rb"Timing:            (\d+\.\d\d)\nPr\. sek:           (\d+\.\d\d)\n", out[len(want):])
+            if not out.startswith(want) or not end:
+                return False
+            seconds, speed = map(float, end.groups())
+            return seconds < took + 0.01 and abs(decks / speed - seconds) < 0.006
+
+        def check(commands, seed, want, decks):
+            return [seed for command in commands if not right(command, seed, want, decks)]
 
         fewer = programs("fewer", changed(SIZES))
-        wrong = [seed for bad in pool.map(lambda seed: check(fewer, seed, game(seed, SIZES)), range(seeds)) for seed in bad]
+        wrong = [seed for bad in pool.map(lambda seed: check(fewer, seed, game(seed, SIZES), math.prod(SIZES)), range(seeds)) for seed in bad]
         want = game(0, (2, 3, 4), shuffled=False)
         assert b"max poeng:      52" in want
-        comes_out = not check(programs("in_order", changed((2, 3, 4), "'play")), 0, want)
+        comes_out = not check(programs("in_order", changed((2, 3, 4), "'play")), 0, want, 24)
     print(f"klokkekabal_pappa: {seeds} seeds, {len(wrong)} wrong" + (f", such as {wrong[0]}" if wrong else "")
           + ("" if comes_out else ", and the deck in order is wrong"))
     sys.exit(bool(wrong) or not comes_out)

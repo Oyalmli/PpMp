@@ -32,7 +32,9 @@ const inputs = {
 };
 const examples = readdirSync(here + "../examples").filter((f) => f.endsWith(".ppmp") && f !== "ping.ppmp" /* needs a system */).sort().map((file) => {
   const name = file.slice(0, -5);
-  return { name, source: read("../examples/" + file), input: "", ends: false, seed: "0", ...inputs[name] };
+  let source = read("../examples/" + file);
+  if (name === "klokkekabal_pappa") source = source.replace(/^.*'(clock|timing|speed)\b.*\n/gm, ""); // it asks the system for the time
+  return { name, source, input: "", ends: false, seed: "0", ...inputs[name] };
 });
 
 const [worker, main] = [await bundle("worker.js"), await bundle("main.jsx")];

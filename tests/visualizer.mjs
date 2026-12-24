@@ -208,7 +208,8 @@ const tests = {
         await p.click("play");
         eq(await p.text("output"), "", "nothing is shown before a round is over");
         const fewer = join(mkdtempSync(join(tmpdir(), "ppmp-fewer-")), "fewer.ppmp"), text = readFileSync(file, "utf8")
-          .replace("'rounds{100}  'threads{1000}  'decks{1000}", "'rounds{2}  'threads{5}  'decks{20}");
+          .replace("'rounds{100}  'threads{1000}  'decks{1000}", "'rounds{2}  'threads{5}  'decks{20}")
+          .replace(/^.*'(clock|timing|speed)\b.*\n/gm, ""); // as in web/build.mjs
         writeFileSync(fewer, text);
         await p.load(text);
         await p.click("play");

@@ -1,7 +1,8 @@
 # Plays another klokkekabal than klokkekabal.ppmp: that of a simulator in C from 2010, with
 # its rules and its output. It plays a hundred million decks, and prints each one that gets
 # more points than all before it, and at the end how many decks got how many points: the
-# number, their share and the number of all decks. The decks are new ones each time.
+# number, their share and the number of all decks. Then it says how many seconds that took,
+# and how many decks it played in each. The decks are new ones each time.
 #
 # Threads play them, a million decks at a time. Each has a deck, random numbers and a tape of
 # its own, and only the main tape has what lasts: how many decks got how many points, and the
@@ -117,4 +118,11 @@
   ]$
 }
 
-0[ 'threads {'thread}T 'look 1+:'rounds< ] 'threads*'decks* 'table
+# The time, from the system. A web page has none, so there the lines with these names go.
+'clock{ 0 16 "clock_gettime nb"I $  :0xFFFFFFFFFFFFFFFF&1000000000* z0x10000000000000000/+ }  # nanoseconds
+'timing{ "Timing:            "w 5000000+10000000/ 2f10w }                # (nanoseconds)
+'speed{ "Pr. sek:           "w z100000000000* o2/+ z/ 2f10w }           # (decks nanoseconds)
+
+'clock                                            # when it began
+0[ 'threads {'thread}T 'look 1+:'rounds< ]  'threads*'decks* :'table
+z'clock z-1|  :'timing 'speed                     # never 0 nanoseconds
