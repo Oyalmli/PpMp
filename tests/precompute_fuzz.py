@@ -32,6 +32,12 @@ def make(rng):
         out = "".join(rng.choice(KEPT) for _ in range(rng.randint(1, 7)))
         out += "".join(rng.choice(SHOW + KEPT) for _ in range(rng.randint(1, 9)))
         return out
+    if rng.random() < 0.25:
+        # Threads read the cells of the start. Programs with them have fewer sizes of cells.
+        value = rng.choice(["7*50%", "7*50%20-", "5000*60000%", "5000*60000%9-", "70000*", "70000*_", "700000000*", "99999999999999999999*"])
+        n = rng.randint(1, 90)
+        return (f"0[:{value}o{rng.choice([100, 200000, 131000])}+ts1+:{n}<]$ {rng.randint(1, 5)}{{1+0ts 0 0[:100+Rr+z1+:{n}<]$p32w 0tg5D 5 0tg300+K}}T "
+                f"0[:100+tgp32w:200000+tgp32w:131000+tgp32w1+:{n}<]$ 5tgp32w303tgp" + rng.choice(SHOW))
     # The blocks of all but the first program have other numbers then, so only
     # the first can call them by number.
     text = rng.choice([build_fuzz, calls_fuzz, frames_fuzz, ranges_fuzz]).make(rng)

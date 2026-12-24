@@ -22,6 +22,7 @@ from build_fuzz import tidy
 
 PPMP = os.environ.get("PPMP", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ppmp"))
 
+ROW = 900  # cells
 LARGE = ["9223372036854775807", "4611686018427387904", "99999999999999999999999", '"a rather long text"']
 
 
@@ -49,7 +50,8 @@ class Places:
 
     def overlap(self):
         """With 3000 threads some reach far, and then a result depends on who is first."""
-        all = sorted([(self.fixed, 8), (self.sums, 6), (self.own, 3000 * self.wide), (self.mine, 3008 * 8)])
+        all = sorted([(self.fixed, 8), (self.sums, 6), (self.own, 3000 * self.wide), (self.mine, 3008 * 8),
+                      (self.row, ROW)])
         return any(a + n > b for (a, n), (b, _) in zip(all, all[1:]))
 
     def pick(self, rng):
@@ -58,6 +60,7 @@ class Places:
         self.own = rng.choice([2000, 2000, 40000, 131072 - 16384, 400000, 1 << 42, -4000])
         self.wide = rng.choice([1, 4, 4, 32])
         self.mine = rng.choice([15000, 15000, 60000, 230000, 1 << 43])
+        self.row = rng.choice([100000, 500000, 131072 - 900, 1 << 44])
         self.large = rng.choice([0, 0, 0, 0.1, 0.4])
         self.small = rng.random() < 0.3  # all numbers fit in a small cell
 
@@ -91,10 +94,32 @@ def back_and_forth(rng, places):
     return out + "%sRp0t" % cell
 
 
+def side_by_side(rng, places, times=0):
+    """The first 24 threads go along the same row at the same time. Each cell belongs to one
+    of them, and only that one changes it, so no other may write there: not even what it has
+    just found, since that can be old by then."""
+    row, n = at(places.row), rng.choice([100, 600, ROW, ROW])
+    add = lambda: "%d " % rng.randint(0, 20) if places.small or rng.random() < 0.8 else amount(rng, places)
+    change = rng.choice([":%s+R%s+o%s+K" % (row, add(), row), "%so%s+K" % (add(), row), ":%s+Rr:rz+o%s+K" % (row, row),
+                         ":%s+R%s+1000%%o%s+K 1o%s+K" % (row, add(), row, row)])
+    other = rng.choice(["", "", "", ":%s+R$" % row, "1 5D", "5tg1+5ts"])
+    whose = rng.choice([":24%9000tg=", "9000tgo24%=", ":24%9000tg-!"])
+    if rng.random() < 0.2:
+        loop = "9000tg[%s 24+:%d<]$" % (change, n)
+    elif rng.random() < 0.5 or other:
+        loop = "0[%s{%s}{%s};1+:%d<]$" % (whose, change, other, n)
+    else:
+        loop = "0[%s{%s}?1+:%d<]$" % (whose, change, n)
+    loop = "%d[%s1-:]$" % (times, loop) if times else loop * rng.choice([1, 1, 2, 4])
+    return "9000tg24<{%s}?0t" % loop
+
+
 def piece(rng, places, depth=1):
     """One thing that a thread does. Its number is in cell 0, and it may use cells 1 to 9."""
     if rng.random() < 0.12:
         return back_and_forth(rng, places)
+    if rng.random() < 0.08:
+        return side_by_side(rng, places)
     kind = rng.random()
     if kind < 0.16:
         return "%s %d 0tg*%s+%d+K " % (
@@ -158,6 +183,8 @@ def make(rng):
         n = rng.choice([0, 1, 2, 3, 5, 8, 13, 24, 40, 100, 1000]) if rng.random() < 0.9 else 3000
         count = rng.choice(["%d" % n] * 6 + ["%d_" % n, "%du" % max(n, 1)])
         text = body(rng, places)
+        if rng.random() < 0.05:  # long enough for the threads to meet
+            count, text = "24", ":9000ts0ts" + side_by_side(rng, places, 40)
         kind = rng.random()
         if kind < 0.7:
             out.append("%s{%s}T " % (count, text))
@@ -171,6 +198,7 @@ def make(rng):
     for first, count in ((places.sums, 6), (places.own, 24 * places.wide), (places.fixed, 8)):
         way = rng.choice(["R", "tg"])
         out.append('0[:%s+%sp" "w1+:%d<]$' % (at(first), way, min(count, 100)))
+    out.append('0[:%s+Rp" "w1+:%d<]$' % (at(places.row), ROW))
     out.append(rng.choice(["mp", "9u p", '"key"Gp', "5tgp", ""]))
     return "\n".join(out) + "\n"
 

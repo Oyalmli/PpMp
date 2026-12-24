@@ -1431,17 +1431,10 @@ PPMP_FN Val val_text_prepend(Val rest, uint8_t c) {
 /* Random                                                              */
 /* ------------------------------------------------------------------ */
 
-static uint64_t splitmix64(uint64_t *state) {
-    uint64_t z = (*state += 0x9e3779b97f4a7c15ull);
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
-    return z ^ (z >> 31);
-}
-
-PPMP_FN uint64_t ppmp_threads_seed(uint64_t *state) { return splitmix64(state); }
+PPMP_FN uint64_t ppmp_threads_seed(uint64_t *state) { return ppmp_draw(state); }
 PPMP_FN uint64_t ppmp_thread_rng(uint64_t seed, int64_t thread) {
     uint64_t state = seed ^ (uint64_t)thread * 0xd6e8feb86659fd93ull;
-    return splitmix64(&state);
+    return ppmp_draw(&state);
 }
 
 PPMP_FN Val val_random(uint64_t *state, Val n) {
@@ -1454,11 +1447,11 @@ PPMP_FN Val val_random(uint64_t *state, Val n) {
     for (;;) {
         Val r;
         if (limbs == 1) {
-            r = val_from_u64(splitmix64(state) & mask);
+            r = val_from_u64(ppmp_draw(state) & mask);
         } else {
             Big *b = big_new(limbs);
             /* The first draw is lowest. */
-            for (uint64_t i = 0; i < limbs; i++) b->d[i] = splitmix64(state);
+            for (uint64_t i = 0; i < limbs; i++) b->d[i] = ppmp_draw(state);
             b->d[limbs - 1] &= mask;
             b->len = (uint32_t)limbs;
             r = big_finish(b);

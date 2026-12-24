@@ -257,7 +257,7 @@ typedef struct {
 typedef struct {
     uint8_t *seen, *bad;
     int64_t *top; /* the highest position, or INT64_MAX */
-    uint8_t *on;  /* and is that on the main tape, on those of threads or both? */
+    uint8_t *on;  /* and is that on the main tape, on those of threads or both? For a loop, who runs it */
     Range *uses;  /* the positions of the cells that it uses */
     Range *made;  /* what it leaves on top of the stack, for one that `makes` */
     Range *with;  /* and what is there before it, for one that takes two */
@@ -338,6 +338,7 @@ struct Ranges {
     int cell_bits;
     int64_t cell_low, cell_high;
     int64_t own[OWN_MOST];
+    uint8_t own_on[OWN_MOST]; /* the tapes */
     int nown;
     uint8_t *owner; /* for each operation, the number of its cell in own + 1 */
     int64_t *depth; /* for each block, the most calls that wait when it begins */
@@ -1336,6 +1337,7 @@ static int64_t each_pass(Ranges *r, const State *in, State *head, uint32_t at, S
 
 static void loop(Ranges *r, State *s, uint32_t at) {
     bool final = r->final;
+    if (counts(r)) r->f.on[at] |= r->sides[r->root];
     State *in = new_state(s), *head = new_state(s), *next = new_state(NULL), *out = new_state(NULL);
     State *left = new_state(NULL);
     r->final = false;
@@ -1464,7 +1466,7 @@ static void compare(Ranges *r, State *s, int kind) {
 /* Does it leave one number that follows from what it takes, or from a cell? */
 static bool makes(uint8_t kind) {
     return (kind >= OP_ADD && kind <= OP_NEG) || (kind >= OP_AND && kind <= OP_XOR) || (kind >= OP_EQ && kind <= OP_NOT) ||
-           kind == OP_GET || kind == OP_WHERE;
+           kind == OP_GET || kind == OP_WHERE || kind == OP_MAIN_GET || kind == OP_RAND;
 }
 
 /* An `I`. The texts it gives are as long as the program says, but those that the system
@@ -1566,6 +1568,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             break;
         }
         case OP_RAND:
+            note(r, i, FACT_ABOVE, above(y, 0) && is_small(y));
             pop(s);
             push_range(r, s, (Range){plus(y.hi, number(-1)), number(0), true, 0, 0});
             break;
@@ -2105,6 +2108,13 @@ static bool uses_a_cell(uint8_t kind) {
            kind == OP_WRITE_CELL || kind == OP_PRINT_CELL || kind == OP_LINE_CELL || kind == OP_NUMBER_CELL ||
            (kind >= OP_MAIN_GET && kind <= OP_MAIN_ADD);
 }
+/* On which tapes an operation uses its cell. */
+static uint8_t tapes_of(const Ranges *r, uint32_t at) { return r->f.on[at] ? r->f.on[at] : MAIN | THREAD; }
+static bool uses_one_of(const Ranges *r, uint32_t at, Range cells, uint8_t tapes) {
+    return uses_a_cell(r->p->ops[at].kind) && r->f.uses[at].any && tapes_of(r, at) & tapes && touch(r->f.uses[at], cells);
+}
+/* That a thread has something in a cell of its tape does not matter for the main one, and
+ * the other way around. */
 static void find_own(Ranges *r) {
     const Program *p = r->p;
     if (r->failed) return;
@@ -2112,19 +2122,24 @@ static void find_own(Ranges *r) {
         Range at = r->f.uses[i];
         if (p->ops[i].kind != OP_GET && p->ops[i].kind != OP_SET) continue;
         if (r->owner[i] || !at.any || !is_one(at)) continue;
+        uint8_t tapes = tapes_of(r, i);
+        for (uint32_t k = 0; k < p->nops && tapes != (MAIN | THREAD); k++)
+            if (uses_one_of(r, k, at, tapes)) tapes |= tapes_of(r, k);
         bool good = true;
         for (uint32_t k = 0; k < p->nops && good; k++) {
-            uint8_t kind = p->ops[k].kind;
-            Range by = r->f.uses[k];
-            if (!uses_a_cell(kind) || !by.any || !touch(by, at)) continue;
-            good = is_one(by) && (kind == OP_GET || kind == OP_SET || kind == OP_MLOOP_END);
+            const uint8_t kind = p->ops[k].kind;
+            if (uses_one_of(r, k, at, tapes)) good = is_one(r->f.uses[k]) && (kind == OP_GET || kind == OP_SET || kind == OP_MLOOP_END);
         }
         for (uint32_t k = 0; k < r->nstores + r->nheld && good; k++)
-            if (r->where[0][k].any && touch(r->where[0][k], at)) good = is_small(r->what[0][k]);
+            if (r->tapes[k] & tapes && r->where[0][k].any && touch(r->where[0][k], at)) good = is_small(r->what[0][k]);
         if (!good) continue;
-        r->own[r->nown++] = at.hi.k;
+        int own = 0;
+        while (own < r->nown && r->own[own] != at.hi.k) own++; /* the other tape may have it already */
+        r->own[own] = at.hi.k;
+        r->own_on[own] |= tapes;
+        if (own == r->nown) r->nown++;
         for (uint32_t k = 0; k < p->nops; k++) /* the end of a loop can come before the first g or s */
-            if (uses_a_cell(p->ops[k].kind) && r->f.uses[k].any && touch(r->f.uses[k], at)) r->owner[k] = (uint8_t)r->nown;
+            if (uses_one_of(r, k, at, tapes)) r->owner[k] = (uint8_t)(own + 1);
     }
 }
 
@@ -2145,7 +2160,7 @@ static bool cells_fit(Ranges *r, const int64_t *calls, int bits, bool all) {
     for (size_t i = 0; r->start && i < r->start->ncells; i++) {
         const Cell *c = &r->start->cells[i];
         bool own = false;
-        for (int k = 0; k < r->nown && !all; k++) own |= r->own[k] == c->pos;
+        for (int k = 0; k < r->nown && !all; k++) own |= r->own[k] == c->pos && r->own_on[k] & MAIN;
         if (own) continue;
         if (!val_is_small(c->v)) return false;
         low = val_small(c->v) < low ? val_small(c->v) : low;
@@ -2287,7 +2302,7 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
     for (int thread = 0; thread < 2 && !r->failed && !r->f.clears; thread++) {
         int64_t most_used = -PPMP_BELOW;
         for (uint32_t i = 0; i < p->nops; i++)
-            if ((r->f.seen[i] & FACT_CELL) && r->f.on[i] & (thread ? THREAD : MAIN) && r->f.top[i] >= most_used && r->f.top[i] < limit)
+            if ((r->f.seen[i] & FACT_CELL) && !r->owner[i] && r->f.on[i] & (thread ? THREAD : MAIN) && r->f.top[i] >= most_used && r->f.top[i] < limit)
                 most_used = r->f.top[i] > 0 ? r->f.top[i] : 0;
         r->window[thread] = most_used < 0 ? 0 : (uint32_t)most_used + 1;
     }
@@ -2309,12 +2324,22 @@ bool ranges_fact(const Ranges *r, uint32_t at, Fact fact) {
     if (fact == FACT_CELL && r->cell_bits < 64) return true;
     return !r->failed && (r->f.seen[at] & fact) && !(r->f.bad[at] & fact);
 }
+bool ranges_no_sum(const Ranges *r, uint32_t at) {
+    for (uint32_t i = 0; i < r->nstores; i++)
+        if (r->p->ops[r->stores[i]].kind == OP_MAIN_ADD && (r->failed || (r->where[0][i].any && touch(r->where[0][i], r->f.uses[at])))) return false;
+    return true;
+}
 static bool always(const Ranges *r, Range x, int64_t *n) {
     if (r->failed || !x.any || !is_one(x) || !is_small(x)) return false;
     *n = x.hi.k;
     return true;
 }
 bool ranges_always(const Ranges *r, uint32_t at, int64_t *n) { return always(r, r->f.made[at], n); }
+int64_t ranges_largest(const Ranges *r, uint32_t at) {
+    const Range all = r->f.made[at];
+    if (r->failed || !all.any || !is_small(all)) return INT64_MAX;
+    return most(all.hi) > most(all.neg) ? most(all.hi) : most(all.neg);
+}
 bool ranges_always_with(const Ranges *r, uint32_t at, int64_t *n) { return always(r, r->f.with[at], n); }
 bool ranges_in_window(const Ranges *r, uint32_t at) {
     if (r->failed || !(r->f.seen[at] & FACT_CELL)) return false;
@@ -2345,6 +2370,9 @@ bool ranges_own(const Ranges *r, uint32_t at, int64_t *cell) {
 }
 int ranges_owned(const Ranges *r) { return r ? r->nown : 0; }
 int64_t ranges_owned_cell(const Ranges *r, int n) { return r->own[n]; }
+bool ranges_owned_by(const Ranges *r, int n, bool thread) { return r->own_on[n] & (thread ? THREAD : MAIN); }
+uint8_t ranges_run_by(const Ranges *r, uint32_t at) { return r->failed ? MAIN | THREAD : tapes_of(r, at); }
+bool ranges_owned_at(const Ranges *r, int n, uint32_t at) { return r->own_on[n] & ranges_run_by(r, at); }
 OwnName ranges_cell_name(int64_t cell) {
     OwnName name;
     unsigned long long n = cell < 0 ? 0 - (unsigned long long)cell : (unsigned long long)cell;

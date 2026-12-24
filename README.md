@@ -213,9 +213,12 @@ gives the same. `.step` goes through them like through any block, and the view s
 thread it is in. `ppmp run` hands long programs over to compiled code, and that uses all cores.
 
 A program without threads is compiled as before and costs nothing extra. In one with
-threads, a block takes about as long as without them. A `T` takes some 20 microseconds to
-wake the cores, so all its threads together should take longer than that. How little a single
-one does hardly matters: ten million that each add their number to a cell take 10 ms.
+threads, a block takes about as long as without them. After a `T` the other cores stay awake
+for 50 microseconds, so that the next one starts at once. If they sleep, it takes some 20
+microseconds to wake them. A `T` that was done in less than 4 microseconds the last time runs
+on one core, as waking others would take longer. So a program can use thousands of small `T`s.
+How little a single thread does hardly matters either: ten million that each add their number
+to a cell take 10 ms.
 Cores that add to the same cell do not wait for each other, since each adds up its own share
 first and puts it on the main tape after a number of threads.
 
@@ -329,7 +332,8 @@ The same proofs decide how large a cell is. If every number that a program ever
 puts on the tape fits in 8, 16 or 32 bits, all its cells near cell 0 take that
 little, and otherwise 64. Cells that are C variables do not count for this. One
 size counts for the whole program: 8 bits hold up to 127, 16 up to 32767 and 32
-up to 2147483647, or half of that if a cell can be below 0. A result of `%`, a
+up to 2147483647, or half of that if a cell can be below 0. A program with threads
+has 8, 32 or 64 bits, and with 32 always half. A result of `%`, a
 comparison and a counter that goes up a known number of times are easy to prove.
 A number that is read, or that depends on the cells it came from as in a sum,
 mostly is not, and a `%` after it helps. Large tables then need less memory,
@@ -358,7 +362,9 @@ with 16 or 2048 with 8, and four, eight or sixteen cells in one instruction, if
 what the passes compute fits in that too. If anything is unusual the ordinary loop goes on from where
 the sweep was, and it always does the last pass. The loop can have ifs, sums,
 counters in cells and more than one row, and loops of its own if they always
-make the same few passes, but no input or output.
+make the same few passes, but no input or output. In a thread it can also go along
+the main tape with `R` and `K`. That is not so if only some passes use `K`, since it
+would write to the other cells too, and those may belong to another thread.
 
 Not all loops can do that: a pass may need what the one before it has stored, a
 position may come from what is in a cell, or the values decide when the loop

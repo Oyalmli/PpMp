@@ -210,6 +210,13 @@ typedef struct { Val v[6]; } Val6;
 #else
 #define SURE(x) ((void)0)
 #endif
+/* What the C compiler cannot see, but needs. A number that comes from a cell and is part of
+ * where another cell is would keep it from using several cells at once. */
+#if defined __clang__
+#define IT_IS_KNOWN(x) __builtin_assume(x)
+#else
+#define IT_IS_KNOWN(x) do { if (!(x)) __builtin_unreachable(); } while (0)
+#endif
 #define FAST(var, call, slow)            \
     do {                                 \
         Val x_;                          \
@@ -316,6 +323,22 @@ F_MATH(less, (r = (a < b) * 2, 0))
 F_MATH(greater, (r = (a > b) * 2, 0))
 #undef F_MATH
 
+/* As val_random does it: it takes as many bits as n - 1 has until that is below n. */
+PPMP_HOT Val u_random(Val n) {
+    const uint64_t top = (uint64_t)val_small(n) - 1;
+    SURE(val_is_small(n) && val_small(n) > 0);
+    if (!top) return VAL_ZERO;
+    const uint64_t mask = ~(uint64_t)0 >> __builtin_clzll(top);
+    uint64_t state = R.rng, r;
+    do r = ppmp_draw(&state) & mask; while (r > top);
+    R.rng = state;
+    return val_of_small((int64_t)r);
+}
+PPMP_HOT bool f_random(Val n, Val *out) {
+    if (val_small(n) <= 0) return false;
+    *out = u_random(n);
+    return true;
+}
 PPMP_HOT bool f_not(Val a, Val *out) {
     *out = val_is_zero(a) ? VAL_ONE : VAL_ZERO;
     return true;
@@ -628,36 +651,33 @@ PPMP_HOT bool f_frame(int64_t mp, int64_t low, int64_t high, Near **cell0) {
 #if PPMP_THREADS
 /* R K and D for small numbers and cells in the window. All threads may do this at the
  * same time, and ppmp_main_get and the others too, see threads.c. Only D has to come out
- * right if two of them use the same cell. */
+ * right if two of them use the same cell. So R and K are as plain as g and s, since then
+ * the C compiler can do several at once. */
 PPMP_HOT Near *f_main_cell(Val n) { return &u_main->cell0[val_small(n)]; }
-/* D may have kept something for this cell, see PpmpAdd. */
+/* D may have kept something for this cell, see PpmpAdd. This comes before an R or K if no
+ * proof says that no D uses that cell. */
 PPMP_HOT PpmpAdd *f_main_kept(Val n) { return &HERE->adds[val_small(n) & (PPMP_ADDS - 1)]; }
 PPMP_HOT void f_main_now(Val n) {
-#if PPMP_USES_D
     PpmpAdd *a = f_main_kept(n);
     if (RARELY(a->cell == (n | 1))) ppmp_adds_end(a);
-#endif
 }
 PPMP_HOT bool f_main_get(Val n, Val *out) {
-    f_main_now(n);
     if (!tape_in_window(u_main, val_small(n))) return false;
-    *out = near_val(__atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED));
+    *out = near_val(*f_main_cell(n));
     return val_is_small(*out);
 }
 PPMP_HOT Val u_main_get(Val n) {
-    f_main_now(n);
-    SURE(tape_in_window(u_main, val_small(n)));
-    const Val v = near_val(__atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED));
+    SURE(tape_in_window(u_main, val_small(n)) && (!PPMP_USES_D || f_main_kept(n)->cell != (n | 1)));
+    const Val v = near_val(*f_main_cell(n));
     SURE(val_is_small(v));
+    IT_IS_KNOWN(val_is_small(v));
     return v;
 }
 PPMP_HOT void u_main_set(Val v, Val n) {
-    f_main_now(n);
-    SURE(tape_in_window(u_main, val_small(n)) && near_val(near_of(v)) == v);
-    __atomic_store_n(f_main_cell(n), near_of(v), __ATOMIC_RELAXED);
+    SURE(tape_in_window(u_main, val_small(n)) && near_val(near_of(v)) == v && (!PPMP_USES_D || f_main_kept(n)->cell != (n | 1)));
+    *f_main_cell(n) = near_of(v);
 }
 PPMP_HOT bool f_main_set(Val v, Val n) {
-    f_main_now(n);
     if (!tape_in_window(u_main, val_small(n))) return false;
     if (PPMP_CELL_BITS == 64 && !val_is_small(near_val(__atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED)))) return false;
     u_main_set(v, n);
@@ -840,14 +860,15 @@ PPMP_HOT int64_t w_no_wrap(int64_t x, int64_t by, int64_t m) {
 PPMP_HOT int64_t w_least(int64_t a, int64_t b) { return a < b ? a : b; }
 
 /* The passes, at most n, whose cells p, p + by, ... are all in the window. */
-PPMP_HOT int64_t w_inside(int64_t p, int64_t by, int64_t n) {
-    if (!tape_in_window(&R.tape, p) || by == 0) return 0;
+PPMP_HOT int64_t w_inside_of(const Tape *t, int64_t p, int64_t by, int64_t n) {
+    if (!tape_in_window(t, p) || by == 0) return 0;
     /* Mostly they are, and then there is no need to divide. */
     const int64_t some = INT64_C(1) << 30;
-    if (n < some && by < some && by > -some && tape_in_window(&R.tape, p + (n - 1) * by)) return n;
-    int64_t last = (int64_t)R.tape.nnear - PPMP_BELOW - 1;
+    if (n < some && by < some && by > -some && tape_in_window(t, p + (n - 1) * by)) return n;
+    int64_t last = (int64_t)t->nnear - PPMP_BELOW - 1;
     return w_least(n, by > 0 ? (last - p) / by + 1 : (p + PPMP_BELOW) / -by + 1);
 }
+PPMP_HOT int64_t w_inside(int64_t p, int64_t by, int64_t n) { return w_inside_of(&R.tape, p, by, n); }
 /* The passes, at most n, before one of them gets to cell p, which is not to
  * change on the way or to be read. The passes use q, q + by, ... */
 PPMP_HOT int64_t w_before(int64_t p, int64_t q, int64_t by, int64_t n) {
@@ -871,12 +892,18 @@ PPMP_HOT int64_t w_apart(int64_t p, int64_t by, int64_t q, int64_t qby, int64_t 
     return phigh < qlow || qhigh < plow ? most : 0;
 }
 /* Do the cells c, c + by, ... that the next m passes set hold small numbers? */
-PPMP_HOT bool w_small(const Near *c, int64_t by, int64_t m) {
-    if (PPMP_CELL_BITS < 64 || !__builtin_expect(R.tape.big, 0)) return true;
+PPMP_HOT bool w_small_of(const Tape *t, const Near *c, int64_t by, int64_t m) {
+    if (PPMP_CELL_BITS < 64 || !__builtin_expect(t->big, 0)) return true;
     Val any = 0;
     for (int64_t k = 0; k < m; k++) any |= near_val(c[k * by]);
     return val_is_small(any);
 }
+PPMP_HOT bool w_small(const Near *c, int64_t by, int64_t m) { return w_small_of(&R.tape, c, by, m); }
+#if PPMP_THREADS
+/* The same for R and K in a thread. */
+PPMP_HOT int64_t w_inside_main(int64_t p, int64_t by, int64_t n) { return w_inside_of(u_main, p, by, n); }
+PPMP_HOT bool w_small_main(const Near *c, int64_t by, int64_t m) { return w_small_of(u_main, c, by, m); }
+#endif
 /* Division by a number that the C compiler can see. Numbers below 0 are rare, and
  * guessing right about them is faster than rounding down in any case. The empty
  * asm keeps the C compiler from computing both and then choosing. The word of a
@@ -926,10 +953,11 @@ PPMP_HOT bool w_outside(int64_t w, uint64_t cells) {
 }
 /* The cell at n, given the word 2n. */
 #if PPMP_CELL_BITS > 8
-#define W_CELL(w) ((Near *)((char *)cell0 + (w) * (PPMP_CELL_BITS / 16)))
+#define W_CELL_OF(cell0, w) ((Near *)((char *)(cell0) + (w) * (PPMP_CELL_BITS / 16)))
 #else
-#define W_CELL(w) (cell0 + ((w) >> 1))
+#define W_CELL_OF(cell0, w) ((cell0) + ((w) >> 1))
 #endif
+#define W_CELL(w) W_CELL_OF(cell0, w)
 /* A sweep that did nothing. The loop runs for longer and longer before the
  * next try, so that trying costs next to nothing where it never works. */
 PPMP_HOT int64_t w_none(int64_t *wait) {

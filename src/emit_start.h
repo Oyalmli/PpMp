@@ -54,7 +54,7 @@ static void start_cells(const Gen *g, FILE *out, const Start *start) {
     for (size_t i = 0; i < start->ncells; i++) {
         const Cell c = start->cells[i];
         bool own = false;
-        for (int k = 0; k < ranges_owned(g->ranges) && !own; k++) own = ranges_owned_cell(g->ranges, k) == c.pos;
+        for (int k = 0; k < ranges_owned(g->ranges) && !own; k++) own = ranges_owned_cell(g->ranges, k) == c.pos && ranges_owned_by(g->ranges, k, false);
         if (!own) {
             cells[n++] = c;
             continue;
@@ -65,7 +65,7 @@ static void start_cells(const Gen *g, FILE *out, const Start *start) {
     }
 
     /* Cells that are close together go in one row, with the zeros between them. */
-    const size_t size = (size_t)ranges_cell_bits(g->ranges) / 8;
+    const size_t size = (size_t)g->cell_bits / 8;
     for (size_t i = 0; i < n;) {
         if (!val_is_small(cells[i].v)) {
             fprintf(out, "    tape_put(&R.tape, INT64_C(%lld), ", (long long)cells[i].pos);

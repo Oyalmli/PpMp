@@ -3,9 +3,14 @@
  * interpreters run one thread after another, see ops.c, and that must look the same.
  *
  * Workers are threads of the system, one for each core. The main program is one of
- * them while a `T` runs, and the others sleep until there is the next one. They take
- * the numbers in order, some at a time: many as long as there are many, and one by one
- * at the end, so that all of them end at about the same time.
+ * them while a `T` runs. The numbers are in parts, which the workers take one after the
+ * other: many in each as long as there are many, and one by one at the end, so that all
+ * of them end at about the same time.
+ *
+ * It takes several microseconds to wake a thread that sleeps, and a program may have a `T`
+ * in each round of a loop. So for a moment they wait for the next one without sleeping,
+ * and nothing in the usual way of a `T` needs a lock. If the last time shows that it is
+ * over before anyone could help, the main program does it alone.
  *
  * Every worker has an Rt and memory of its own, see PpmpHere. So values never go from
  * one to another as they are: large ones are copied on the way to the main tape and
@@ -20,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static const PpmpProgram *program_of;
@@ -27,13 +33,13 @@ static const PpmpProgram *program_of;
 typedef struct Worker {
     HereAll all; /* first, since HERE points to it */
     pthread_t id;
-    uint64_t seen;   /* the last `T` that it knows of */
+    int index;
     jmp_buf stopped; /* for errors */
     bool begun;      /* it has a tape and all else that threads need */
     bool locked;     /* it has the lock */
     bool child;      /* it made another process, and this is that one */
 
-    uint64_t part;   /* the numbers it works on are the part-th that were taken, */
+    uint64_t part;   /* the part it works on, */
     int64_t first, end;
     uint8_t *kept;   /* and this is their output, while others before them still run */
     size_t nkept, cap;
@@ -41,9 +47,13 @@ typedef struct Worker {
 
     PpmpAnswers answers;
     size_t at; /* the answers of threads before this are not needed any more */
+
+    pthread_mutex_t bed; /* to sleep until there is something to do */
+    pthread_cond_t up;
+    bool sleeps;
 } Worker;
 
-/* Some numbers that are done, but others before them are not. */
+/* A part that is done and has output or an error, but others before it are not. */
 typedef struct Part {
     struct Part *next;
     uint64_t part;
@@ -65,24 +75,72 @@ static Worker *workers[PPMP_WORKERS];
 static int nworkers, most_workers;
 
 static pthread_mutex_t few = PTHREAD_MUTEX_INITIALIZER; /* for ppmp_lock */
+#define APART _Alignas(128) /* so that cores that change it do not disturb others */
 static struct {
     pthread_mutex_t lock;
-    pthread_cond_t work, done, turned;
-    uint64_t number; /* of the `T` */
-    bool open;       /* it has numbers left */
-    int busy;        /* workers besides the main program */
+    pthread_cond_t done, turned;
 
-    int64_t n, next;
-    uint32_t block;
+    /* These stay the same while it runs. */
+    int64_t n;
+    uint32_t block, parts;
+    int64_t *starts; /* the first number of each part, and n */
     int64_t low, high; /* no thread stores in other cells of its tape */
     uint64_t seed;
-    uint64_t parts, turn; /* those before `turn` have written all of their output */
-    int waiting;          /* workers that wait for their turn */
-    Part *over;           /* by number */
+    uint64_t opens; /* from this time on the others may help */
     bool answers;
     size_t from, to; /* where those of its threads are */
-} job = {.lock = PTHREAD_MUTEX_INITIALIZER, .work = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER,
-         .turned = PTHREAD_COND_INITIALIZER};
+
+    uint64_t turn;  /* parts before it have written all of their output */
+    int waiting;    /* workers that wait for their turn */
+    Part *over;     /* by number */
+    uint8_t *quiet; /* 1 for each part that is done without any */
+    int64_t starts_of; /* what `starts` is for */
+    size_t cap;
+
+    APART uint64_t number; /* of the `T` */
+    bool open;             /* it may have parts left */
+    APART uint64_t next;   /* part */
+    APART int busy;        /* workers besides the main program */
+    uint64_t spent;        /* by all of them, in ticks */
+    bool talks;            /* a part has output, so all have to look whose turn it is */
+    bool main_sleeps;
+    APART int sleeping;
+} job = {.lock = PTHREAD_MUTEX_INITIALIZER, .done = PTHREAD_COND_INITIALIZER, .turned = PTHREAD_COND_INITIALIZER};
+/* What two threads tell each other this way comes in the same order for both. */
+#define SAY(x, v) __atomic_store_n(&(x), v, __ATOMIC_SEQ_CST)
+#define LOOK(x) __atomic_load_n(&(x), __ATOMIC_SEQ_CST)
+
+/* ------------------------------------------------------------------ */
+/* Time                                                                */
+/* ------------------------------------------------------------------ */
+
+#if defined __aarch64__
+static uint64_t ticks(void) {
+    uint64_t t;
+    __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(t));
+    return t;
+}
+static uint64_t ticks_in(uint64_t microseconds) {
+    uint64_t hz;
+    __asm__("mrs %0, CNTFRQ_EL0" : "=r"(hz));
+    return microseconds * hz / 1000000;
+}
+static void breathe(void) { __asm__ volatile("yield"); }
+#else
+static uint64_t ticks(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
+}
+static uint64_t ticks_in(uint64_t microseconds) { return microseconds * 1000; }
+#if defined __x86_64__
+static void breathe(void) { __builtin_ia32_pause(); }
+#else
+static void breathe(void) {}
+#endif
+#endif
+#define STAYS_AWAKE 50 /* microseconds, before it sleeps */
+#define TINY 4         /* so long the main program works alone if that may be all */
 
 /* ------------------------------------------------------------------ */
 /* Who is here                                                         */
@@ -112,6 +170,9 @@ PPMP_FN unsigned long ppmp_threads_begin(void) {
 }
 #endif
 PPMP_FN void ppmp_threads_most(int n) { most_workers = n; }
+#ifdef PPMP_OWNED
+PPMP_FN bool ppmp_is_worker(void) { return HERE->worker; }
+#endif
 PPMP_FN PpmpHere *ppmp_threads_main(void) { return &here_main.here; }
 
 PPMP_FN void ppmp_lock(void) { pthread_mutex_lock(&few); }
@@ -151,6 +212,8 @@ static void keep(Worker *w, const uint8_t *p, size_t n) {
     w->nkept += n;
 }
 
+static void next_turn(void);
+
 /* What a worker has written so far, when its buffer is full or before it calls the
  * system. It goes out if all the threads before it are done. If that is much, it waits
  * until they are. */
@@ -163,6 +226,8 @@ static void worker_write(void *ctx, const uint8_t *p, size_t n) {
         return;
     }
     pthread_mutex_lock(&job.lock);
+    SAY(job.talks, true);
+    next_turn();
     while (job.turn != w->part && w->nkept + n > KEPT_MOST) {
         job.waiting++;
         pthread_cond_wait(&job.turned, &job.lock);
@@ -190,20 +255,43 @@ static void hand_over(const uint8_t *out, size_t n, const char *error, uint32_t 
     ppmp_host_error(program_of->file, program_of->pos[at][0], program_of->pos[at][1], error);
     exit(1);
 }
-static void part_over(Worker *w, bool failed) {
-    Rt *rt = &w->all.here.rt;
-    /* Its buffer is written by hand, since worker_write needs the lock too. */
-    if (w->nkept) keep(w, rt->out, rt->out_len), rt->out_len = 0;
-    pthread_mutex_lock(&job.lock);
-    if (failed) job.next = job.n;
-    if (job.turn == w->part) {
-        hand_over(w->nkept ? w->kept : rt->out, w->nkept ? w->nkept : rt->out_len, failed ? w->error : NULL, rt->at);
-        for (Part *p; (p = job.over) && p->part == job.turn; free(p)) {
+/* Goes on to the first part that is not done yet. With the lock, and after it said
+ * that there is output. */
+static void next_turn(void) {
+    for (;;) {
+        Part *p = job.over;
+        if (job.turn < job.parts && LOOK(job.quiet[job.turn])) {
+            job.turn++;
+        } else if (p && p->part == job.turn) {
             job.over = p->next;
             hand_over(p->out, p->n, p->failed ? p->error : NULL, p->at);
             free(p->out);
+            free(p);
+        } else {
+            break;
         }
-        if (job.waiting) pthread_cond_broadcast(&job.turned);
+    }
+    if (job.waiting) pthread_cond_broadcast(&job.turned);
+}
+static void part_over(Worker *w, bool failed) {
+    Rt *rt = &w->all.here.rt;
+    if (!failed && !w->nkept && !rt->out_len) {
+        SAY(job.quiet[w->part], 1);
+        if (!LOOK(job.talks)) return;
+        pthread_mutex_lock(&job.lock);
+        next_turn();
+        pthread_mutex_unlock(&job.lock);
+        return;
+    }
+    /* Its buffer is written by hand, since worker_write needs the lock too. */
+    if (w->nkept) keep(w, rt->out, rt->out_len), rt->out_len = 0;
+    pthread_mutex_lock(&job.lock);
+    SAY(job.talks, true);
+    if (failed) SAY(job.next, job.parts);
+    next_turn();
+    if (job.turn == w->part) {
+        hand_over(w->nkept ? w->kept : rt->out, w->nkept ? w->nkept : rt->out_len, failed ? w->error : NULL, rt->at);
+        next_turn();
     } else {
         Part *p = malloc(sizeof *p), **at = &job.over;
         if (!p) abort();
@@ -236,7 +324,7 @@ static void worker_stop(const char *msg) {
         ppmp_host_error(program_of->file, pos[0], pos[1], msg);
         exit(1);
     }
-    longjmp(w->stopped, 1);
+    _longjmp(w->stopped, 1);
 }
 
 /* Around a call to fork, since the new process has no thread but this one. */
@@ -421,32 +509,34 @@ static void run_thread(Worker *w, int64_t thread) {
 #endif
 }
 
-/* Takes numbers until there are none left. */
-static void work(Worker *w) {
+static void wake(int from, int n);
+
+/* Takes parts until there are none left. */
+static void work(Worker *w, int helpers) {
+    const uint64_t began = ticks();
     here_set(&w->all);
     w->at = job.from;
     for (;;) {
-        pthread_mutex_lock(&job.lock);
-        if (job.next == job.n) break;
-        const int64_t many = (job.n - job.next) / (4 * most_workers);
-        w->first = job.next;
-        w->end = job.next += many ? many : 1;
-        w->part = job.parts++;
-        pthread_mutex_unlock(&job.lock);
-        const bool failed = setjmp(w->stopped);
+        const uint64_t part = __atomic_fetch_add(&job.next, 1, __ATOMIC_RELAXED);
+        if (part >= job.parts) break;
+        w->part = part;
+        w->first = job.starts[part];
+        w->end = job.starts[part + 1];
+        const bool failed = _setjmp(w->stopped);
         if (!failed) {
             while (w->first < w->end) run_thread(w, w->first++);
             ppmp_adds_end_all();
         }
         part_over(w, failed);
-        if (failed) {
-            pthread_mutex_lock(&job.lock);
-            break;
+        if (failed) break;
+        if (helpers && ticks() >= job.opens) {
+            wake(1, helpers);
+            helpers = 0;
         }
     }
-    job.open = false;
-    pthread_mutex_unlock(&job.lock);
+    SAY(job.open, false);
     ppmp_mem_give_back();
+    __atomic_fetch_add(&job.spent, ticks() - began, __ATOMIC_RELAXED);
 }
 
 static void worker_begin(Worker *w) {
@@ -461,34 +551,69 @@ static void worker_begin(Worker *w) {
     tape_use_window(&rt->tape);
     program_of->begin();
 }
+/* Wakes n workers from the given one on, if they sleep. */
+static void wake(int from, int n) {
+    for (int i = from; i < nworkers && n > 0; i++, n--) {
+        Worker *w = workers[i];
+        if (!LOOK(w->sleeps)) continue;
+        pthread_mutex_lock(&w->bed);
+        pthread_cond_signal(&w->up);
+        pthread_mutex_unlock(&w->bed);
+    }
+}
+/* Waits for another `T` than the last one. */
+static uint64_t wait_for_work(Worker *w, uint64_t last) {
+    const uint64_t began = ticks(), most = ticks_in(STAYS_AWAKE);
+    uint64_t number;
+    do {
+        for (int i = 0; i < 50; i++) {
+            if ((number = LOOK(job.number)) != last) return number;
+            breathe();
+        }
+    } while (ticks() - began < most);
+    pthread_mutex_lock(&w->bed);
+    SAY(w->sleeps, true);
+    while ((number = LOOK(job.number)) == last) pthread_cond_wait(&w->up, &w->bed);
+    SAY(w->sleeps, false);
+    pthread_mutex_unlock(&w->bed);
+    return number;
+}
 static void *worker_main(void *arg) {
     Worker *w = arg;
     here_set(&w->all);
-    pthread_mutex_lock(&job.lock);
-    for (;;) {
-        while (!job.open || w->seen == job.number) pthread_cond_wait(&job.work, &job.lock);
-        w->seen = job.number;
-        job.busy++;
-        pthread_mutex_unlock(&job.lock);
-        /* It takes its memory only now, since what is left of that is shared only while
-         * threads run. If there is none, the others can do without this one. */
-        if (!w->begun) {
-            if (setjmp(w->stopped)) ppmp_mem_drop();
-            else worker_begin(w), w->begun = true;
+    for (uint64_t number = 0;;) {
+        number = wait_for_work(w, number);
+        /* The main program may well be done before this one could help. */
+        while (LOOK(job.open) && ticks() < __atomic_load_n(&job.opens, __ATOMIC_RELAXED)) breathe();
+        if (!LOOK(job.open)) continue;
+        __atomic_fetch_add(&job.busy, 1, __ATOMIC_SEQ_CST);
+        /* From here on it is the same `T` until this one is done, if it is still open. */
+        if (LOOK(job.open)) {
+            number = LOOK(job.number);
+            /* It takes its memory only now, since what is left of that is shared only while
+             * threads run. If there is none, the others can do without this one. */
+            if (!w->begun) {
+                if (_setjmp(w->stopped)) ppmp_mem_drop();
+                else worker_begin(w), w->begun = true;
+            }
+            if (w->begun) work(w, 0);
         }
-        if (w->begun) work(w);
-        pthread_mutex_lock(&job.lock);
-        if (!--job.busy) pthread_cond_signal(&job.done);
-        if (!w->begun) break;
+        if (!__atomic_sub_fetch(&job.busy, 1, __ATOMIC_SEQ_CST) && LOOK(job.main_sleeps)) {
+            pthread_mutex_lock(&job.lock);
+            pthread_cond_signal(&job.done);
+            pthread_mutex_unlock(&job.lock);
+        }
     }
-    pthread_mutex_unlock(&job.lock);
     return NULL;
 }
 
 static Worker *worker_new(void) {
     void *p;
     if (posix_memalign(&p, 128, (sizeof(Worker) + 127) & ~(size_t)127)) return NULL;
-    return memset(p, 0, sizeof(Worker));
+    Worker *w = memset(p, 0, sizeof(Worker));
+    w->index = nworkers;
+    if (pthread_mutex_init(&w->bed, NULL) || pthread_cond_init(&w->up, NULL)) return NULL;
+    return w;
 }
 /* Makes sure that there are n of them, or as many as the system wants to give. */
 static void workers_begin(int n) {
@@ -499,7 +624,7 @@ static void workers_begin(int n) {
     if (n > most_workers) n = most_workers;
     if (!nworkers) {
         if (!(workers[0] = worker_new())) ppmp_fatal("out of memory");
-        if (setjmp(workers[0]->stopped)) {
+        if (_setjmp(workers[0]->stopped)) {
             here_set(&here_main);
             ppmp_stop(workers[0]->error);
         }
@@ -515,6 +640,34 @@ static void workers_begin(int n) {
         if (!w || pthread_create(&w->id, &attr, worker_main, w)) break;
     }
     pthread_attr_destroy(&attr);
+}
+
+/* How long a thread took on average the last time, for some of the blocks. */
+#define KNOWN 64
+static struct {
+    uint32_t block;
+    double ticks;
+} known[KNOWN];
+
+/* Cuts the numbers in parts. */
+static void parts_begin(int64_t n) {
+    if (job.starts_of != n) {
+        int64_t at = 0;
+        for (job.parts = 0; at < n; job.parts++) {
+            if (job.parts + 1 >= job.cap) {
+                job.cap = job.cap ? 2 * job.cap : 512;
+                job.starts = realloc(job.starts, job.cap * sizeof *job.starts);
+                job.quiet = realloc(job.quiet, job.cap);
+                if (!job.starts || !job.quiet) ppmp_fatal("out of memory");
+            }
+            const int64_t many = (n - at) / (4 * most_workers);
+            job.starts[job.parts] = at;
+            at += many ? many : 1;
+        }
+        job.starts[job.parts] = n;
+        job.starts_of = n;
+    }
+    memset(job.quiet, 0, job.parts);
 }
 
 PPMP_FN int ppmp_run(Rt *rt, uint32_t block, int64_t low, int64_t high) {
@@ -537,29 +690,44 @@ PPMP_FN int ppmp_run(Rt *rt, uint32_t block, int64_t low, int64_t high) {
     ppmp_mem_share();
     workers_begin(threads < PPMP_WORKERS ? (int)threads : PPMP_WORKERS);
 
-    pthread_mutex_lock(&job.lock);
+    parts_begin(threads);
     job.n = threads;
-    job.next = 0;
     job.block = block;
     job.low = low;
     job.high = high;
     job.seed = seed;
-    job.parts = job.turn = 0;
+    job.turn = 0;
     job.answers = answers;
     job.from = answers ? a->at + 2 : 0;
     job.to = answers ? job.from + (size_t)(a->v[a->at + 1] >> 8) : 0;
-    job.number++;
-    job.open = true;
-    const int others = threads < nworkers ? (int)threads - 1 : nworkers - 1;
-    if (others == nworkers - 1) pthread_cond_broadcast(&job.work);
-    else for (int i = 0; i < others; i++) pthread_cond_signal(&job.work);
-    pthread_mutex_unlock(&job.lock);
+    job.spent = 0;
+    job.talks = false;
+    __atomic_store_n(&job.next, 0, __ATOMIC_RELAXED);
+    int helpers = threads < nworkers ? (int)threads - 1 : nworkers - 1;
+    const uint64_t tiny = ticks_in(TINY);
+    const bool alone = known[block % KNOWN].block == block + 1 && known[block % KNOWN].ticks * (double)threads < (double)tiny;
+    __atomic_store_n(&job.opens, alone ? ticks() + tiny : 0, __ATOMIC_RELAXED);
+    SAY(job.open, true);
+    __atomic_fetch_add(&job.number, 1, __ATOMIC_SEQ_CST);
+    if (!alone) wake(1, helpers), helpers = 0;
 
-    work(workers[0]);
+    work(workers[0], helpers);
     here_set(&here_main);
-    pthread_mutex_lock(&job.lock);
-    while (job.busy || job.turn < job.parts) pthread_cond_wait(&job.done, &job.lock);
-    pthread_mutex_unlock(&job.lock);
+    for (int i = 0; i < 2000 && LOOK(job.busy); i++) breathe();
+    if (LOOK(job.busy)) {
+        pthread_mutex_lock(&job.lock);
+        SAY(job.main_sleeps, true);
+        while (LOOK(job.busy)) pthread_cond_wait(&job.done, &job.lock);
+        SAY(job.main_sleeps, false);
+        pthread_mutex_unlock(&job.lock);
+    }
+    if (job.talks) {
+        pthread_mutex_lock(&job.lock);
+        next_turn();
+        pthread_mutex_unlock(&job.lock);
+    }
+    known[block % KNOWN].block = block + 1;
+    known[block % KNOWN].ticks = (double)__atomic_load_n(&job.spent, __ATOMIC_RELAXED) / (double)threads;
     if (answers) a->at = job.to;
     ppmp_mem_unshare();
     return PPMP_OK;

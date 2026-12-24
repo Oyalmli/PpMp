@@ -9,7 +9,8 @@ number or leave the window. Some loops take positions from cells, need what the
 pass before has stored, end where a value says so, or have a short loop inside,
 which are done in order. The last line says how often each kind of sweep did
 some passes, since programs that never get there prove nothing. After each loop the program prints what is on the
-stack, MP and all cells near those it used. The interpreter, which has no
+stack, MP and all cells near those it used. In a third of the programs a thread runs the
+loops, and some of the rows are on the main tape. The interpreter, which has no
 sweeps, must print the same. PPMP names the ppmp binary to test.
 """
 import concurrent.futures
@@ -23,13 +24,15 @@ import tempfile
 
 PPMP = os.path.abspath(os.environ.get("PPMP", "./ppmp"))
 LOOPS = 14
+LESS = "\0"
 
 
 class Loop:
     """One loop. Its counter i is on top of the stack and a sum below it."""
 
-    def __init__(self, rng, plain=False):
+    def __init__(self, rng, plain=False, thread=False):
         self.rng = rng
+        self.thread = thread  # it runs in a thread, and R and K are for the main tape
         self.plain = plain  # only rows and small numbers, for lanes of 8 and 16 bits
         self.wilder = not plain and rng.random() < 0.7
         # Most of what is unusual makes a sweep give up, so not always all of it.
@@ -50,6 +53,22 @@ class Loop:
         return f"{n} " if n >= 0 else f"{-n}_"
 
     def place(self):
+        """Goes to the position that the i on top stands for."""
+        return self.where() + "t" + self.rng.choice(["", "", "", "", "^", "v", "^^", "3j"])
+
+    def load(self):
+        """Turns the i on top into what is in a row."""
+        if self.thread and self.rng.random() < 0.6:
+            return self.where() + "R"
+        return self.place() + "g"
+
+    def store(self):
+        """Stores the value on top in a row. The i is below it. LESS is where program() makes it small."""
+        if self.thread and self.rng.random() < 0.5:
+            return LESS + "o" + self.where() + "K"
+        return "o" + self.place() + "s"
+
+    def where(self):
         """Turns the i on top into a position."""
         rng, out = self.rng, ""
         scale = self.scale if rng.random() < 0.85 else rng.choice([1, 2, 5])
@@ -61,27 +80,36 @@ class Loop:
             off = 0
         if self.base or off:
             out += self.num(self.base + off) + "+"
-        return out + "t" + rng.choice(["", "", "", "", "^", "v", "^^", "3j"])
+        return out
 
     def wild(self):
-        """Turns the value on top into a position that can be any in a row."""
+        """Goes to a position that depends on the value on top, and can be any in a row."""
+        return self.anywhere() + "t"
+
+    def wild_load(self):
+        """Turns the value on top into what is there."""
+        if self.thread and self.rng.random() < 0.5:
+            return self.anywhere() + "R"
+        return self.wild() + self.rng.choice(["g", "g", "g", "^g", "J1_jg"])
+
+    def anywhere(self):
         rng = self.rng
         n = rng.choice([1, 2, 5, 16, 64, 100, 300, 700, 1000])
         off = self.base + rng.choice(self.offsets) + rng.choice([0, 0, 0, 0, 0, 0, 0, 0, 0, 100000])
-        return f"{n} %{self.num(off)}+t"
+        return f"{n} %{self.num(off)}+"
 
     def leaf(self, i):
         """Pushes a value. `i` is the operation that gets a copy of i."""
         rng = self.rng
         pick = rng.random()
         if self.plain and pick < 0.8:
-            return i + self.place() + "g"
+            return i + self.load()
         if self.plain:
             return self.num(rng.choice(self.cells)) + "tg" if pick < 0.9 else self.num(rng.choice([0, 1, 2, 3, -1, 7]))
         if self.wilder and pick < 0.25:
-            return i + self.place() + "g" + self.wild() + rng.choice(["g", "g", "g", "^g", "J1_jg"])
+            return i + self.load() + self.wild_load()
         if pick < 0.6:
-            return i + self.place() + "g"
+            return i + self.load()
         if pick < 0.7:
             return i
         if pick < 0.8:
@@ -111,7 +139,7 @@ class Loop:
             return self.wild_step()
         pick = rng.random()
         if pick < 0.38:
-            return self.value() + "o" + self.place() + "s"
+            return self.value() + self.store()
         if pick < 0.55:
             return self.value() + rng.choice(["r+z", "r+z", "r+z", "rz-z", "r~z", "r&z", "r|z", "roo<{$}{z$};z", "roo>{$}{z$};z", "rz$z"])
         if pick < 0.63:
@@ -124,6 +152,9 @@ class Loop:
         if depth:
             a, b = (self.steps(depth - 1) for _ in "ab")
             return self.value() + (f"{{{a}}}?" if rng.random() < 0.6 else f"{{{a}}}{{{b}}};")
+        if self.thread and rng.random() < 0.5:
+            at = self.where()
+            return f":{at}R1+{LESS}o{at}K"
         return ":" + self.place() + "g1+s"
 
     def wild_step(self):
@@ -135,6 +166,18 @@ class Loop:
         # A row that has the cell in it, so that now and then a pass finds it there.
         n = rng.choice([3, 20, 100, 300])
         around = f"{n} %{num(rng.choice(self.cells) - rng.randrange(n))}+t"
+        if self.thread and rng.random() < 0.4:
+            fixed = num(rng.choice(self.cells))
+            return rng.choice([
+                f"{self.value()}{LESS}o{self.load()}{self.anywhere()}K",
+                f":{self.load()}{self.anywhere()}:R1+{LESS}rK" .replace("rK", "zK"),
+                f"{fixed}R1+{LESS}{fixed}K:{self.load()}r+z",
+                f":{self.load()}{fixed}R+{LESS}{fixed}K",
+                f"{self.value()}{LESS}{fixed}K",
+                f"0[oo+{self.where()}R{cell}tg+s1+:{k}<]$",
+                f"o{self.wild_load()}r+z",
+                f"{self.value()}{{o{self.load()}{LESS}o{self.where()}K}}?",
+            ])
         return rng.choice([
             f":{near}g{self.wild()}g1+s",
             f":{near}g{around}g1+s{cell}tg{rng.choice(['3+s', 'r+z', '2*1000%s'])}",
@@ -172,6 +215,11 @@ class Loop:
             big = rng.choice(["99999999999999999999 ", "4611686018427387903 ", "4611686018427387904_", '"a long text"',
                               "1152921504606846976 ", "2305843009213693952 ", "99999999999999 "])
             out += f"{big}{num(self.base + rng.choice([rng.randint(-60, 2200), rng.randint(0, 60)]))}ts"
+        if self.thread:
+            # The main tape gets something else, and maybe sums that still wait when the loop starts.
+            main = out.replace(f":{fill}s", f":3*{fill}s")
+            for _ in range(rng.choice([0, 0, 1, 3])):
+                out += f"{rng.randint(0, 9)} {num(self.base + rng.randint(-60, 2200))}D"
         out += num(self.base + rng.randint(0, 1000)) + "t"
         body = self.steps()
         if self.wilder:
@@ -208,6 +256,9 @@ class Loop:
         out += "p32wp32wmp10w"
         out += f"0[:{num(self.base - 70)}+tgp32w1+:2400<]$"
         out += "".join(num(c) + "tgp32w" for c in self.cells) + "10w"
+        if self.thread:
+            out += f"0[:{num(self.base - 70)}+Rp32w1+:2400<]$" + "".join(num(c) + "Rp32w" for c in self.cells) + "10w"
+            out = main + "1{$" + out + "}T"
         return out
 
 
@@ -215,7 +266,8 @@ def program(rng):
     """In most of them all that is stored is small, so that cells take less room."""
     small = rng.random() < 0.8
     plain = small and rng.random() < 0.5
-    texts = [Loop(rng, plain).text() for _ in range(LOOPS // 3 if small else LOOPS)]
+    thread = rng.random() < 0.35
+    texts = [Loop(rng, plain, thread).text() for _ in range(LOOPS // 3 if small else LOOPS)]
     if small:
         # Cells of 8, 16 and 32 bits go up to 127, 32767 and 2^31 - 1, or half of
         # that if some are below 0. With a power of two there can be SIMD.
@@ -232,8 +284,9 @@ def program(rng):
         for i, text in enumerate(texts):
             # Counting up may end higher, though not by more than there are passes.
             free = rng.random() < 0.4
-            texts[i] = re.sub(r"1\+s|s", lambda m: "1+s" if free and m[0] != "s" else m[0][:-1] + less, text)
-    return "\n".join(texts) + "\n"
+            text = re.sub(r"1\+s|s", lambda m: "1+s" if free and m[0] != "s" else m[0][:-1] + less, text)
+            texts[i] = text.replace(LESS, less[:-1])
+    return "\n".join(texts).replace(LESS, "") + "\n"
 
 
 def run(command, seconds):
@@ -287,7 +340,7 @@ def check(seed, tmp):
             a, b = want[1].split(b"\n"), got[1].split(b"\n")
             k = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
             wrong += f", first in line {k + 1} of the output\n{want[2].decode()}{got[2].decode()}"
-            wrong += lines[min(k // 2, len(lines) - 1)] if lines else ""
+            wrong += lines[min(k // (3 if "}T" in source else 2), len(lines) - 1)] if lines else ""
     if wrong is None:
         for end in ("", ".c"):
             os.unlink(name + end)

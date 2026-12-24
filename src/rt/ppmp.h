@@ -209,6 +209,13 @@ __attribute__((noinline)) PPMP_FN Val val_text_join(Val t, Val u);
 __attribute__((noinline)) PPMP_FN Val val_text_prepend(Val rest, uint8_t c);
 
 /* Draws a number from 0 to n-1 with SplitMix64. n must be at least 1. */
+/* 64 random bits. This is splitmix64. */
+PPMP_HOT uint64_t ppmp_draw(uint64_t *state) {
+    uint64_t z = (*state += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
 PPMP_FN Val val_random(uint64_t *state, Val n);
 /* Threads have random numbers of their own. A `T` takes one from the program that starts
  * them, and makes the state of each from that and its number. */
@@ -354,6 +361,9 @@ PPMP_HOT bool tape_in_window(const Tape *t, int64_t pos) {
  * on the tape. Only sweeps do now and then, for an if that is not taken, and leave
  * out what they find. They use tape_look and tape_put. */
 #ifdef PPMP_OWNED
+#if PPMP_THREADS
+PPMP_FN bool ppmp_is_worker(void);
+#endif
 #define PPMP_ON_TAPE(first, last) do { if (PPMP_OWNED(first, last)) __builtin_trap(); } while (0)
 #else
 #define PPMP_ON_TAPE(first, last) ((void)0)

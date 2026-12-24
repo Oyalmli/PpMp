@@ -86,7 +86,7 @@ static bool is_bits(uint8_t kind) { return kind >= OP_AND && kind <= OP_XOR; }
 static bool has_fast(uint8_t kind) {
     return is_math(kind) || kind == OP_NEG || kind == OP_NOT || is_bits(kind) || kind == OP_JOIN ||
            kind == OP_LENGTH || kind == OP_FIRST || kind == OP_PREPEND || kind == OP_WRITE || kind == OP_PRINT ||
-           kind == OP_WHERE || uses_map(kind) || uses_main(kind);
+           kind == OP_WHERE || kind == OP_RAND || uses_map(kind) || uses_main(kind);
 }
 
 static void indent(FILE *out, int depth) {
@@ -401,6 +401,7 @@ typedef struct {
     /* What goes before the function being written, and its extra variables. */
     FILE *sweeps, *more_vars;
     bool threads;     /* does the program use any? */
+    int cell_bits;
     uint32_t nwaits;  /* then each has so many numbers about sweeps for itself */
 
     Ranges *ranges;
@@ -1592,7 +1593,7 @@ static void sweep(Gen *g, const Held *h, uint32_t at) {
     for (uint32_t i = 0; i < nnames; i++)
         if (names[i].used) {
             bool own = false;
-            for (int k = 0; k < ranges_owned(g->ranges); k++) own |= ranges_owned_cell(g->ranges, k) == names[i].cell;
+            for (int k = 0; k < ranges_owned(g->ranges); k++) own |= ranges_owned_cell(g->ranges, k) == names[i].cell && ranges_owned_at(g->ranges, k, at);
             if (own) line(g, at, "if (%s == val_of_small(%u))", ranges_cell_name(names[i].cell).s, (unsigned)names[i].block);
             else line(g, at, "if (tape_get(&R.tape, %lld) == val_of_small(%u))", (long long)names[i].cell, (unsigned)names[i].block);
         }
@@ -2531,6 +2532,9 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             i += 2;
             continue;
         }
+        const bool main_cell = op->kind == OP_MAIN_GET || op->kind == OP_MAIN_SET;
+        if (g->fast && main_cell && in[pops - 1].kind != LITERAL && (g->ranges ? !ranges_no_sum(g->ranges, i) : program_uses(p, OP_MAIN_ADD)))
+            line(g, i, "f_main_now(%s);", expr(in[pops - 1]).s);
         /* Where the divisor is a power of two, the other number may have lost its high
          * bits, and be below 0 for that. */
         const bool power = in[1].kind == NUMBER && in[1].n > 0 && (in[1].n & (in[1].n - 1)) == 0;
@@ -2554,9 +2558,11 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             line(g, i, "f_%s(%s, %s, &%s);", name, expr(in[0]).s, expr(in[1]).s, expr(got[0]).s);
         } else if (g->fast && op->kind == OP_NOT && in[0].kind != LITERAL) {
             line(g, i, "f_not(%s, &%s);", expr(in[0]).s, expr(got[0]).s);
+        } else if (g->fast && op->kind == OP_RAND && in[0].kind != LITERAL && g->ranges && ranges_fact(g->ranges, i, FACT_ABOVE)) {
+            line(g, i, "%s = u_random(%s);", expr(got[0]).s, expr(in[0]).s);
         } else if (g->fast && op->kind == OP_WHERE) {
             line(g, i, "FAST(%s, f_where(mp, &x_), %s);", expr(got[0]).s, slow(g, &was, i, false).s);
-        } else if (g->fast && (op->kind == OP_MAIN_GET || op->kind == OP_MAIN_SET) && in[0].kind != LITERAL && in[pops - 1].kind != LITERAL &&
+        } else if (g->fast && main_cell && in[0].kind != LITERAL && in[pops - 1].kind != LITERAL &&
                    sure(g, i, IS_SMALL) && sure(g, i, IN_WINDOW)) {
             if (pushes) line(g, i, "%s = u_main_get(%s);", expr(got[0]).s, expr(in[0]).s);
             else line(g, i, "u_main_set(%s, %s);", expr(in[0]).s, expr(in[1]).s);
@@ -3355,15 +3361,18 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
     int bits = ranges_cell_bits(g.ranges);
     bool sign = low < 0;
     /* There is not a runtime for each kind of cell for these. */
-    if (threads && bits == 32 && !sign) bits = 64;
+    if (threads && bits == 32 && !sign) high < 1 << 30 ? (sign = true) : (bits = 64);
     else if (threads && bits < 32 && (bits == 16 || sign)) bits = 32, sign = true;
+    g.cell_bits = bits;
     fprintf(out, "#define PPMP_THREADS %d\n", threads);
     if (threads) fprintf(out, "#define PPMP_USES_D %d\n", program_uses(p, OP_MAIN_ADD));
     fprintf(out, "#define PPMP_CELL_BITS %d\n#define PPMP_CELL_SIGN %d\n", bits, sign && bits < 64);
     fputs("#ifdef PPMP_CHECK\n#define PPMP_OWNED(first, last) (0", out);
     for (int k = 0; k < ranges_owned(g.ranges); k++) {
-        long long cell = ranges_owned_cell(g.ranges, k);
-        fprintf(out, " || ((first) <= INT64_C(%lld) && (last) >= INT64_C(%lld))", cell, cell);
+        const long long cell = ranges_owned_cell(g.ranges, k);
+        const bool main = ranges_owned_by(g.ranges, k, false), thread = ranges_owned_by(g.ranges, k, true);
+        fprintf(out, " || ((first) <= INT64_C(%lld) && (last) >= INT64_C(%lld)%s)", cell, cell,
+                !threads || (main && thread) ? "" : main ? " && !ppmp_is_worker()" : " && ppmp_is_worker()");
     }
     fputs(")\n#endif\n", out);
     /* These would come with string.h, which takes longer to read than some programs. */

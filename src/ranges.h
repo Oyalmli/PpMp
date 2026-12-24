@@ -19,7 +19,7 @@ typedef enum {
     FACT_CELL = 2,   /* the cell at MP holds a small number before it */
     FACT_LEFT = 4,   /* the block or blocks it calls leave small numbers. For
                       * a {: its block only gets small ones */
-    FACT_ABOVE = 8,  /* / and %: the number to divide by is above 0 */
+    FACT_ABOVE = 8,  /* / and %: the number to divide by is above 0. u: and small too */
     FACT_NATURAL = 16, /* and the other one is not below 0 */
 } Fact;
 
@@ -34,6 +34,8 @@ bool ranges_fact(const Ranges *r, uint32_t at, Fact fact);
 
 /* The operation computes or reads a number that is always the same, *n. */
 bool ranges_always(const Ranges *r, uint32_t at, int64_t *n);
+/* The largest it ever is, below or above 0. INT64_MAX if nobody knows. */
+int64_t ranges_largest(const Ranges *r, uint32_t at);
 /* It takes two, and the one on top is. */
 bool ranges_always_with(const Ranges *r, uint32_t at, int64_t *n);
 
@@ -44,6 +46,9 @@ bool ranges_in_window(const Ranges *r, uint32_t at);
 uint32_t ranges_window(const Ranges *r, bool thread);
 /* And that is small enough to be sure of it. */
 bool ranges_window_is_there(const Ranges *r, uint32_t at);
+
+/* No D adds to the cell of the main tape that this R or K uses. */
+bool ranges_no_sum(const Ranges *r, uint32_t at);
 
 /* How many bytes is it at most, to note what all calls to the system give? INT64_MAX if
  * nobody knows. */
@@ -70,6 +75,11 @@ void ranges_stored_by(const Ranges *r, uint32_t block, int64_t *low, int64_t *hi
 /* They have the numbers from 0 to ranges_owned - 1. */
 int ranges_owned(const Ranges *r);
 int64_t ranges_owned_cell(const Ranges *r, int n);
+/* That can be so for the main program alone or for the threads alone. */
+bool ranges_owned_by(const Ranges *r, int n, bool thread);
+bool ranges_owned_at(const Ranges *r, int n, uint32_t at); /* the one that runs this loop */
+/* Who runs this loop: 1 is the main program, 2 is a thread, and 3 is both. */
+uint8_t ranges_run_by(const Ranges *r, uint32_t at);
 /* The name of the variable for such a cell, and the one that this operation uses,
  * or an empty one. */
 typedef struct { char s[32]; } OwnName;
