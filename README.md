@@ -60,7 +60,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `web/scene.js`, `web/tape.js` | The two 3D views: the program with its stack, and the tape. The movements are in `scene.js` |
 | `web/view.js`, `web/toon.js`, `web/text3d.js` | What the views share: one canvas, the look, and text in 3D |
 | `web/app.jsx`, `web/panels.jsx`, `web/layout.js` | The page, and the panels that can be moved |
-| `web/highlight.js`, `web/groups.js` | The colours of the source and of the keys |
+| `web/highlight.js`, `web/groups.js`, `web/colors.js` | The colours of the source, of the keys and of the output |
 | `web/components/ui/` | Components from shadcn/ui, as its tool wrote them (`web/components.json` has the settings) |
 | `web/build.mjs` | Puts all of it into one file |
 | `tests/*.test` | Test cases, run by `tests/run.sh` |
@@ -487,6 +487,8 @@ steps and never the other way round, so a pause takes effect at once.
     `.step` or `.run`, those the last step changed.
   - The view shows numbers longer than 4096 bits as `~2^n`, and keeps the last
     16 KB of the output.
+  - The output shows the colors that a program sets with the codes of a
+    terminal, such as `"\x1b[31m"w` for red. The visualizer does that too.
   - It reads the state from the interpreter it runs, and not from the JSON of
     `--trace`. The rules are in one place either way.
 - **3D visualizer.**

@@ -24,7 +24,9 @@ const char *str_c(const Str *s); /* never NULL */
 /* How a character looks. */
 enum {
     A_BOLD = 1, A_DIM = 2, A_REV = 4, A_UNDER = 8,
-    A_RED = 16, A_GREEN = 32, A_YELLOW = 48, A_CYAN = 64, A_COLOR = 112
+    A_RED = 16, A_GREEN = 32, A_YELLOW = 48, A_CYAN = 64, A_COLOR = 112,
+    /* What a program asked for: 0, or 1 more than one of the 256 colors. */
+    A_FRONT = 1 << 8, A_BACK = 1 << 17, A_ANY = 511
 };
 
 extern int scr_w, scr_h;
@@ -38,6 +40,8 @@ void scr_clear(void);
  * be shown become a dot. Returns the column after it. */
 int scr_put(int row, int c, int end, int attr, const char *p, size_t n);
 int scr_puts(int row, int c, int end, int attr, const char *text);
+/* The length of a code at p that sets colors, or 0 if there is none. */
+size_t scr_colors(const char *p, size_t n, int *attr);
 void scr_fill(int row, int c, int end, int attr, char ch);
 /* Sends what changed. The cursor is hidden if row is negative. */
 void scr_flush(int row, int col, bool everything);

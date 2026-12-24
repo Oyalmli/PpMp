@@ -148,7 +148,7 @@ void scr_fit(Str *s, int max) {
 
 typedef struct Cell {
     char ch[5];   /* one character; empty after a wide one */
-    uint8_t attr;
+    int attr;
 } Cell;
 
 int scr_w, scr_h;
@@ -250,10 +250,10 @@ int scr_put(int row, int c, int end, int attr, const char *p, size_t n) {
             memset(cell, 0, sizeof *cell);
             if (dot) memcpy(cell->ch, "\xc2\xb7", 2);
             else memcpy(cell->ch, p + i, len);
-            cell->attr = (uint8_t)attr;
+            cell->attr = attr;
             for (int k = 1; k < w; k++) {
                 memset(&line[c + k], 0, sizeof *line);
-                line[c + k].attr = (uint8_t)attr;
+                line[c + k].attr = attr;
             }
             c += w;
         }
@@ -271,6 +271,42 @@ void scr_fill(int row, int c, int end, int attr, char ch) {
     for (; c < end && c < scr_w; c++) scr_put(row, c, end, attr, &ch, 1);
 }
 
+size_t scr_colors(const char *p, size_t n, int *attr) {
+    if (n < 3 || p[0] != 27 || p[1] != '[') return 0;
+    int part[16] = {0}, parts = 1;
+    size_t i = 2;
+    for (; i < n && p[i] != 'm'; i++) {
+        if (p[i] == ';' && parts < 16) parts++;
+        else if (p[i] >= '0' && p[i] <= '9' && part[parts - 1] < 1000) part[parts - 1] = part[parts - 1] * 10 + p[i] - '0';
+        else return 0;
+    }
+    if (i == n) return 0;
+    int front = *attr / A_FRONT & A_ANY, back = *attr / A_BACK & A_ANY, look = *attr & (A_FRONT - 1);
+    for (int k = 0; k < parts; k++) {
+        const int code = part[k];
+        if (code == 0) front = back = look = 0;
+        else if (code == 1) look |= A_BOLD;
+        else if (code == 2) look |= A_DIM;
+        else if (code == 4) look |= A_UNDER;
+        else if (code == 7) look |= A_REV;
+        else if (code == 22) look &= ~(A_BOLD | A_DIM);
+        else if (code == 24) look &= ~A_UNDER;
+        else if (code == 27) look &= ~A_REV;
+        else if (code >= 30 && code <= 37) front = code - 30 + 1;
+        else if (code >= 40 && code <= 47) back = code - 40 + 1;
+        else if (code >= 90 && code <= 97) front = code - 90 + 9;
+        else if (code >= 100 && code <= 107) back = code - 100 + 9;
+        else if (code == 39) front = 0;
+        else if (code == 49) back = 0;
+        else if ((code == 38 || code == 48) && k + 2 < parts && part[k + 1] == 5) {
+            *(code == 38 ? &front : &back) = (part[k + 2] & 255) + 1;
+            k += 2;
+        } else if (code == 38 || code == 48) break; /* some other way to name a color */
+    }
+    *attr = look | front * A_FRONT | back * A_BACK;
+    return i + 1;
+}
+
 static void set_attr(Str *out, int attr) {
     str_puts(out, "\033[0");
     if (attr & A_BOLD) str_puts(out, ";1");
@@ -283,6 +319,9 @@ static void set_attr(Str *out, int attr) {
     case A_YELLOW: str_puts(out, ";33"); break;
     case A_CYAN: str_puts(out, ";36"); break;
     }
+    const int front = attr / A_FRONT & A_ANY, back = attr / A_BACK & A_ANY;
+    if (front) str_printf(out, ";38;5;%d", front - 1);
+    if (back) str_printf(out, ";48;5;%d", back - 1);
     str_puts(out, "m");
 }
 

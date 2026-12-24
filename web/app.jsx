@@ -13,6 +13,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { colored } from "./colors.js";
 import { FIRST, check, hide, open } from "./layout.js";
 import { Panels } from "./panels.jsx";
 import * as player from "./player.js";
@@ -156,6 +157,7 @@ function ProgramInput() {
 
 function Output() {
   const { output, cut } = useUi(), box = useRef(null), atEnd = useRef(true);
+  const pieces = useMemo(() => colored(output), [output]);
   // It stays at the end, unless someone scrolled up to read.
   useLayoutEffect(() => { if (atEnd.current) box.current.scrollTop = box.current.scrollHeight; }, [output]);
   return (
@@ -165,7 +167,8 @@ function Output() {
         className="h-full overflow-auto px-5 pt-1 pb-5 font-mono text-[13px] leading-relaxed outline-none">
         {/* As in a terminal, lines of up to 80 letters stay whole. */}
         <span className="block w-max max-w-[max(100%,80ch)] break-words whitespace-pre-wrap">
-          {cut && <span className="text-muted-foreground">{"(only the end is kept)\n"}</span>}{output}
+          {cut && <span className="text-muted-foreground">{"(only the end is kept)\n"}</span>}
+          {pieces.map(([text, style], i) => style ? <span key={i} style={style}>{text}</span> : text)}
         </span>
       </pre>
     </div>

@@ -179,6 +179,7 @@ class Page {
 }
 
 const native = (file, input, ...args) => execFileSync(join(root, "ppmp"), ["run", file, ...args], { input, encoding: "utf8" });
+const plain = (text) => text.replace(/\x1b\[[\d;]*m/g, "");  // without the codes for colors
 
 const tests = {
   async examples_give_the_output_of_ppmp_run(p) {
@@ -202,9 +203,21 @@ const tests = {
         continue;
       }
       await p.click("play");
-      eq([name, await p.text("output"), (await p.state()).ended], [name, native(file, input, ...(["dice", "klokkekabal"].includes(name) ? ["--seed", "42"] : [])), true], ends ? "with end of input" : "");
+      eq([name, await p.text("output"), (await p.state()).ended], [name, plain(native(file, input, ...(["dice", "klokkekabal"].includes(name) ? ["--seed", "42"] : []))), true], ends ? "with end of input" : "");
     }
     ok(p.requests.every((u) => /^(file|blob|data):/.test(u)), `asked the network for ${p.requests}`);
+  },
+
+  async colors_in_the_output(p) {
+    await p.speed(Infinity);
+    await p.load(String.raw`"a\x1b[38;5;196mb\x1b[97;48;5;34mc\x1b[0md\x1b[31;1me\x1b[39mf\x1b[m<i>\x1b[2J"w`);
+    await p.click("play");
+    const spans = "[...$('output').querySelectorAll('span[style]')].map((e) => { const s = getComputedStyle(e); return [e.textContent, s.color, s.backgroundColor, s.fontWeight]; })";
+    const none = "rgba(0, 0, 0, 0)";
+    const [b, c, e, f, ...more] = await p.run(`return ${spans}`);
+    eq([b, c, e], [["b", "rgb(255, 0, 0)", none, "400"], ["c", "rgb(255, 255, 255)", "rgb(0, 175, 0)", "400"], ["e", "rgb(209, 52, 56)", none, "700"]]);
+    eq([f[0], f[1], f[3], more], ["f", await p.run("return getComputedStyle($('output')).color"), "700", []]);
+    eq(await p.text("output"), "abcdef<i>\x1b[2J", "the codes are gone, and others are left alone");
   },
 
   // Every operation that the language tests run is moved through, and the

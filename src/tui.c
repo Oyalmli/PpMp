@@ -976,9 +976,14 @@ static void draw_output(int row, int rows) {
     size_t n = S.tail_len;
     if (n && p[n - 1] == '\n') n--;
     for (int pass = 0, total = 0; pass < 2; pass++) {
-        int r = 0, c = 0, w;
+        int r = 0, c = 0, w, attr = 0;
         for (size_t i = 0; i < n;) {
-            size_t k = scr_char(p + i, n - i, &w);
+            size_t k = scr_colors(p + i, n - i, &attr);
+            if (k) {
+                i += k;
+                continue;
+            }
+            k = scr_char(p + i, n - i, &w);
             if (p[i] == '\n') {
                 r++;
                 c = 0;
@@ -987,7 +992,7 @@ static void draw_output(int row, int rows) {
             } else if (p[i] != '\r') {
                 if (c + w > scr_w) r++, c = 0;
                 int at = r - (total > rows ? total - rows : 0);
-                if (pass && at >= 0 && at < rows) scr_put(row + 1 + at, c, scr_w, 0, p + i, k);
+                if (pass && at >= 0 && at < rows) scr_put(row + 1 + at, c, scr_w, attr, p + i, k);
                 c += w;
             }
             i += k;

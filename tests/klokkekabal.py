@@ -17,6 +17,7 @@ PPMP = os.path.join(ROOT, "ppmp")
 SOURCE = os.path.join(ROOT, "examples", "klokkekabal.ppmp")
 WORD = 2**64 - 1
 KING = 13
+WIDE = 21  # that many cards are as wide as the clock
 # Each row of the clock: how many spaces, then an hour, and so on. The kings are hour 13.
 ROWS = [(19, 12), (10, 11, 11, 1), (4, 10, 23, 2), (2, 9, 10, KING, 10, 3), (4, 8, 23, 4), (10, 7, 11, 5), (19, 6)]
 
@@ -46,15 +47,17 @@ class Random:
 def picture(card):
     rank, suit = card % 13 + 1, card // 13
     knight = rank > 11  # there is one between the jack and the queen
-    return chr((0x1F0A0, 0x1F0B0, 0x1F0C0, 0x1F0D0)[suit] + rank + knight)
+    shape = chr((0x1F0A0, 0x1F0B0, 0x1F0C0, 0x1F0D0)[suit] + rank + knight)
+    color = (134, 196, 33, 34)[suit]
+    return "\x1b[%s;5;%dm%s\x1b[0m" % ("97;48" if rank == KING else "38", color, shape)
 
 
 def play(deck):
     piles = {hour: deck[4 * hour - 4:4 * hour] for hour in range(1, 14)}
-    turned, hour = 0, KING
+    turned, hour = [], KING
     while piles[hour]:
-        hour = piles[hour].pop(0) % 13 + 1
-        turned += 1
+        turned.append(piles[hour].pop(0))
+        hour = turned[-1] % 13 + 1
     assert hour == KING
     return turned
 
@@ -62,6 +65,10 @@ def play(deck):
 def clock(deck):
     pile = lambda hour: " ".join(picture(card) for card in deck[4 * hour - 4:4 * hour])
     return "\n\n".join("".join(" " * row[i] + pile(row[i + 1]) for i in range(0, len(row), 2)) for row in ROWS)
+
+
+def line_up(cards):
+    return "\n".join("  " + " ".join(map(picture, cards[i:i + WIDE])) for i in range(0, len(cards), WIDE))
 
 
 def game(seed):
@@ -72,9 +79,9 @@ def game(seed):
             j = random.below(i + 1)
             deck[i], deck[j] = deck[j], deck[i]
         turned = play(deck)
-        if turned > best:
-            best = turned
-            out.append(f"Deck {number}: {turned} of 52 cards turned\n\n{clock(deck)}\n\n\n")
+        if len(turned) > best:
+            best = len(turned)
+            out.append(f"Deck {number}: {best} of 52 cards turned\n\n{clock(deck)}\n\n\n{line_up(turned)}\n\n\n")
     return "".join(out).encode()
 
 

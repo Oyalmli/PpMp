@@ -815,6 +815,15 @@ def test_help():
 # The terminal
 # ----------------------------------------------------------------------
 
+def test_colors_in_the_output():
+    t = View()
+    t.enter('"a\\x1b[38;5;196mb\\x1b[97;48;5;34mc\\x1b[0md\\x1b[31;1me\\x1b[39mf\\x1b[mg\\x1b[2J"w')
+    eq(t.output(), "abcdefg\u00b7[2J")
+    row = next(r for r, text in enumerate(t.rows()) if text.startswith("abcdefg"))
+    eq([re.sub("^0;?", "", a) for a in t.attrs[row][:7]],
+       ["", "38;5;196", "38;5;15;48;5;34", "", "1;38;5;1", "1", ""])
+
+
 def test_every_size():
     t = View("fib.ppmp", files={"fib.ppmp": "# \u4f60\u597d " + "long " * 60 + "\n" + FIB})
     t.enter(".step 200", "\"\u4f60\u597d\\n\u00e6\u00f8\u00e5\"w \"\\xff\\x1b[2J\"w")
