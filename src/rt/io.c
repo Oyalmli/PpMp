@@ -53,7 +53,7 @@ PPMP_HOT uint8_t *out_room(Rt *rt, size_t n) {
 }
 PPMP_HOT void out_done(Rt *rt, size_t n) {
     if (rt->tee) ppmp_buf_add(rt->tee, rt->out + rt->out_len, n);
-    rt->out_len += n;
+    out_add(rt, n);
 }
 
 PPMP_FN void ppmp_out(Rt *rt, const uint8_t *p, size_t n) {

@@ -42,6 +42,11 @@ PPMP_FN void ppmp_start_key(Rt *rt, Val key, Val v); /* takes both */
 
 PPMP_FN void ppmp_host_write(void *ctx, const uint8_t *p, size_t n);
 PPMP_FN void ppmp_host_read(Rt *rt);
+/* If the output is a terminal, has another thread write what is in the buffer now and
+ * then. Call it when rt has its out_fn, which that thread calls too, but never while
+ * the program does. See show.c. */
+PPMP_FN void ppmp_show(Rt *rt);
+PPMP_FN void ppmp_show_end(void); /* before rt goes. What is not written yet stays so */
 PPMP_FN uint64_t ppmp_host_seed(void);
 PPMP_FN bool ppmp_host_parse_seed(const char *s, uint64_t *out);
 PPMP_FN bool ppmp_host_parse_size(const char *s, size_t *out);

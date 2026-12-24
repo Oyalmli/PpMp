@@ -4,11 +4,10 @@
 #include "host.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+#include <sys/random.h>
 #include <unistd.h>
 
 PPMP_FN void ppmp_host_write(void *ctx, const uint8_t *p, size_t n) {
@@ -36,14 +35,10 @@ PPMP_FN void ppmp_host_read(Rt *rt) {
 }
 
 PPMP_FN uint64_t ppmp_host_seed(void) {
-    uint64_t seed = 0;
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) {
-        ssize_t k = read(fd, &seed, sizeof seed);
-        close(fd);
-        if (k == (ssize_t)sizeof seed) return seed;
-    }
-    return (uint64_t)time(NULL) * 0x9e3779b97f4a7c15ull ^ (uint64_t)getpid();
+    uint64_t seed;
+    /* An old Linux may not have it, but the place of the stack also changes each time. */
+    if (getentropy(&seed, sizeof seed)) seed = (uint64_t)(uintptr_t)&seed * 0x9e3779b97f4a7c15ull;
+    return seed;
 }
 
 /* A seed is a whole number from 0 to 2^64 - 1. */

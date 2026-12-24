@@ -10,4 +10,5 @@
 #include "ops.c"
 #include "system.c"
 #include "host.c"
+#include "show.c"
 #include "start.c"

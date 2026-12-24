@@ -278,7 +278,7 @@ __attribute__((noinline)) PPMP_FN void t_put(const uint8_t *p, uint64_t n) {
         return;
     }
     copy_bytes(R.out + R.out_len, p, n);
-    R.out_len += n;
+    out_add(&R, n);
 }
 PPMP_HOT bool t_write(Text t) {
     if (!t.p) return f_write(t.n);
@@ -302,7 +302,7 @@ PPMP_HOT void t_write_const(const uint8_t *p, uint64_t n) {
         return;
     }
     memcpy(R.out + R.out_len, p, (size_t)n);
-    R.out_len += n;
+    out_add(&R, n);
 }
 
 /* Takes both and says whether they are the same. */

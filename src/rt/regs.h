@@ -616,14 +616,14 @@ PPMP_HOT bool f_write(Val t) {
     if ((int64_t)t < 0 || R.out_len > PPMP_OUT_CAP - 8) return false;
     uint64_t bytes = t >> 1;
     memcpy(R.out + R.out_len, &bytes, 8);
-    R.out_len += (size_t)f_bytes(t);
+    out_add(&R, (size_t)f_bytes(t));
     return true;
 }
 __attribute__((noinline)) PPMP_FN bool f_print(Val v) {
     if (R.out_len > PPMP_OUT_CAP - 20) return false;
     int64_t n = val_small(v);
     if (n < 0) R.out[R.out_len++] = '-';
-    R.out_len += put_digits(R.out + R.out_len, (uint64_t)(n < 0 ? -n : n));
+    out_add(&R, put_digits(R.out + R.out_len, (uint64_t)(n < 0 ? -n : n)));
     return true;
 }
 

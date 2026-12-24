@@ -156,7 +156,6 @@ static int cmd_run(int argc, char **argv) {
     if (!have_seed) seed = ppmp_host_seed();
 
     interp_init(&run_in, &run_prog, seed);
-    run_in.rt.out_fn = ppmp_host_write;
     tape_use_window(&run_in.rt.tape);
     run_in.unseen = true;
     if (trace_path) {
@@ -174,8 +173,10 @@ static int cmd_run(int argc, char **argv) {
     /* A compiled program can use less memory, so with a limit it could go on where
      * this one stops. */
     const char *when = getenv("PPMP_SWITCH");
-    if (!run_trace && !limit && !(when && !strcmp(when, "off"))) {
-        run_in.rt.out_fn = handover_write;
+    const bool hands_over = !run_trace && !limit && !(when && !strcmp(when, "off"));
+    run_in.rt.out_fn = hands_over ? handover_write : ppmp_host_write;
+    ppmp_show(&run_in.rt);
+    if (hands_over) {
         if (when && *when >= '0' && *when <= '9') { /* after so many steps, for tests */
             uint64_t steps = strtoull(when, NULL, 10);
             for (;;) {

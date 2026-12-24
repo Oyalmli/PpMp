@@ -124,6 +124,7 @@ static void *start_thread(void *arg) {
         p->program();
         return NULL;
     }
+    ppmp_show_end();
     /* Large values that were in use are lost, but no longer counted. */
     rt->sp = 0;
     ppmp_destroy(rt);
@@ -134,6 +135,7 @@ static void *start_thread(void *arg) {
     start_last = true;
     start_at = 0;
     start_written = 0;
+    ppmp_show(rt);
     p->fresh();
     p->plain();
     return NULL;
@@ -146,6 +148,7 @@ static void start_program(const PpmpProgram *p, uint64_t seed, size_t limit) {
     ppmp_set_fatal(start_fatal);
     ppmp_init(rt, seed);
     rt->out_fn = start_last && !start_shown ? ppmp_host_write : start_write;
+    ppmp_show(rt);
     tape_use_window(&rt->tape);
     p->literals();
     ppmp_mem_set_limit(limit);

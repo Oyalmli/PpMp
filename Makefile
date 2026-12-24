@@ -12,7 +12,7 @@ RT_H    := src/rt/ppmp.h src/rt/host.h
 # These parts are only for them. The last ones work on values outside the stack.
 RT_START := src/rt/start.c
 RT_REGS := src/rt/regs.h src/rt/text.h src/rt/wide.h
-RT_C    := src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/system.c src/rt/host.c
+RT_C    := src/rt/mem.c src/rt/ntt.c src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/map.c src/rt/io.c src/rt/ops.c src/rt/system.c src/rt/host.c src/rt/show.c
 
 SRC     := src/main.c src/parse.c src/interp.c src/precompute.c src/fast.c src/compile.c src/load.c src/handover.c src/emit.c src/sweep.c src/ranges.c src/analyze.c src/session.c src/screen.c src/tui.c $(RT_C)
 OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o
@@ -75,7 +75,7 @@ $(BUILD)/session_test: tests/session_test.c $(BUILD)/src/session.o $(BUILD)/src/
 	$(CC) $(CFLAGS) -o $@ $^
 
 # The parts do not depend on each other, so -j runs them at the same time.
-test: test-programs test-build test-klokkekabal test-handover test-session test-view test-alloc test-big
+test: test-programs test-build test-klokkekabal test-handover test-show test-session test-view test-alloc test-big
 test-programs: ppmp
 	sh tests/run.sh
 test-build: ppmp
@@ -85,6 +85,8 @@ test-klokkekabal: ppmp
 	python3 tests/klokkekabal_pappa.py
 test-handover: ppmp
 	python3 tests/handover_test.py
+test-show: ppmp
+	python3 tests/show_test.py
 test-session: $(BUILD)/session_test
 	$(BUILD)/session_test
 test-view: ppmp
@@ -113,4 +115,4 @@ test-page: $(BUILD)/visualizer.html ppmp
 clean:
 	rm -rf $(BUILD) ppmp
 
-.PHONY: visualizer test test-programs test-build test-klokkekabal test-handover test-big test-session test-view test-alloc test-visualizer test-wasm test-page clean
+.PHONY: visualizer test test-programs test-build test-klokkekabal test-handover test-show test-big test-session test-view test-alloc test-visualizer test-wasm test-page clean
