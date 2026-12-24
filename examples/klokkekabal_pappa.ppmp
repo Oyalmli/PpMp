@@ -1,0 +1,86 @@
+# Plays another klokkekabal than klokkekabal.ppmp: that of a simulator in C from 2010, with
+# its rules and its output. It plays a hundred million decks, and prints each one that gets
+# more points than all before it, and at the end how many decks got how many points: the
+# number, their share and the number of all decks. The decks are new ones each time.
+#
+# The rules: the deck is in the hand, and there are 13 places, as the hours of a clock with
+# one in the middle. Count from 1 to 13 again and again, and put the next card on each
+# place. If it is the card of that place (ace is 1, jack 11, queen 12, king 13), it is worth
+# a point and out of the game. The other cards there go under those in the hand, the oldest
+# first, and the count skips that place from now on. When all 13 are done, they all open
+# again and the count starts over from 1. The game ends when the hand is empty, and the
+# deck comes out with 52 points. That takes the last 13 cards in order, so do not wait for it.
+#
+# It is written for speed. The cells, where a card and a place are 0 to 12:
+#   0     the hand: the deck, and after it the cards that go back, never more than 316 in all
+#   512   where each card of the hand goes: the place, and 16 times how far the count is.
+#         A place that got a card and is still open comes again at the end of this list.
+#   1024  the cards on the places, by how far the count was
+#   2100  the end of the list of places, 2101 that of the hand, 2102 the points, 2103 the
+#         most points so far, 2104 the card where a part of the shuffle ends, and 2105 what
+#         the random numbers are made from
+# Most of the & change nothing. They tell the compiler how large a number can get, so that
+# it can leave out tests.
+
+# A random number below a limit, made as those of u are, but with 62 bits.
+'draw{                                            # (limit)
+  0[ $ 2105tg0x1E3779B97F4A7C15+0x3FFFFFFFFFFFFFFF&:s
+     :0x40000000/~0x3F58476D1CE4E5B9*0x3FFFFFFFFFFFFFFF&
+     :0x8000000/~0x14D049BB133111EB*0x3FFFFFFFFFFFFFFF&  :0x80000000/~  oo>! ] z$
+}
+# Swaps each card with one up to it, from the last one down. Which one is the remainder of
+# the random number by how many there are, and the quotient is for the next card. So four
+# numbers are enough for a deck. The limits are multiples of 52*51*...*44 and so on, and
+# each number is split in two, since the processor can work on both parts at once.
+'part{                                            # (random card last)
+  2104ts [ oo1+%63&  :tg r:tg rs rts  zo1+/z  1-63& :2104tg>]$$
+}
+'shuffle{
+  4611307191499008000 'draw :311875200%   51 46 'part  311875200/   46 42 'part
+  4592032143963264000 'draw :4389446880%  42 36 'part  4389446880/  36 31 'part
+  4326205265141760000 'draw :16963914240% 31 24 'part  16963914240/ 24 18 'part
+  4500868715126784000 'draw :335221286400% 18  8 'part  335221286400/ 8 0 'part
+}
+
+'open{ 2100tg 0[ oo+511&512+t :17*s 1+15& :13<]$ 13+511&2100ts }     # a round begins
+'back{                                            # (count place) its cards go to the hand
+  [ :1024+tg 2101tg511&ts 2101tg1+511&s 13+1023& oo>]
+}
+'match{                                           # (card)
+  2102tg1+63&s
+  :512+tg :16/1023& z15& oo>{'back}? $$
+  :1+2100tg={'open}?                              # no place is left
+}
+'play{
+  2100t13s ^52s ^0s                               # the first 13 places are always the same
+  0[
+    :tg o512+tg                                   # (card what-it-is where-it-goes)
+    oo16/1023&1024+ts
+    :208+16383& 2100tg511&512+ts                  # the same place, with the count 13 further
+    15&={'match}{2100tg1+511&s};
+    1+511& :2101tg<
+  ]$
+}
+
+'show{
+  "0: max poeng:      "w 2102tgp "\nint [] testStokk = {"w
+  0[ :tg1+p :51<{","w}? :13=o26=|o39=|{"\n\t"w}? 1+:52<]$ "};\n"w
+}
+'table{                                           # (decks)
+  10w 0[
+    :p9w :Gp9w
+    :G10000000000*  r:2/ r+o/ 10f 9w              # the share, rounded to 10 decimals
+    :p10w  z1+:53<
+  ]$$
+  "\nKjøring:           0\nAntall trader:     1\n"w
+}
+
+2100t0s 'open
+0x3FFFFFFFFFFFFFFFu 2105ts
+0[ :13%ots 1+:52<]$                               # a new deck
+0[
+  1+ 'shuffle 'play
+  1 2102tgA$                                      # the map has how many decks got that
+  2102tg2103tg>{ 2102tg2103ts 'show }?
+  :100000000<
+] 'table

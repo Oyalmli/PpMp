@@ -71,7 +71,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/build_test.py` | Checks that `ppmp build` links the compiled runtime, and that it can do without |
 | `tests/handover_test.py` | Checks that `ppmp run` does the same when compiled code takes over, on long programs and on random ones |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
-| `tests/klokkekabal.py` | Checks the example of that name against a second version of it in Python |
+| `tests/klokkekabal.py`, `tests/klokkekabal_pappa.py` | Check the examples of those names against a second version of each in Python |
 | `tests/calls_fuzz.py` | Does the same for functions with names and in cells, tables of blocks and stacks of unknown height |
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
 | `tests/frames_fuzz.py` | Does the same for functions that use the cells around MP, and for ifs around ifs |
@@ -86,7 +86,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/wasm_test.mjs` | Runs the test cases in the WebAssembly build |
 | `tests/visualizer.mjs` | Tests the page in Chrome or Edge without a window |
 | `bench/` | Programs that measure speed, and the scripts that time them |
-| `examples/` | The example programs from the specification, `words.ppmp`, which uses the map, `klokkekabal.ppmp`, which plays a patience with playing cards, and `ping.ppmp`, a small web server |
+| `examples/` | The example programs from the specification, `words.ppmp`, which uses the map, `klokkekabal.ppmp`, which plays a patience with playing cards, `klokkekabal_pappa.ppmp`, which plays it with other rules and counts the points of a hundred million decks, and `ping.ppmp`, a small web server |
 
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
 names another compiler and `PPMP_CFLAGS` replaces `-O2 -falign-loops=32`.

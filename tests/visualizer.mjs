@@ -5,7 +5,7 @@
 //
 // This needs Chrome, Chromium or Edge. PPMP_BROWSER names another one.
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -190,7 +190,7 @@ const tests = {
       const file = join(root, "examples", name + ".ppmp");
       await p.example(name);
       eq(await p.text("example"), name);
-      if (name === "klokkekabal") {
+      if (name.startsWith("klokkekabal")) {
         eq(await p.run("return ppmp.ui.seed"), "", "it is not seeded");
         await p.settings("await type('seed', '42'); $('restart').click(); await ppmp.idle()");
       }
@@ -200,6 +200,16 @@ const tests = {
         await p.until("ppmp.state.step > 20000");
         await p.click("play");
         ok((await p.text("output")).startsWith("(only the end is kept)"), "the output is cut");
+        continue;
+      }
+      if (name === "klokkekabal_pappa") { // all its decks take too long here
+        await p.run("$('play').click()");
+        await p.until("ppmp.state.step > 3000000");
+        await p.click("play");
+        const shown = await p.text("output"), fewer = join(mkdtempSync(join(tmpdir(), "ppmp-fewer-")), "fewer.ppmp");
+        writeFileSync(fewer, readFileSync(file, "utf8").replace(/:\d+<\n\] 'table/, ":200000<\n] 'table"));
+        ok(shown.length > 300 && native(fewer, "", "--seed", "42").startsWith(shown), "the first decks are the same");
+        rmSync(join(fewer, ".."), { recursive: true });
         continue;
       }
       await p.click("play");

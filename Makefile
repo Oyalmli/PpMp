@@ -82,6 +82,7 @@ test-build: ppmp
 	python3 tests/build_test.py
 test-klokkekabal: ppmp
 	python3 tests/klokkekabal.py
+	python3 tests/klokkekabal_pappa.py
 test-handover: ppmp
 	python3 tests/handover_test.py
 test-session: $(BUILD)/session_test
