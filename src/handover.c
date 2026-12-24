@@ -24,7 +24,7 @@
 #define OPS_MOST 20000
 
 static Interp *running;
-static PpmpTakeover state; /* only the thread that runs the program uses it */
+static PpmpTakeover state; /* the thread that compiles does not use it */
 static void (*compiled)(const PpmpTakeover *);
 static bool tell;
 
@@ -59,6 +59,7 @@ static void take_over(void) {
     state.seed = running->seed;
     if (tell) fputs("taking over\n", stderr);
     /* What the interpreter has not written yet is written by the other. */
+    ppmp_show_end();
     ppmp_destroy(&running->rt);
     compiled(&state);
 }

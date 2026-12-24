@@ -37,7 +37,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 
 | Path | Holds |
 | --- | --- |
-| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation, and calls to the system (`system.c`). The interpreter links it, and so do compiled programs, so both behave the same. `ntt.c` multiplies very long numbers, and `start.c` is how a compiled program starts. |
+| `src/rt/` | The runtime: values, the tape (`tape.c` near cell 0, `far.c` elsewhere), the map (`map.c`), input and output, one function per operation, and calls to the system (`system.c`). The interpreter links it, and so do compiled programs, so both behave the same. `ntt.c` multiplies very long numbers, `start.c` is how a compiled program starts, and `show.c` shows output in a terminal soon. |
 | `src/parse.c` | Source text to a list of operations |
 | `src/interp.c` | The interpreter that goes step by step, and the trace. It can run a limited number of steps and pauses when it needs input. The terminal view and the visualizer use it. |
 | `src/fast.c` | The fast interpreter, which `ppmp run` uses when it writes no trace. It translates the program to instructions of its own first. |
@@ -70,6 +70,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/map_fuzz.py` | Does the same for the map, with numbers and texts of every length as keys |
 | `tests/build_test.py` | Checks that `ppmp build` links the compiled runtime, and that it can do without |
 | `tests/handover_test.py` | Checks that `ppmp run` does the same when compiled code takes over, on long programs and on random ones |
+| `tests/show_test.py` | Checks in a pseudo terminal that output is seen soon, and only once |
 | `tests/build_fuzz.py` | Checks that compiled random programs do what interpreted ones do |
 | `tests/klokkekabal.py` | Checks the example of that name against a second version of it in Python |
 | `tests/calls_fuzz.py` | Does the same for functions with names and in cells, tables of blocks and stacks of unknown height |
@@ -154,6 +155,14 @@ the calls twice. So `ppmp build` is what makes such a program fast.
 The terminal view remembers the results. Going back and running on gives the same ones
 without calling again. `.undo` and `.reset` close what the program had opened, but
 nothing else can be taken back.
+
+## Output in a terminal
+
+Output is collected and written 64 KB at a time, before the program waits for something
+and at its end. In a terminal it is also seen 0.1 to 0.2 seconds after the program wrote
+it: another thread writes what is there by then (`src/rt/show.c`). The program itself
+does no more than before, so this costs no speed. Pipes and files get their output as
+they always did, and so does a process that a program makes with `"fork"I`.
 
 ## From the interpreter to compiled code
 

@@ -573,6 +573,9 @@ PPMP_FN void ppmp_feed(Rt *rt, const uint8_t *p, size_t n);
 PPMP_FN void ppmp_feed_eof(Rt *rt);
 PPMP_FN void ppmp_out(Rt *rt, const uint8_t *p, size_t n);
 PPMP_FN void ppmp_flush(Rt *rt);
+/* n more bytes are in the buffer. In a terminal another thread looks at that, see
+ * show.c, and without `volatile` a C compiler may put it off until after a long loop. */
+PPMP_HOT void out_add(Rt *rt, size_t n) { *(volatile size_t *)&rt->out_len = rt->out_len + n; }
 
 /* ------------------------------------------------------------------ */
 /* Operations                                                          */
