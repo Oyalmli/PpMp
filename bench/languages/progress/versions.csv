@@ -16,3 +16,5 @@ d858237,"Compiled code takes over during ppmp run, and quicker products of very 
 fd91f3c,Collatz and tuned sort written anew
 31b52fc,"One look at the cells around MP for each call, and constants from cells"
 8bc5576,"Numbers in digit and bit loops need neither doubling nor tests"
+665a626,"Threads, and no tests in functions that call themselves"
+ee94f19,Faster threads and random numbers
