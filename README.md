@@ -1,7 +1,7 @@
 # PPMP 2
 
 An implementation of the PPMP 2 language in C, following the
-[language specification](https://claude.ai/artifact/JpykBXAfZRqxAx1DrvgG9h).
+[language specification](SPECIFICATION.md).
 
 ```
 make            # builds ./ppmp
