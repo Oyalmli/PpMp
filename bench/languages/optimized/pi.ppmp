@@ -1,0 +1,25 @@
+# As in the ordinary version, but four numbers are made at a time, each from the one four
+# before it, so that none has to wait for the one just before. They are in cells 2000 to 2003.
+
+{ 6364136223846793005*                          # block 1: takes a number, gives the next one
+  1442695040888963407+ 18446744073709551616% }
+{ 18108194425815612945*                         # block 2: takes a number, gives the one four later
+  7401132627792533940+ 18446744073709551616% }$$
+
+42 0[ z 1@ z oots 1+ :1024< ]$                  # fill the cells
+1@ :2000ts 1@ :2001ts 1@ :2002ts 1@ 2003ts      # the first four
+
+0 1500000[                                      # points in the circle, and pairs of points to go
+  2000tg :4294967296/ 1024%t gzs 17179869184/ :*
+  2001tg :4294967296/ 1024%t gzs 17179869184/ :*
+  + 1152921504606846976<                        # is x*x + y*y below 2^60
+  2002tg :4294967296/ 1024%t gzs 17179869184/ :*
+  2003tg :4294967296/ 1024%t gzs 17179869184/ :*
+  + 1152921504606846976<
+  + r+ z
+
+  2000tg 2@ 2000ts  2001tg 2@ 2001ts
+  2002tg 2@ 2002ts  2003tg 2@ 2003ts
+  1-:
+]$
+p 10w

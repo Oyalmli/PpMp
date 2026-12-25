@@ -75,5 +75,18 @@ static unsafe class P {
     for(int lo=0;lo<N;lo+=S){int n=Math.Min(S,N-lo);new Span<byte>(c,S).Fill(1);for(int k=0;k<np;k++)at[k]=Strike(c,at[k]-lo,p[k],n)+lo;if(lo==0)c[0]=0;t+=Total(c,n,lo);}
     Console.WriteLine(t);
   }
-  static void Main(string[] a){switch(a[0]){case "words":Words();break;case "sort":Sort();break;case "queens":Console.WriteLine(Go(0,0,0));break;case "floyd":Floyd();break;case "life":Life();break;case "lcs":Lcs();break;case "collatz":Collatz();break;case "sieve":Sieve();break;default:Console.WriteLine(0);break;}}
+  static ulong Next(ulong s)=>s*6364136223846793005ul+1442695040888963407ul;
+  static ulong Four(ulong s)=>s*18108194425815612945ul+7401132627792533940ul; // the number four later
+  static ulong Take(ulong* T,ulong s){ulong* p=T+(s>>32&1023);ulong old=*p;*p=s;return old>>34;}
+  [MethodImpl(MethodImplOptions.AggressiveOptimization)] static int Points(ulong* T,ulong a){
+    ulong b=Next(a),c=Next(b),d=Next(c);int n=0;
+    for(int i=0;i<1500000;i++){
+      ulong x=Take(T,a),y=Take(T,b);n+=(int)(x*x+y*y-(1ul<<60)>>63);
+      x=Take(T,c);y=Take(T,d);n+=(int)(x*x+y*y-(1ul<<60)>>63);
+      a=Four(a);b=Four(b);c=Four(c);d=Four(d);
+    }
+    return n;
+  }
+  static void Pi(){ulong* T=stackalloc ulong[1024];ulong s=42;for(int i=0;i<1024;i++)T[i]=s=Next(s);Console.WriteLine(Points(T,Next(s)));}
+  static void Main(string[] a){switch(a[0]){case "words":Words();break;case "sort":Sort();break;case "queens":Console.WriteLine(Go(0,0,0));break;case "floyd":Floyd();break;case "life":Life();break;case "lcs":Lcs();break;case "collatz":Collatz();break;case "sieve":Sieve();break;case "pi":Pi();break;default:Console.WriteLine(0);break;}}
 }

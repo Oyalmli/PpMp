@@ -75,4 +75,17 @@ fn sieve(){
     }
     println!("{t}");
 }
-fn main(){match std::env::args().nth(1).unwrap().as_str(){"words"=>words(),"sort"=>sort(),"queens"=>println!("{}",go(0,0,0)),"floyd"=>floyd(),"life"=>life(),"lcs"=>lcs(),"collatz"=>collatz(),"sieve"=>sieve(),_=>println!("0")}}
+#[inline(always)] fn next(s:u64)->u64{s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)}
+#[inline(always)] fn four(s:u64)->u64{s.wrapping_mul(18108194425815612945).wrapping_add(7401132627792533940)}
+fn pi(){ // four random numbers at a time, each from the one four before it
+    let mut t=[0u64;1024];let mut s=42;for x in &mut t{s=next(s);*x=s;}
+    let mut take=|s:u64|std::mem::replace(&mut t[(s>>32&1023) as usize],s)>>34;
+    let mut a=next(s);let mut b=next(a);let mut c=next(b);let mut d=next(c);let mut n=0;
+    for _ in 0..1500000{
+        let(x,y)=(take(a),take(b));n+=(x*x+y*y<1<<60) as u32;
+        let(x,y)=(take(c),take(d));n+=(x*x+y*y<1<<60) as u32;
+        a=four(a);b=four(b);c=four(c);d=four(d);
+    }
+    println!("{n}");
+}
+fn main(){match std::env::args().nth(1).unwrap().as_str(){"words"=>words(),"sort"=>sort(),"queens"=>println!("{}",go(0,0,0)),"floyd"=>floyd(),"life"=>life(),"lcs"=>lcs(),"collatz"=>collatz(),"sieve"=>sieve(),"pi"=>pi(),_=>println!("0")}}

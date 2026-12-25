@@ -437,14 +437,15 @@ python3 bench/languages/compare.py                        # seven other language
 python3 bench/languages/progress.py                       # every version of PPMP so far
 ```
 
-`bench/languages/` has eight programs in PPMP, C, Rust, Haskell, Java, C#,
+`bench/languages/` has nine programs in PPMP, C, Rust, Haskell, Java, C#,
 JavaScript and Python. Each is there twice: in `idiomatic/` as one would normally write it, and
 in `optimized/` written for speed. The script builds them, checks that all
 answers agree and times them, in a few minutes.
 
 A method that makes one of them faster goes into all the others too, unless it
 makes them slower: when tuned, all of them sort by counting how often each value
-occurs, and all but Java and Python find shortest paths by way of four towns at once.
+occurs and make four random numbers at a time (Python 1024, in one long number), and
+all but Java and Python find shortest paths by way of four towns at once.
 One difference is left. PPMP has no built-in sort, so its ordinary
 version has a quicksort written by hand, where the others call their library.
 

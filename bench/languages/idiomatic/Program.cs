@@ -15,6 +15,7 @@ switch (args[0])
     case "lcs": Lcs(); break;
     case "collatz": Collatz(); break;
     case "sieve": Sieve(); break;
+    case "pi": Pi(); break;
     default: Console.WriteLine(0); break;
 }
 
@@ -114,6 +115,28 @@ void Sieve()
         for (long j = (long)i * i; j < n; j += i) composite[j] = true;
     }
     Console.WriteLine(sum);
+}
+
+// Each new random number takes the place of one that waits, which comes out.
+void Pi()
+{
+    ulong state = 42;
+    ulong Step() => state = state * 6364136223846793005 + 1442695040888963407;
+    var waiting = new ulong[1024];
+    for (int i = 0; i < waiting.Length; i++) waiting[i] = Step();
+    ulong Number()
+    {
+        ulong made = Step(), place = (made >> 32) % 1024, old = waiting[place];
+        waiting[place] = made;
+        return old;
+    }
+    int inside = 0;
+    for (int i = 0; i < 3_000_000; i++)
+    {
+        ulong x = Number() >> 34, y = Number() >> 34;
+        if (x * x + y * y < 1UL << 60) inside++;
+    }
+    Console.WriteLine(inside);
 }
 
 class Board(int n)

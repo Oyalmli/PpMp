@@ -1,6 +1,24 @@
 const P=(x)=>console.log(String(x));
 const rnd=(s)=>(Math.imul(s,1103515245)+12345)&0x7fffffff;
 const bits=(x)=>{x-=(x>>>1)&0x55555555;x=(x&0x33333333)+((x>>>2)&0x33333333);return Math.imul((x+(x>>>4))&0x0f0f0f0f,0x01010101)>>>24;};
+// the upper half of a*b+c, for numbers of 32 bits
+const high=(a,b,c)=>{
+  const a0=a&65535,a1=a>>>16,b0=b&65535,b1=b>>>16,k=Math.imul(a1,b0)+(Math.imul(a0,b0)>>>16)|0,m=Math.imul(a0,b1)+(k&65535)|0;
+  return Math.imul(a1,b1)+(k>>>16)+(m>>>16)+(Math.imul(a,b)+c>>>0<c>>>0?1:0)|0;
+};
+// x*x+y*y is rounded to 53 bits here, which gives the same answer
+function points(T,H,L){
+  let [a,b,c,d]=H,[e,f,g,h]=L,n=0;
+  for(let i=0;i<1500000;i++){
+    let p=a&1023,x=T[p]>>>2;T[p]=a;p=b&1023;let y=T[p]>>>2;T[p]=b;n+=+(x*x+y*y<1152921504606846976);
+    p=c&1023;x=T[p]>>>2;T[p]=c;p=d&1023;y=T[p]>>>2;T[p]=d;n+=+(x*x+y*y<1152921504606846976);
+    a=(Math.imul(a,2456993297)+Math.imul(e,4216142563)+high(e,2456993297,2132842932)+1723210473)|0;e=(Math.imul(e,2456993297)+2132842932)|0;
+    b=(Math.imul(b,2456993297)+Math.imul(f,4216142563)+high(f,2456993297,2132842932)+1723210473)|0;f=(Math.imul(f,2456993297)+2132842932)|0;
+    c=(Math.imul(c,2456993297)+Math.imul(g,4216142563)+high(g,2456993297,2132842932)+1723210473)|0;g=(Math.imul(g,2456993297)+2132842932)|0;
+    d=(Math.imul(d,2456993297)+Math.imul(h,4216142563)+high(h,2456993297,2132842932)+1723210473)|0;h=(Math.imul(h,2456993297)+2132842932)|0;
+  }
+  return n;
+}
 function wrap(o){for(let i=0;i<5;i++){o[i]=o[512+i];o[517+i]=o[5+i];}}
 function step(w,o){
   for(let i=5;i<517;i++){
@@ -64,6 +82,13 @@ const all={
     const total=(n,lo)=>{let s=0,k=0;for(let i=0;i<n;i++)if(c[i]===0){k=k+1|0;s=s+i|0;}return 2*(s>>>0)+k*(2*lo+1);};
     for(let lo=0;lo<N;lo+=S){const n=Math.min(S,N-lo);c.fill(0);for(let k=0;k<p.length;k++)at[k]=strike(c,at[k]-lo,p[k],n)+lo;if(lo===0)c[0]=1;t+=total(n,lo);}
     P(t);
+  },
+  pi(){ // numbers of 64 bits in two halves, and four at a time, each from the one four before it
+    const T=new Uint32Array(1024),H=new Int32Array(4),L=new Int32Array(4);let h=0,l=42;
+    const next=()=>{const m=l;l=(Math.imul(m,1284865837)+4150755663)|0;h=(Math.imul(h,1284865837)+Math.imul(m,1481765933)+high(m,1284865837,4150755663)+335903614)|0;};
+    for(let i=0;i<1024;i++){next();T[i]=h;}
+    for(let i=0;i<4;i++){next();H[i]=h;L[i]=l;}
+    P(points(T,H,L));
   },
 };
 all[process.argv[2]]();

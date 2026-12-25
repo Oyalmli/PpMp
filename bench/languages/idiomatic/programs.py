@@ -100,6 +100,31 @@ def sieve(n=10_000_000):
     print(sum(i for i, p in enumerate(prime) if p))
 
 
+def pi():
+    """Each new random number takes the place of one that waits, which comes out."""
+    state = 42
+
+    def step():
+        nonlocal state
+        state = (state * 6364136223846793005 + 1442695040888963407) % 2**64
+        return state
+
+    waiting = [step() for _ in range(1024)]
+
+    def number():
+        new = step()
+        place = (new >> 32) % 1024
+        old, waiting[place] = waiting[place], new
+        return old
+
+    inside = 0
+    for _ in range(3_000_000):
+        x, y = number() >> 34, number() >> 34
+        if x * x + y * y < 2**60:
+            inside += 1
+    print(inside)
+
+
 def startup():
     print(0)
 

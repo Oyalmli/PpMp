@@ -65,5 +65,22 @@ def sieve():
         if c[i]:
             j=2*i*(i+1);q=2*i+1;c[j::q]=bytes(len(range(j,N,q)))
     print(2+sum(compress(range(1,2*N,2),c)))
+def pi():
+    # one long number holds 1024 random ones, 128 bits for each, so one step makes the next 1024
+    from itertools import islice
+    A=6364136223846793005;C=1442695040888963407;M=2**64-1;K=1024;s=42;T=[0]*1024;a=1;c=0;S=0
+    for i in range(1024):s=s*A+C&M;T[i]=s>>32
+    ones=sum(1<<128*i for i in range(K));low=ones*M
+    for i in range(K):s=s*A+C&M;S|=s<<128*i;a=a*A&M;c=c*A+C&M
+    c*=ones;n=0;left=6000000
+    while left:
+        h=memoryview(S.to_bytes(16*K,'little')).cast('I')[1::4].tolist();S=S*a+c&low   # only the upper halves
+        if left<K:del h[left:]
+        left-=len(h);h=iter(h)
+        for u,v in zip(h,h):
+            i=u&1023;x=T[i]>>2;T[i]=u
+            i=v&1023;y=T[i]>>2;T[i]=v
+            if x*x+y*y<1152921504606846976:n+=1
+    print(n)
 def startup():print(0)
 globals()[sys.argv[1]]()

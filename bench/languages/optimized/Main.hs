@@ -264,6 +264,32 @@ sieve = do
           add8 0 0 0
   part 0 2
 
+-- | Four random numbers at a time, each from the one four before it.
+points :: IO ()
+points = do
+  t <- mallocBytes (8 * 1024) :: IO (Ptr Word64)
+  let next, four :: Word64 -> Word64
+      next s = s * 6364136223846793005 + 1442695040888963407
+      four s = s * 18108194425815612945 + 7401132627792533940
+      fill !i !s | i == 1024 = pure s
+                 | otherwise = let s' = next s in pokeElemOff t i s' >> fill (i + 1) s'
+      -- The new number takes the place of one that waits, which comes out, squared.
+      square !s = do
+        let i = fromIntegral (s `unsafeShiftR` 32) .&. 1023
+        old <- peekElemOff t i
+        pokeElemOff t i s
+        let x = old `unsafeShiftR` 34
+        pure (x * x)
+      inside !x !y = fromIntegral ((x + y - 0x1000000000000000) `unsafeShiftR` 63) :: Int
+      go :: Int -> Int -> Word64 -> Word64 -> Word64 -> Word64 -> IO ()
+      go 0 !n !_ !_ !_ !_ = print n
+      go k n a b c d = do
+        x <- square a; y <- square b; z <- square c; w <- square d
+        go (k - 1) (n + inside x y + inside z w) (four a) (four b) (four c) (four d)
+  a <- next <$> fill 0 42
+  let b = next a; c = next b
+  go 1500000 0 a b c (next c)
+
 main :: IO ()
 main = do
   args <- getArgs
@@ -276,4 +302,5 @@ main = do
     ["lcs"] -> lcs
     ["collatz"] -> collatz
     ["sieve"] -> sieve
+    ["pi"] -> points
     _ -> print (0 :: Int)

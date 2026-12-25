@@ -100,6 +100,24 @@ const programs = {
     }
     console.log(total);
   },
+
+  // Each new random number takes the place of one that waits, which comes out.
+  pi() {
+    let state = 42n;
+    const step = () => (state = BigInt.asUintN(64, state * 6364136223846793005n + 1442695040888963407n));
+    const waiting = Array.from({ length: 1024 }, step);
+    function number() {
+      const made = step(), place = Number((made >> 32n) % 1024n), old = waiting[place];
+      waiting[place] = made;
+      return old;
+    }
+    let inside = 0;
+    for (let i = 0; i < 3_000_000; i++) {
+      const x = number() >> 34n, y = number() >> 34n;
+      if (x * x + y * y < 1n << 60n) inside++;
+    }
+    console.log(inside);
+  },
   startup() { console.log(0); },
 };
 programs[process.argv[2]]();

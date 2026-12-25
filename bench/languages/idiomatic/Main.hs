@@ -1,13 +1,16 @@
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (foldM, forM_, unless)
+import Control.Monad.ST (ST, runST)
 import Data.Array (Array)
-import Data.Array.ST (newArray, readArray, runSTUArray, writeArray)
+import Data.Array.ST (STUArray, newArray, newListArray, readArray, runSTUArray, writeArray)
 import Data.Array.Unboxed (UArray, assocs, elems, listArray, (!))
+import Data.Bits (shiftR)
 import Data.List (scanl', sort)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
+import Data.Word (Word64)
 import System.Environment (getArgs)
 
 randoms :: [Int]
@@ -80,6 +83,25 @@ sieve = sum [i | (i, False) <- assocs composite]
         unless crossed $ forM_ [i * i, i * i + i .. n] $ \j -> writeArray a j True
       pure a
 
+-- | Each new random number takes the place of one that waits, which comes out.
+inCircle :: Int
+inCircle = runST $ do
+    waiting <- newListArray (0, 1023) numbers :: ST s (STUArray s Int Word64)
+    let exchange new = do
+          let place = fromIntegral (new `shiftR` 32) `mod` 1024
+          old <- readArray waiting place
+          writeArray waiting place new
+          pure (old `shiftR` 34)
+        count inside (a, b) = do
+          x <- exchange a
+          y <- exchange b
+          pure $! if x * x + y * y < 2 ^ (60 :: Int) then inside + 1 else inside
+    foldM count 0 . take 3000000 . pairs $ drop 1024 numbers
+  where
+    numbers = drop 1 $ iterate (\s -> s * 6364136223846793005 + 1442695040888963407) 42
+    pairs (a : b : rest) = (a, b) : pairs rest
+    pairs _ = []
+
 main :: IO ()
 main = do
   args <- getArgs
@@ -92,4 +114,5 @@ main = do
     ["lcs"] -> print lcs
     ["collatz"] -> print collatz
     ["sieve"] -> print sieve
+    ["pi"] -> print inCircle
     _ -> print (0 :: Int)

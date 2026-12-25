@@ -117,8 +117,22 @@ static void sieve(void) { /* odd numbers only, in pieces that fit the cache */
     }
     printf("%llu\n", t);
 }
+static void pi(void) { /* four random numbers at a time, each from the one four before it */
+    static u64 T[1024]; u64 s = 42;
+#define STEP(s) ((s) * 6364136223846793005u + 1442695040888963407u)
+#define FOUR(s) ((s) * 18108194425815612945u + 7401132627792533940u)
+    for (int i = 0; i < 1024; i++) T[i] = s = STEP(s);
+    u64 a = STEP(s), b = STEP(a), c = STEP(b), d = STEP(c); int n = 0;
+#define TAKE(s) ({ u64 *p = T + (s >> 32 & 1023), old = *p; *p = s; old >> 34; })
+    for (int i = 0; i < 1500000; i++) {
+        u64 x = TAKE(a), y = TAKE(b); n += x * x + y * y < 1ull << 60;
+        x = TAKE(c), y = TAKE(d); n += x * x + y * y < 1ull << 60;
+        a = FOUR(a), b = FOUR(b), c = FOUR(c), d = FOUR(d);
+    }
+    printf("%d\n", n);
+}
 int main(int argc, char **argv) {
     char *n = argv[1];
 #define R(x) if (!strcmp(n, #x)) { x(); return 0; }
-    R(words) R(sort) R(queens) R(floyd) R(life) R(lcs) R(collatz) R(sieve) puts("0");
+    R(words) R(sort) R(queens) R(floyd) R(life) R(lcs) R(collatz) R(sieve) R(pi) puts("0");
 }

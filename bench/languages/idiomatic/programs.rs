@@ -104,6 +104,34 @@ fn sieve() {
     println!("{sum}");
 }
 
+/// Random numbers of 64 bits. Each new one takes the place of one that waits, which comes out.
+struct Generator { state: u64, waiting: Vec<u64> }
+
+impl Generator {
+    fn new() -> Self {
+        let mut g = Generator { state: 42, waiting: vec![] };
+        g.waiting = (0..1024).map(|_| g.step()).collect();
+        g
+    }
+    fn step(&mut self) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.state
+    }
+    fn number(&mut self) -> u64 {
+        let new = self.step();
+        std::mem::replace(&mut self.waiting[(new >> 32) as usize % 1024], new)
+    }
+}
+
+fn pi() {
+    let mut g = Generator::new();
+    let inside = (0..3_000_000).filter(|_| {
+        let (x, y) = (g.number() >> 34, g.number() >> 34);
+        x * x + y * y < 1 << 60
+    }).count();
+    println!("{inside}");
+}
+
 fn main() {
     match std::env::args().nth(1).unwrap().as_str() {
         "words" => words(),
@@ -114,6 +142,7 @@ fn main() {
         "lcs" => lcs(),
         "collatz" => { let mut lengths = vec![0; LIMIT]; println!("{}", (1..LIMIT).map(|i| chain(i, &mut lengths)).max().unwrap()); }
         "sieve" => sieve(),
+        "pi" => pi(),
         _ => println!("0"),
     }
 }

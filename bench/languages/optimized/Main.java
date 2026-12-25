@@ -62,5 +62,19 @@ public class Main {
     System.out.println(t);
   }
   static long total(byte[] c,int n,int lo){long s=0,k=0;for(int i=0;i<n;i++){int y=c[i]^1;k+=y;s+=y*i;}return 2*s+k*(2L*lo+1);}
-  public static void main(String[] a) throws Exception{switch(a[0]){case "words"->words();case "sort"->sort();case "queens"->System.out.println(go(0,0,0));case "floyd"->floyd();case "life"->life();case "lcs"->lcs();case "collatz"->collatz();case "sieve"->sieve();default->System.out.println(0);}}
+  static long next(long s){return s*6364136223846793005L+1442695040888963407L;}
+  static long four(long s){return s*-338549647893938671L+7401132627792533940L;} // the number four later
+  static long take(long[] T,long s){int i=(int)(s>>>32)&1023;long old=T[i];T[i]=s;return old>>>34;}
+  // In small pieces, so that Java compiles it early.
+  static int points(long[] T,long[] s,int k){
+    long a=s[0],b=s[1],c=s[2],d=s[3];int n=0;
+    for(int i=0;i<k;i++){
+      long x=take(T,a),y=take(T,b);n+=(int)(x*x+y*y-(1L<<60)>>>63);
+      x=take(T,c);y=take(T,d);n+=(int)(x*x+y*y-(1L<<60)>>>63);
+      a=four(a);b=four(b);c=four(c);d=four(d);
+    }
+    s[0]=a;s[1]=b;s[2]=c;s[3]=d;return n;
+  }
+  static void pi(){long[] T=new long[1024];long s=42;for(int i=0;i<1024;i++)T[i]=s=next(s);long[] q=new long[4];for(int i=0;i<4;i++)q[i]=s=next(s);int n=0;for(int i=0;i<15000;i++)n+=points(T,q,100);System.out.println(n);}
+  public static void main(String[] a) throws Exception{switch(a[0]){case "words"->words();case "sort"->sort();case "queens"->System.out.println(go(0,0,0));case "floyd"->floyd();case "life"->life();case "lcs"->lcs();case "collatz"->collatz();case "sieve"->sieve();case "pi"->pi();default->System.out.println(0);}}
 }

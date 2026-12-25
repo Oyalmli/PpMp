@@ -1,5 +1,6 @@
 #include <ctype.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,9 +135,27 @@ static void sieve(void) {
     printf("%ld\n", t);
     free(composite);
 }
+
+/* Random numbers of 64 bits. Each new one takes the place of one that waits, which comes out. */
+static uint64_t state = 42, waiting[1024];
+static uint64_t step(void) { return state = state * 6364136223846793005u + 1442695040888963407u; }
+static uint64_t number(void) {
+    uint64_t new = step(), *place = &waiting[(new >> 32) % 1024], old = *place;
+    *place = new;
+    return old;
+}
+static void pi(void) {
+    for (int i = 0; i < 1024; i++) waiting[i] = step();
+    int inside = 0;
+    for (int i = 0; i < 3000000; i++) {
+        uint64_t x = number() >> 34, y = number() >> 34;
+        if (x * x + y * y < 1ull << 60) inside++;
+    }
+    printf("%d\n", inside);
+}
 static void startup(void) { puts("0"); }
 
 int main(int argc, char **argv) {
-    struct { char *name; void (*run)(void); } all[] = {{"words", words}, {"sort", sort}, {"queens", queens}, {"floyd", floyd}, {"life", life}, {"lcs", lcs}, {"collatz", collatz}, {"sieve", sieve}, {"startup", startup}};
-    for (int i = 0; i < 9; i++) if (!strcmp(argv[1], all[i].name)) all[i].run();
+    struct { char *name; void (*run)(void); } all[] = {{"words", words}, {"sort", sort}, {"queens", queens}, {"floyd", floyd}, {"life", life}, {"lcs", lcs}, {"collatz", collatz}, {"sieve", sieve}, {"pi", pi}, {"startup", startup}};
+    for (int i = 0; i < 10; i++) if (!strcmp(argv[1], all[i].name)) all[i].run();
 }

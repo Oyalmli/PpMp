@@ -42,6 +42,7 @@ PROGRAMS = {
     "lcs": "Longest common subsequence",
     "collatz": "Collatz",
     "sieve": "Primes to 10 million",
+    "pi": "Estimate pi",
 }
 LANGUAGES = {"C": "cc", "Rust": "rustc", "PPMP": None, "Haskell": "ghc", "Java": "javac", "C#": "dotnet", "JavaScript": "node", "Python": "python3"}
 STYLES = ["idiomatic", "optimized"]

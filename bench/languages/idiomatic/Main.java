@@ -104,6 +104,27 @@ public class Main {
         System.out.println(sum);
     }
 
+    // Random numbers of 64 bits. Each new one takes the place of one that waits, which comes out.
+    static long state = 42;
+    static long[] waiting = new long[1024];
+    static long step() { return state = state * 6364136223846793005L + 1442695040888963407L; }
+    static long number() {
+        long made = step();
+        int place = (int) (made >>> 32) & 1023;
+        long old = waiting[place];
+        waiting[place] = made;
+        return old;
+    }
+    static void pi() {
+        Arrays.setAll(waiting, i -> step());
+        int inside = 0;
+        for (int i = 0; i < 3_000_000; i++) {
+            long x = number() >>> 34, y = number() >>> 34;
+            if (x * x + y * y < 1L << 60) inside++;
+        }
+        System.out.println(inside);
+    }
+
     public static void main(String[] args) throws IOException {
         switch (args[0]) {
             case "words" -> words();
@@ -114,6 +135,7 @@ public class Main {
             case "lcs" -> lcs();
             case "collatz" -> System.out.println(LongStream.range(1, LIMIT).mapToInt(Main::chain).max().getAsInt());
             case "sieve" -> sieve();
+            case "pi" -> pi();
             default -> System.out.println(0);
         }
     }

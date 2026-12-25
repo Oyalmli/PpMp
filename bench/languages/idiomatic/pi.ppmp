@@ -1,0 +1,27 @@
+# Pi from 3 million random points in a square: about pi/4 of them are in the circle. The
+# generator has 64 bits, and each new number takes the place of one of 1024 that wait in
+# cells 0 to 1023, which comes out instead. The point is two such numbers, 30 bits of each.
+
+42 2000ts                       # the last number that was made is in cell 2000
+
+{                               # block 1: makes a number
+  2000tg 6364136223846793005* 1442695040888963407+
+  18446744073709551616%         # the low 64 bits
+  :2000ts
+}
+
+{                               # block 2: gives the one that waited in its place
+  1@ :4294967296/ 1024%t        # ten bits from the middle say where
+  g zs
+}
+
+$$ 0[ 1@ ots 1+ :1024<]$        # fill the cells
+
+0 3000000[                      # points in the circle, and points to go
+  2@ 17179869184/ :*            # x*x
+  2@ 17179869184/ :*            # y*y
+  + 1152921504606846976<        # is that below 2^60
+  r+ z
+  1-:
+]$
+p 10w

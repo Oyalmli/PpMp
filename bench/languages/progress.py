@@ -5,16 +5,17 @@
 
 Builds every version in progress/versions.csv from its commit and lets it build
 the programs as they were written then. Before that a program has its first form.
-They are timed together with the other languages, like in compare.py, whose ten
-programs are the eight there and the two in extra/, which only have one form.
+They are timed together with the other languages, like in compare.py, whose eleven
+programs are the nine there and the two in extra/, which only have one form.
 
 Writes to build/progress/: the times as CSV files, progress.html to open in a
 browser, and page.html, which is the page alone, for an artifact of the type Data.
 The programs themselves are shown below the graphs, with the colors that the
 visualizer has. To add a version, commit it and add its commit to progress/versions.csv.
 
-It takes about five minutes: two runs of everything, and more of what is quick
-until --seconds have passed (default 240). All answers must agree.
+It takes about five minutes: two rounds of everything, and more without the slow
+ones until --seconds have passed (default 240). Quick ones run five times a round.
+All answers must agree.
 """
 import argparse
 import concurrent.futures
@@ -39,6 +40,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "../.."))
 PARTS = os.path.join(HERE, "progress")
 OUT = os.path.join(ROOT, "build/progress")
 SLOW = 400  # ms; what takes longer is timed twice
+QUICK = 30  # ms; what takes less varies most, and is timed five times in every round
 EXTRA = ["fib", "long"]
 PROGRAMS = {
     "floyd": ("Shortest paths", "Finds the shortest way between all pairs of 400 towns: 64 million small steps over one table."),
@@ -50,6 +52,7 @@ PROGRAMS = {
     "queens": ("12 queens", "Counts the ways to place 12 queens on a board so that none attacks another."),
     "words": ("Counting words", "Counts how often each word occurs in a text of a million words."),
     "collatz": ("Collatz", "Finds the longest Collatz chain from a start below 600,000. Every language keeps the lengths of the chains from there in one row."),
+    "pi": ("Estimating pi", "Throws 3 million random points at a square and counts those inside the circle. The random numbers have 64 bits, more than PPMP keeps in its small numbers."),
     "long": ("Very long numbers", "Does 100,000 additions that build a number of about 20,900 digits. C and Rust have no such numbers built in, so they are left out."),
 }
 
@@ -73,7 +76,10 @@ def source(commit, style, program):
         return read(HERE, "extra", program + ".ppmp")
     file = f"bench/languages/{style}/{program}.ppmp"
     if not git("ls-tree", commit, file):
-        commit = git("log", "--diff-filter=A", "--format=%h", "--", file).split()[-1]
+        added = git("log", "--diff-filter=A", "--format=%h", "--", file).split()
+        if not added:  # it is new, and not committed yet
+            return read(ROOT, file)
+        commit = added[-1]
     return git("show", f"{commit}:{file}")
 
 
@@ -138,7 +144,8 @@ def measure(commands, words, seconds):
                 sys.exit(f"OTHER ANSWER THAN THE FIRST: {' '.join(command)}: {answers[command]}, not {right[program]}")
         best, rounds, start = {}, 0, time.monotonic()
         while rounds < 2 or time.monotonic() - start < seconds:
-            for command in random.sample(list(commands), len(commands)):
+            turns = [c for c in commands for _ in range(5 if best.get(c, SLOW) < QUICK else 1)]
+            for command in random.sample(turns, len(turns)):
                 if rounds < 2 or best[command] < SLOW:
                     best[command] = min(best.get(command, float("inf")), once(command)[0])
             rounds += 1
