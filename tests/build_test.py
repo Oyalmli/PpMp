@@ -19,15 +19,16 @@ from server import ask, server
 
 PPMP = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "ppmp"))
 # Each stores numbers that fit in cells of so many bits, some below 0.
-CELLS = {"64 0": "0[:1099511627776*o1000+ts1+:9<]$1008tgp", "32 0": "0[:100000*o1000+ts1+:9<]$1008tgp", "32 1": "0[:100000_*o1000+ts1+:9<]$1008tgp",
+CELLS = {"64 0": "0[:1099511627776*o1000+ts1+:9<]$1008tgp", "64 1": "0[:0x7FFFFFFFFFFFFFFF+0xFFFFFFFFFFFFFFFF&o1000+ts1+:9<]$1008tgp",
+         "32 0": "0[:100000*o1000+ts1+:9<]$1008tgp", "32 1": "0[:100000_*o1000+ts1+:9<]$1008tgp",
          "16 0": "0[:1000*o1000+ts1+:9<]$1008tgp", "16 1": "0[:1000_*o1000+ts1+:9<]$1008tgp", "8 0": "0[:o1000+ts1+:9<]$1008tgp",
          "8 1": "0[:_o1000+ts1+:9<]$1008tgp"}
 # There is not a runtime for each of them in programs with threads. These get a larger one.
-LARGER = {"32 0": "32 1", "8 1": "16 1"}
+LARGER = {"64 1": "64 0", "32 0": "32 1", "8 1": "16 1"}
 # How often a loop runs that counts down, which must be known however many numbers
 # the program compares with.
 DOWN = "0 3000000[z7*1+1000%:tg1+sz1-:]$$" + "0 100[%s1-:]$p" % "".join(":%d>{z1+z}?" % n for n in (4, 9, 20, 50, 77))
-WANT = {"64 0": 8 * 2**40, "32 0": 800000, "32 1": -800000, "16 0": 8000, "16 1": -8000, "8 0": 8, "8 1": -8}
+WANT = {"64 0": 8 * 2**40, "64 1": 2**63 + 7, "32 0": 800000, "32 1": -800000, "16 0": 8000, "16 1": -8000, "8 0": 8, "8 1": -8}
 # Something of everything that only the runtime does.
 ALL = ('"text"G$7 5S5Gp10w2 5A5Gpp10w' "99999999999999999999:*:p10w12345678901234567*7919%p10w" "314 2f10w"
        "7 1000000000000ts 1000000000005t8s1000000000000tgp1000000000005tgP10w1000000000000t9xgp10w"

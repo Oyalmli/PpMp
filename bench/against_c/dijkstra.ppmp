@@ -1,0 +1,14 @@
+# Shortest ways through a 300 by 300 field where each step has its own cost, with a heap
+# from cell 300001 up. A number in the heap is the distance times 90000 plus the place.
+'next{ 1tg1103515245*12345+2147483648%:1ts1000/ }  42 1ts
+
+'push{ 2ts 1tg1+:1ts [ :2/:300000+tg:2tg> {r300000+ts1}{$$0}; ] 2tgz300000+ts }
+'pop{ 300001tg 1tg:300000+tg2ts1-1ts 1[ :2*
+    :1tg<{:300001+tgo300000+tg<+}?  :1tg>{0}{:300000+tg2tg<};
+    {:300000+tgr300000+ts1}{$0}; ] 2tgz300000+ts }
+'relax{ :100000+tgr+ o200000+tgo>{ oo z200000+ts 90000*+'push }{$$}; }
+0[ 'next 9%1+o100000+ts 1000000000o200000+ts 1+:90000<]$
+0 1ts 0 200000ts 0'push
+[ 'pop :90000%z90000/  o200000+tgo={
+    o300%{oo z1-'relax}? o300%299<{oo z1+'relax}? o300<!{oo z300-'relax}? o89700<{oo z300+'relax}?
+  }?$$ 1tg ] 289999tgp10w

@@ -1,0 +1,5 @@
+# A table of 1024 random numbers of 64 bits, and a hash that takes one after the other,
+# as chess programs do.
+'mix{ 1tg0x9E3779B97F4A7C15+0xFFFFFFFFFFFFFFFF&:1ts :0x40000000/~0xBF58476D1CE4E5B9*0xFFFFFFFFFFFFFFFF& :0x8000000/~ }
+0 1ts 0[ 'mix o1000+ts 1+:1024<]$
+0 2ts 0 5000000[ z 2tg:0x20000000000/1023&1000+tg~ :2ts 1023&+ z1-:]$p10w

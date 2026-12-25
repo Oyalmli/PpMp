@@ -470,6 +470,13 @@ PPMP_HOT Val l_negate(Val a) { return VAL_ZERO - a; }
  * need for it. */
 /* For a cell that is a C variable. */
 #define OWNED(name, mp) SURE((mp) == at_##name)
+/* One that can get any value takes this one. */
+#define OWN_SET(name, val)          \
+    do {                            \
+        const Val new_ = (val);     \
+        val_drop(name);             \
+        (name) = new_;              \
+    } while (0)
 PPMP_HOT Val u_add(Val a, Val b) {
     SURE(!__builtin_add_overflow((int64_t)a, (int64_t)b, &(int64_t){0}));
     return (Val)((int64_t)a + (int64_t)b);
@@ -596,19 +603,29 @@ PPMP_HOT int64_t b_mul_mod(int64_t a, int64_t b, int64_t n) {
     if (RARELY(__builtin_mul_overflow(a, b, &r))) return val_small(val_small_mul_mod(b_val(a), b_val(b), val_of_small(n)));
     return b_mod_by(r, n);
 }
+/* A small number is in the cell, or takes its place. */
+#if PPMP_WORDS
+PPMP_HOT bool near_is_small(Near c) { return c >> 62 == 0; }
+PPMP_HOT void near_put(Near *cell, Val v) { *cell = near_of_small(v); }
+#else
+PPMP_HOT bool near_is_small(Near c) { return val_is_small(near_val(c)); }
+PPMP_HOT void near_put(Near *cell, Val v) {
+    Val old = near_val(*cell);
+    *cell = near_of(v);
+    val_drop(old);
+}
+#endif
 /* The cell is in the window, */
 PPMP_HOT bool u_get_any(Near *cell0, int64_t mp, Val *out) {
     PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp));
-    *out = near_val(cell0[mp]);
-    return val_is_small(*out);
+    *out = near_small(cell0[mp]);
+    return near_is_small(cell0[mp]);
 }
 PPMP_HOT void u_replace(Near *cell0, int64_t mp, Val v) {
     PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp));
-    Val old = near_val(cell0[mp]);
-    cell0[mp] = near_of(v);
-    val_drop(old);
+    near_put(cell0 + mp, v);
 }
 /* or holds a small number, */
 PPMP_HOT Val u_tape_get(int64_t mp) {
@@ -618,22 +635,54 @@ PPMP_HOT Val u_tape_get(int64_t mp) {
 }
 PPMP_HOT void u_tape_set(Tape *t, int64_t pos, Val v) {
     if (tape_in_window(t, pos)) {
-        SURE(val_is_small(near_val(t->cell0[pos])) && near_val(near_of(v)) == v);
-        t->cell0[pos] = near_of(v);
+        SURE(near_is_small(t->cell0[pos]) && NEAR_FITS(v));
+        t->cell0[pos] = near_of_small(v);
     } else {
         tape_set(t, pos, v);
+    }
+}
+/* Most likely the cell is in the part of the window that is there for good. `room` is how
+ * many cells that has, and the function knows it, so this looks at nothing in memory. */
+#define IN_ROOM(mp, room) __builtin_expect((uint64_t)(mp) + PPMP_BELOW < (room), 1)
+PPMP_HOT Val a_get(Near *cell0, int64_t mp, uint32_t room) {
+    PPMP_ON_TAPE(mp, mp);
+    if (!IN_ROOM(mp, room)) return u_tape_get(mp);
+    SURE(near_is_small(cell0[mp]));
+    return near_small(cell0[mp]);
+}
+PPMP_HOT bool a_get_any(Near *cell0, int64_t mp, uint32_t room, Val *out) {
+    PPMP_ON_TAPE(mp, mp);
+    if (!IN_ROOM(mp, room)) return f_get(mp, out);
+    *out = near_small(cell0[mp]);
+    return near_is_small(cell0[mp]);
+}
+PPMP_HOT void a_set(Near *cell0, int64_t mp, Val v, uint32_t room) {
+    PPMP_ON_TAPE(mp, mp);
+    if (IN_ROOM(mp, room)) {
+        SURE(near_is_small(cell0[mp]) && NEAR_FITS(v));
+        cell0[mp] = near_of_small(v);
+    } else {
+        u_tape_set(&R.tape, mp, v);
+    }
+}
+PPMP_HOT void a_replace(Near *cell0, int64_t mp, Val v, uint32_t room) {
+    PPMP_ON_TAPE(mp, mp);
+    if (IN_ROOM(mp, room)) {
+        near_put(cell0 + mp, v);
+    } else {
+        tape_set(&R.tape, mp, v);
     }
 }
 /* or both. */
 PPMP_HOT Val u_get(Near *cell0, int64_t mp) {
     PPMP_ON_TAPE(mp, mp);
-    SURE(tape_in_window(&R.tape, mp) && val_is_small(near_val(cell0[mp])));
-    return near_val(cell0[mp]);
+    SURE(tape_in_window(&R.tape, mp) && near_is_small(cell0[mp]));
+    return near_small(cell0[mp]);
 }
 PPMP_HOT void u_set(Near *cell0, int64_t mp, Val v) {
     PPMP_ON_TAPE(mp, mp);
-    SURE(tape_in_window(&R.tape, mp) && val_is_small(near_val(cell0[mp])) && near_val(near_of(v)) == v);
-    cell0[mp] = near_of(v);
+    SURE(tape_in_window(&R.tape, mp) && near_is_small(cell0[mp]) && NEAR_FITS(v));
+    cell0[mp] = near_of_small(v);
 }
 
 /* Are the cells from MP + low to MP + high in the window? It is made large
@@ -711,10 +760,14 @@ PPMP_HOT bool f_main_add(Val v, Val n) {
 /* Fast versions that count on a window of a certain size run with fewer nested
  * calls than this, which is none if there is no such window. A small one is always there. */
 static uint32_t u_deepest = PPMP_MAX_DEPTH + 1;
-PPMP_FN void u_open(uint32_t cells) {
-    if (!cells || tape_open(&R.tape, cells)) return;
-    if (cells <= PPMP_SURE) ppmp_fatal("out of memory");
-    u_deepest = 0;
+PPMP_FN void u_open(uint32_t cells, uint32_t room) {
+    if (cells < PPMP_SURE && room) cells = PPMP_SURE; /* all that IN_ROOM may count on */
+    if (cells && !tape_open(&R.tape, cells)) {
+        if (cells <= PPMP_SURE || (room && !tape_open(&R.tape, PPMP_SURE))) ppmp_fatal("out of memory");
+        u_deepest = 0;
+    }
+    /* A larger window makes the program faster, but it can do without. */
+    if (room > cells) tape_open(&R.tape, room);
 }
 
 /* Output that has room in the buffer. */

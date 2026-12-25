@@ -298,13 +298,26 @@ PPMP_FN bool far_next(const Far *f, size_t *at, Row *row);
  * how large they are, and PPMP_CELL_SIGN whether some may be below 0. A cell then
  * holds the low bits of its Val.
  *
+ * With 64 bits and a sign, that is PPMP_WORDS, a cell is not a Val but a number from 0
+ * to 2^64 - 1, and the program is sure that no cell ever gets another one. A Val for one
+ * that is not small is only made when an operation asks for it.
+ *
  * A tape has no window until tape_use_window. Snapshots of a session need
  * many tapes that can be copied, and WebAssembly cannot reserve addresses, so
  * those keep all cells in far. */
 #ifndef PPMP_CELL_BITS
 #define PPMP_CELL_BITS 64
 #endif
-#if PPMP_CELL_BITS == 64
+#ifndef PPMP_CELL_SIGN
+#define PPMP_CELL_SIGN 0
+#endif
+#define PPMP_WORDS (PPMP_CELL_BITS == 64 && PPMP_CELL_SIGN)
+#if PPMP_WORDS
+typedef uint64_t Near;
+PPMP_FN Val tape_word(uint64_t word); /* borrowed from the tape, until it has given a few more */
+PPMP_FN uint64_t tape_word_of(Val v); /* takes v, which is not small */
+PPMP_HOT Val near_val(Near c) { return __builtin_expect(c >> 62 == 0, 1) ? val_of_small((int64_t)c) : tape_word(c); }
+#elif PPMP_CELL_BITS == 64
 typedef Val Near;
 PPMP_HOT Val near_val(Near c) { return c; }
 #else
@@ -315,6 +328,14 @@ PPMP_HOT Val near_val(Near c) { return c; }
 typedef PPMP_NEAR(PPMP_CELL_BITS, PPMP_CELL_SIGN) Near;
 PPMP_HOT Val near_val(Near c) { return (Val)(int64_t)c; }
 #endif
+#if PPMP_WORDS
+/* The same for a small number. */
+PPMP_HOT Val near_small(Near c) { return val_of_small((int64_t)c); }
+PPMP_HOT Near near_of_small(Val v) { return v >> 1; }
+PPMP_HOT Near near_of(Val v) { return val_is_small(v) ? near_of_small(v) : tape_word_of(v); } /* takes v */
+#else
+#define near_small near_val
+#define near_of_small near_of
 PPMP_HOT Near near_of(Val v) {
 #ifdef PPMP_CHECK
     if (near_val((Near)v) != v) __builtin_trap();
@@ -324,6 +345,9 @@ PPMP_HOT Near near_of(Val v) {
 #endif
     return (Near)v;
 }
+#endif
+/* Is v one that such a cell can hold? */
+#define NEAR_FITS(v) (PPMP_WORDS ? (int64_t)(v) >= 0 : near_val(near_of(v)) == (v))
 
 typedef struct Tape {
     Near *cell0;    /* the place of cell 0, or NULL if nothing is reserved */
@@ -380,7 +404,7 @@ PPMP_HOT Val tape_get(Tape *t, int64_t pos) { /* borrowed */
 PPMP_HOT void tape_put(Tape *t, int64_t pos, Val v) {
     Val *cell;
     if (tape_in_window(t, pos)) {
-#if PPMP_CELL_BITS < 64
+#if PPMP_CELL_BITS < 64 || PPMP_WORDS
         t->cell0[pos] = near_of(v);
         return;
 #else
@@ -411,7 +435,10 @@ PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
  * holds the value now, so an operation can change it where it is. */
 PPMP_HOT Val tape_take(Tape *t, int64_t pos) {
     Val v = tape_get(t, pos);
-#if PPMP_CELL_BITS == 64
+#if PPMP_WORDS
+    if (tape_in_window(t, pos)) return val_keep(v);
+    if (!val_is_small(v)) t->far.last_cell[pos - t->far.last] = VAL_ONE;
+#elif PPMP_CELL_BITS == 64
     /* Reading the cell has made it one of those used last if it is far. */
     if (!val_is_small(v)) *(tape_in_window(t, pos) ? &t->cell0[pos] : &t->far.last_cell[pos - t->far.last]) = VAL_ONE;
 #endif
@@ -936,6 +963,7 @@ typedef unsigned long PpmpOwn;
 #else
 typedef unsigned long long PpmpOwn;
 #endif
+__extension__ typedef __int128 PpmpWide; /* for a cell with numbers of up to 127 bits */
 
 /* What a worker has added to a cell of the main tape, but not put there yet. If all cores
  * added to the same cell all the time, they would mostly wait for each other. It comes to
@@ -952,6 +980,7 @@ typedef struct PpmpHere {
     PpmpAdd adds[PPMP_ADDS];
     bool worker; /* and not the main program */
     PpmpOwn own[PPMP_OWN_MOST];
+    PpmpWide own_wide[PPMP_OWN_MOST];
     Val *lits;      /* the large numbers and texts that stand in the program */
     int64_t *waits; /* what the loops know about sweeps, see src/emit.c */
 } PpmpHere;

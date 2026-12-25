@@ -79,6 +79,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
 | `tests/frames_fuzz.py` | Does the same for functions that use the cells around MP, and for ifs around ifs |
 | `tests/precompute_fuzz.py` | Does the same for `--precompute`, stopping after a different number of steps each time |
+| `tests/own_fuzz.py` | Does the same for numbers of 62 to 200 bits in cells, which compiled programs keep in C variables or as plain numbers of 64 bits where they can |
 | `tests/ranges_fuzz.py` | Checks the proofs that let compiled programs leave out tests, with values and positions close to the limits |
 | `tests/sweep_fuzz.py` | Does the same for loops along the tape, which compiled programs do many passes of at once |
 | `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
@@ -302,17 +303,22 @@ conditions put together with `&` and `|` counts for each of them.
 A function that moves MP and uses the cells around it, as recursive ones do for
 their own variables, looks once when it is called whether the lowest and the
 highest of these cells are in the plain row of memory near cell 0. After that
-none of them needs a test. A number that is the same every time, such as a
+none of them needs a test. For a cell that nobody can say anything about there is a
+test each time, but how long that row is at least, the function looks up only once.
+A number that is the same every time, such as a
 limit in a cell that is stored once, becomes a constant in the C. And an `if`
 with nothing in it but another `if`, as in `f{:5<{...}?}?`, is one jump, since
 the processor is bad at guessing two of them.
 
 Some cells never get to the tape. If everything that ever uses a cell finds MP at
 that one cell, as in `5tg` and `5ts`, and is a `g`, an `s` or the end of a loop
-on the tape, and only small numbers go in, then the cell is a C variable too. So
-a counter or a limit in a cell costs no more than one on the stack. It goes back
-to the tape if the program also uses it as one of a row, clears it with `x`,
-prints it with `W` or stores a text or a large number in it.
+on the tape, then the cell is a C variable too. So a counter or a limit in a cell
+costs no more than one on the stack. It goes back to the tape if the program also
+uses it as one of a row, clears it with `x` or prints it with `W`. If only numbers
+from 0 to 2^64 - 1 go in, as in many random generators and hashes, it is a plain
+number of 64 bits. That can mostly be shown if there is an `& 0xFFFFFFFFFFFFFFFF`
+right before the number is stored. With longer numbers, up to 127 bits, it is a
+C variable of 128 bits. And with texts or any other values, it is a `Val`.
 
 A result of which only the low bits count needs no test either. That is so for a
 product or a sum before `%` with a power of two or `&` with a number from 0 up, as
@@ -339,6 +345,10 @@ A number that is read, or that depends on the cells it came from as in a sum,
 mostly is not, and a `%` after it helps. Large tables then need less memory,
 also of what `--max-memory` allows, and more of them is in the cache. The
 interpreter always uses 64 bits. `ppmp build --emit-c` shows the size as `PPMP_CELL_BITS`.
+
+If some numbers have more than 62 bits, but all are from 0 to 2^64 - 1, the cells
+hold these numbers as they are. That makes boards and tables of 64 bits about as fast as
+in C, where each of them took memory of its own before. A program with threads cannot do that.
 
 Calls are where a compiled program guesses. It counts on a block that the
 program puts in a cell to stay there, as in `{...}5ts` and later `5tg@`, and on

@@ -47,6 +47,10 @@ uint32_t ranges_window(const Ranges *r, bool thread);
 /* And that is small enough to be sure of it. */
 bool ranges_window_is_there(const Ranges *r, uint32_t at);
 
+/* Nobody can say that this operation finds MP in the window, but it most likely does if
+ * that has this many cells from cell 0 up. 0 if that is no use. */
+uint32_t ranges_room(const Ranges *r, uint32_t at);
+
 /* No D adds to the cell of the main tape that this R or K uses. */
 bool ranges_no_sum(const Ranges *r, uint32_t at);
 
@@ -63,10 +67,12 @@ bool ranges_all_small(const Ranges *r);
  * *low is below 0. */
 int ranges_cell_bits(const Ranges *r);
 void ranges_cells(const Ranges *r, int64_t *low, int64_t *high);
+/* With 64 bits, can they be numbers from 0 to 2^64 - 1 instead of a Val? */
+bool ranges_words(const Ranges *r);
 
 /* The cell that this operation uses can be a C variable instead: all operations
  * that ever get to it find MP there each time, as this one does, and each is a
- * g, an s or a ). It only gets small numbers, and *cell is its position. */
+ * g, an s or a ). *cell is its position. */
 #define OWN_MOST 64 /* such cells */
 bool ranges_own(const Ranges *r, uint32_t at, int64_t *cell);
 /* The cells of its own tape that a thread stores in, if it runs this block. That is none
@@ -80,6 +86,13 @@ bool ranges_owned_by(const Ranges *r, int n, bool thread);
 bool ranges_owned_at(const Ranges *r, int n, uint32_t at); /* the one that runs this loop */
 /* Who runs this loop: 1 is the main program, 2 is a thread, and 3 is both. */
 uint8_t ranges_run_by(const Ranges *r, uint32_t at);
+/* It can get other values than small numbers. That is not so for the others, and
+ * ranges_own is about those alone. */
+bool ranges_owned_any(const Ranges *r, int n);
+/* All of them are numbers from 0 to 2^64 - 1. */
+bool ranges_owned_word(const Ranges *r, int n);
+/* The number of the cell that this operation uses if it is such a variable, or -1. */
+int ranges_owner(const Ranges *r, uint32_t at);
 /* The name of the variable for such a cell, and the one that this operation uses,
  * or an empty one. */
 typedef struct { char s[32]; } OwnName;

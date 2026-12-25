@@ -335,11 +335,16 @@ struct Ranges {
     Found f;
     int64_t *times; /* `runs` for each operation that stores */
     uint32_t window[2]; /* for the main program and for a thread */
+    uint32_t room[2]; /* see ranges_room */
     int cell_bits;
     int64_t cell_low, cell_high;
     int64_t own[OWN_MOST];
     uint8_t own_on[OWN_MOST]; /* the tapes */
+    bool own_any[OWN_MOST]; /* see ranges_owned_any */
+    bool words;             /* see ranges_words */
+    int own_bits[OWN_MOST]; /* for one of these, 64 if it only gets such numbers, or -1 */
     int nown;
+    uint8_t *bits;  /* what bits_of says about the result of each operation, or 255 */
     uint8_t *owner; /* for each operation, the number of its cell in own + 1 */
     int64_t *depth; /* for each block, the most calls that wait when it begins */
 };
@@ -1463,6 +1468,85 @@ static void compare(Ranges *r, State *s, int kind) {
     replace(r, s, 2, z);
 }
 
+static bool is_two_power(Val v) {
+    uint8_t bytes[16];
+    if (val_is_neg(v) || val_bit_len(v) > 127) return false;
+    val_text_copy(v, bytes, 0, sizeof bytes);
+    int ones = 0;
+    for (int i = 0; i < 16; i++) ones += __builtin_popcount(bytes[i]);
+    return ones == 1;
+}
+
+/* The program from its start or the last jump up to operation `at` leaves a number on the
+ * stack, below `depth` others. If that is not negative for sure, how many bits has it at
+ * most? Otherwise this is -1. A cell that is a C variable is taken to have own_bits. */
+static int bits_of(const Ranges *r, uint32_t at, int depth, int *work) {
+    const Program *p = r->p;
+    while (at && --*work > 0) {
+        if (r->start && at == r->start->at) return -1; /* the cells may have had other values before */
+        at--;
+        const uint8_t kind = p->ops[at].kind;
+        switch ((OpKind)kind) {
+        case OP_PUSH:
+            if (depth--) continue;
+            const Val v = p->lits[p->ops[at].arg];
+            return val_is_neg(v) || val_bit_len(v) > 127 ? -1 : (int)val_bit_len(v);
+        case OP_DUP: depth -= depth > 0; continue;
+        case OP_OVER: depth = depth ? depth - 1 : 1; continue;
+        case OP_SWAP: depth = depth < 2 ? 1 - depth : depth; continue;
+        case OP_ROT: depth = depth == 0 ? 2 : depth < 3 ? depth - 1 : depth; continue;
+        case OP_DROP: case OP_SET: case OP_GOTO: case OP_MOVE: depth++; continue;
+        case OP_UP: case OP_DOWN: continue;
+        case OP_WHERE:
+            if (depth--) continue;
+            return -1;
+        case OP_GET: {
+            if (depth--) continue;
+            if (r->owner[at] && r->own_any[r->owner[at] - 1]) return r->own_bits[r->owner[at] - 1];
+            break;
+        }
+        case OP_NEG: case OP_NOT:
+            if (depth) continue;
+            break;
+        case OP_CALL: { /* the number of the block is on top before it */
+            const uint32_t to = r->f.target[at];
+            if (!to || to > p->nblocks || !r->effect[to].known) return -1;
+            const BlockEffect *e = &r->effect[to];
+            if (depth < e->leaves) return bits_of(r, p->blocks[to - 1].close, depth, work);
+            depth += e->takes - e->leaves + 1;
+            continue;
+        }
+        case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD: case OP_AND: case OP_OR: case OP_XOR:
+        case OP_EQ: case OP_LT: case OP_GT:
+            if (depth) {
+                depth++;
+                continue;
+            }
+            break;
+        default: return -1;
+        }
+
+        /* It is the result of this one. */
+        const Range made = r->f.made[at];
+        if (made.any && is_small(made) && above(made, -1)) return most(made.hi) ? 64 - __builtin_clzll((uint64_t)most(made.hi)) : 0;
+        if (kind == OP_NOT || kind == OP_EQ || kind == OP_LT || kind == OP_GT) return 1;
+        if (kind == OP_GET) return r->words && !r->owner[at] ? 64 : -1;
+        if (kind == OP_NEG || kind == OP_SUB) return -1;
+        const bool constant = at && p->ops[at - 1].kind == OP_PUSH && val_bit_len(p->lits[p->ops[at - 1].arg]) <= 127;
+        const int y = bits_of(r, at, 0, work);
+        if (kind == OP_MOD) return constant && y > 0 ? y - is_two_power(p->lits[p->ops[at - 1].arg]) : -1;
+        const int x = bits_of(r, at, 1, work);
+        if (kind == OP_AND) return x < 0 ? y : y < 0 || x < y ? x : y;
+        if (x < 0 || y < 0) return -1;
+        int bits = x > y ? x : y;
+        if (kind == OP_ADD) bits++;
+        if (kind == OP_MUL) bits = x + y;
+        if (kind == OP_DIV) bits = !constant || !y ? -1 : x > y ? x - y + 1 : 1;
+        return bits > 127 ? -1 : bits;
+    }
+    return -1;
+}
+
 /* Does it leave one number that follows from what it takes, or from a cell? */
 static bool makes(uint8_t kind) {
     return (kind >= OP_ADD && kind <= OP_NEG) || (kind >= OP_AND && kind <= OP_XOR) || (kind >= OP_EQ && kind <= OP_NOT) ||
@@ -1725,6 +1809,11 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
         case OP_WRITE:
         case OP_PRINT: pop(s); break;
         case OP_RETURN: case OP_LOOP_END: case OP_MLOOP_END: case OP_KINDS: break;
+        }
+        if (makes(op->kind) && !s->dead && r->bits[i] <= 62) {
+            const End hi = number((INT64_C(1) << r->bits[i]) - 1);
+            End *of = s->d[top(s, 0)], *below = &s->d[ZERO][top(s, 0)];
+            of[ZERO] = least(of[ZERO], hi), *below = least(*below, number(0));
         }
         if (counts(r) && makes(op->kind) && !s->dead) r->f.made[i] = both(r->f.made[i], range_of(s, top(s, 0)));
     }
@@ -2004,6 +2093,26 @@ static void find_ends(Ranges *r) {
 }
 
 
+/* The window for operations that get to cells nobody knows. No cell above the last store
+ * has anything in it. A thread clears all cells that it may have stored in when it ends. */
+static uint32_t find_room(const Ranges *r, bool thread) {
+    if (r->f.clears) return 0;
+    if (r->failed) {
+        for (uint32_t i = 0; i < r->p->nops; i++)
+            if (r->p->ops[i].kind == OP_CLEAR || r->p->ops[i].kind == OP_THREADS) return 0;
+        return PPMP_WORTH;
+    }
+    int64_t last = 0;
+    for (uint32_t i = 0; i < r->nstores; i++) {
+        const Range at = r->where[0][i];
+        if (r->owner[r->stores[i]] || !(r->tapes[i] & (thread ? THREAD : MAIN)) || !at.any) continue;
+        if (thread && (most(at.hi) >= WINDOW_WORTH || most(at.neg) > PPMP_BELOW)) return 0;
+        if (most(at.hi) > last) last = most(at.hi);
+    }
+    const uint32_t room = last < WINDOW_WORTH ? (uint32_t)last + 1 : PPMP_WORTH;
+    return room > r->window[thread] ? room : r->window[thread];
+}
+
 /* How far the window may go: stores in a range that is longer than usual must be
  * close together, or in cells where others are. */
 static int64_t window_limit(const Ranges *r) {
@@ -2113,6 +2222,60 @@ static uint8_t tapes_of(const Ranges *r, uint32_t at) { return r->f.on[at] ? r->
 static bool uses_one_of(const Ranges *r, uint32_t at, Range cells, uint8_t tapes) {
     return uses_a_cell(r->p->ops[at].kind) && r->f.uses[at].any && tapes_of(r, at) & tapes && touch(r->f.uses[at], cells);
 }
+/* Finds those among the cells that can get any value, as far as the ranges tell, that only
+ * get numbers from 0 on with up to 64 bits. If all fit in a small number, the cell is as
+ * good as the others. It begins with the best for all of them, and what does not hold then
+ * is no longer counted on. */
+static void find_own_bits(Ranges *r) {
+    const Program *p = r->p;
+    for (int n = 0; n < r->nown; n++) r->own_bits[n] = 62;
+    for (size_t i = 0; r->start && i < r->start->ncells; i++)
+        for (int n = 0; n < r->nown; n++) {
+            const Val v = r->start->cells[i].v;
+            if (r->own[n] == r->start->cells[i].pos && !(val_is_small(v) && val_small(v) >= 0)) r->own_bits[n] = -1;
+        }
+    for (bool again = true; again;) {
+        again = false;
+        for (uint32_t i = 0; i < p->nops; i++) {
+            const int n = (int)r->owner[i] - 1;
+            if (p->ops[i].kind != OP_SET || n < 0 || !r->own_any[n] || r->own_bits[n] < 0) continue;
+            int work = 1000;
+            const int bits = bits_of(r, i, 0, &work);
+            if (bits >= 0 && bits <= r->own_bits[n]) continue;
+            r->own_bits[n] = bits < 0 || bits > 64 ? -1 : 64;
+            again = true;
+        }
+    }
+}
+/* Do all cells of the tape only get numbers from 0 on with up to 64 bits, and some of them
+ * more than a small one? As above, that is counted on until something is against it. */
+static bool are_words(const Ranges *r) {
+    const Program *p = r->p;
+    if (r->cell_bits < 64) return false;
+    for (uint32_t i = 0; i < p->nops; i++)
+        if (p->ops[i].kind == OP_THREADS || (p->ops[i].kind >= OP_MAIN_GET && p->ops[i].kind <= OP_MAIN_ADD)) return false;
+    for (size_t i = 0; r->start && i < r->start->ncells; i++)
+        if (val_is_neg(r->start->cells[i].v) || val_bit_len(r->start->cells[i].v) > 64) return false;
+    bool some = false;
+    for (uint32_t i = 0; i < r->f.nputs; i++) {
+        const Put *put = &r->f.puts[i];
+        if (r->owner[put->at] || (is_small(put->what) && above(put->what, -1))) continue;
+        int work = 1000;
+        const int bits = p->ops[put->at].kind == OP_SET ? bits_of(r, put->at, 0, &work) : -1;
+        if (bits < 0 || bits > 64) return false;
+        some = true;
+    }
+    return some;
+}
+static void find_words(Ranges *r) {
+    if (r->failed) return;
+    r->words = true;
+    find_own_bits(r);
+    r->words = are_words(r);
+    if (!r->words) find_own_bits(r);
+    for (int n = 0; n < r->nown; n++) r->own_any[n] &= r->own_bits[n] != 62;
+}
+
 /* That a thread has something in a cell of its tape does not matter for the main one, and
  * the other way around. */
 static void find_own(Ranges *r) {
@@ -2130,13 +2293,15 @@ static void find_own(Ranges *r) {
             const uint8_t kind = p->ops[k].kind;
             if (uses_one_of(r, k, at, tapes)) good = is_one(r->f.uses[k]) && (kind == OP_GET || kind == OP_SET || kind == OP_MLOOP_END);
         }
-        for (uint32_t k = 0; k < r->nstores + r->nheld && good; k++)
-            if (r->tapes[k] & tapes && r->where[0][k].any && touch(r->where[0][k], at)) good = is_small(r->what[0][k]);
         if (!good) continue;
+        bool any = false;
+        for (uint32_t k = 0; k < r->nstores + r->nheld && !any; k++)
+            if (r->tapes[k] & tapes && r->where[0][k].any && touch(r->where[0][k], at)) any = !is_small(r->what[0][k]);
         int own = 0;
         while (own < r->nown && r->own[own] != at.hi.k) own++; /* the other tape may have it already */
         r->own[own] = at.hi.k;
         r->own_on[own] |= tapes;
+        r->own_any[own] |= any;
         if (own == r->nown) r->nown++;
         for (uint32_t k = 0; k < p->nops; k++) /* the end of a loop can come before the first g or s */
             if (uses_one_of(r, k, at, tapes)) r->owner[k] = (uint8_t)(own + 1);
@@ -2221,6 +2386,11 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
     r->again = get((size_t)p->nblocks + 1, sizeof *r->again);
     r->times = get((size_t)p->nops + 1 + HELD_MOST, sizeof *r->times);
     r->owner = get((size_t)p->nops + 1, sizeof *r->owner);
+    r->bits = get((size_t)p->nops + 1, sizeof *r->bits);
+    for (uint32_t i = 0; i < p->nops; i++) {
+        int work = 200;
+        r->bits[i] = makes(p->ops[i].kind) ? (uint8_t)bits_of(r, i + 1, 0, &work) : 255;
+    }
     r->active = get((size_t)p->nblocks + 1, 1);
     r->depth = get((size_t)p->nblocks + 1, sizeof *r->depth);
     r->circle = get((size_t)p->nblocks + 1, sizeof *r->circle);
@@ -2296,6 +2466,7 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
     if (r->failed) memset(r->f.seen, 0, p->nops);
     find_own(r);
     find_cell_bits(r);
+    find_words(r);
     find_depths(r);
 
     const int64_t limit = window_limit(r);
@@ -2306,6 +2477,7 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
                 most_used = r->f.top[i] > 0 ? r->f.top[i] : 0;
         r->window[thread] = most_used < 0 ? 0 : (uint32_t)most_used + 1;
     }
+    for (int thread = 0; thread < 2; thread++) r->room[thread] = find_room(r, thread);
     return r;
 }
 
@@ -2316,7 +2488,7 @@ void ranges_free(Ranges *r) {
     }
     free_found(&r->f);
     free(r->reads), free(r->again), free(r->sides), free(r->tapes), free(r->calls), free(r->circle), free(r->place), free(r->no_levels), free(r->tries);
-    free(r->active), free(r->depth), free(r->owner), free(r->times), free(r->stores), free(r->ends);
+    free(r->active), free(r->depth), free(r->owner), free(r->bits), free(r->times), free(r->stores), free(r->ends);
     free(r);
 }
 
@@ -2351,6 +2523,18 @@ bool ranges_window_is_there(const Ranges *r, uint32_t at) {
     return !(r->f.on[at] & MAIN && r->window[0] > PPMP_SURE) && !(r->f.on[at] & THREAD && r->window[1] > PPMP_SURE);
 }
 uint32_t ranges_window(const Ranges *r, bool thread) { return r->window[thread]; }
+
+uint32_t ranges_room(const Ranges *r, uint32_t at) {
+    if (r->failed) return r->room[0];
+    uint32_t room = UINT32_MAX;
+    for (int thread = 0; thread < 2; thread++)
+        if (r->f.on[at] & (thread ? THREAD : MAIN) && r->room[thread] < room) room = r->room[thread];
+    /* It is no use for a row that goes on far beyond. */
+    const Range mp = r->f.uses[at];
+    const int64_t hi = most(mp.hi), neg = most(mp.neg), far = INT64_C(1) << 48;
+    if (!mp.any || -neg >= (int64_t)room || hi < -PPMP_BELOW) return 0;
+    return (hi >= (int64_t)room && hi < far) || (neg > PPMP_BELOW && neg < far) ? 0 : room;
+}
 int64_t ranges_answers(const Ranges *r) {
     if (r->failed) return INT64_MAX;
     int64_t all = 0, *calls = count_calls(r);
@@ -2370,6 +2554,9 @@ bool ranges_own(const Ranges *r, uint32_t at, int64_t *cell) {
 }
 int ranges_owned(const Ranges *r) { return r ? r->nown : 0; }
 int64_t ranges_owned_cell(const Ranges *r, int n) { return r->own[n]; }
+bool ranges_owned_any(const Ranges *r, int n) { return r->own_any[n]; }
+bool ranges_owned_word(const Ranges *r, int n) { return r->own_any[n] && r->own_bits[n] == 64; }
+int ranges_owner(const Ranges *r, uint32_t at) { return r ? (int)r->owner[at] - 1 : -1; }
 bool ranges_owned_by(const Ranges *r, int n, bool thread) { return r->own_on[n] & (thread ? THREAD : MAIN); }
 uint8_t ranges_run_by(const Ranges *r, uint32_t at) { return r->failed ? MAIN | THREAD : tapes_of(r, at); }
 bool ranges_owned_at(const Ranges *r, int n, uint32_t at) { return r->own_on[n] & ranges_run_by(r, at); }
@@ -2418,5 +2605,6 @@ void ranges_stored_by(const Ranges *r, uint32_t block, int64_t *low, int64_t *hi
     }
 }
 int64_t ranges_depth(const Ranges *r, uint32_t block) { return r->depth[block]; }
+bool ranges_words(const Ranges *r) { return r && r->words; }
 int ranges_cell_bits(const Ranges *r) { return r->cell_bits; }
 void ranges_cells(const Ranges *r, int64_t *low, int64_t *high) { *low = r->cell_low, *high = r->cell_high; }

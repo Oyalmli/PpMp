@@ -50,7 +50,7 @@ PPMP_HOT void n_store(int64_t mp, Wide a) {
     Val v, old = tape_get(&R.tape, mp);
     if (n_small(a, &v)) {
         tape_set(&R.tape, mp, v);
-    } else if (!val_is_small(old) && val_big(old)->refs == 1 && val_big(old)->cap <= 8) {
+    } else if (!PPMP_WORDS && !val_is_small(old) && val_big(old)->refs == 1 && val_big(old)->cap <= 8) {
         Big *b = val_big(old);
         U128 m = a < 0 ? (U128)0 - (U128)a : (U128)a;
         b->start = 0;
@@ -62,6 +62,53 @@ PPMP_HOT void n_store(int64_t mp, Wide a) {
         tape_set(&R.tape, mp, n_value(a));
     }
 }
+
+/* For a cell that only gets numbers from 0 to 2^64 - 1. */
+PPMP_HOT uint64_t n_word_of(Val v) {
+    SURE(n_fits(v) && n_look(v) >= 0 && n_look(v) >> 64 == 0);
+    return (uint64_t)n_of(v);
+}
+/* A cell that is a C variable of the type Wide, with a Val beside it for what does not fit.
+ * Then it is N_FAR. A few numbers next to that count as too long, which makes the test shorter. */
+#define N_FAR ((Wide)((U128)1 << 127))
+PPMP_HOT bool n_is_far(Wide a) { return (int64_t)(uint64_t)((U128)a >> 64) == INT64_MIN; }
+#define OWN_GET(name) (n_is_far(name##_w) ? val_keep(name) : n_val(name##_w))
+#define OWN_SET_WIDE(name, val)                                                  \
+    do {                                                                         \
+        const Val new_ = (val);                                                  \
+        const bool fits_ = n_fits(new_) && !n_is_far(n_look(new_));              \
+        name##_w = fits_ ? n_look(new_) : N_FAR;                                 \
+        val_drop(name);                                                          \
+        (name) = VAL_ZERO;                                                       \
+        if (fits_) val_drop(new_);                                               \
+        else (name) = new_;                                                      \
+    } while (0)
+
+#if PPMP_WORDS
+/* The same for a tape of words, as a_get and a_set are for small numbers. */
+PPMP_HOT bool a_get_word(Near *cell0, int64_t mp, uint32_t room, Wide *out) {
+    PPMP_ON_TAPE(mp, mp);
+    if (!IN_ROOM(mp, room)) return n_get(mp, out);
+    *out = cell0[mp];
+    return true;
+}
+PPMP_HOT void a_set_word(Near *cell0, int64_t mp, Wide a, uint32_t room) {
+    PPMP_ON_TAPE(mp, mp);
+    SURE((U128)a >> 64 == 0);
+    if (IN_ROOM(mp, room)) cell0[mp] = (uint64_t)a;
+    else n_store(mp, a);
+}
+PPMP_HOT Wide u_get_word(Near *cell0, int64_t mp) {
+    PPMP_ON_TAPE(mp, mp);
+    SURE(tape_in_window(&R.tape, mp));
+    return cell0[mp];
+}
+PPMP_HOT void u_set_word(Near *cell0, int64_t mp, Wide a) {
+    PPMP_ON_TAPE(mp, mp);
+    SURE(tape_in_window(&R.tape, mp) && (U128)a >> 64 == 0);
+    cell0[mp] = (uint64_t)a;
+}
+#endif
 
 /* `out` is often where a or b came from, and the slow version goes on from there
  * if the result is too long. So nothing is stored then. */

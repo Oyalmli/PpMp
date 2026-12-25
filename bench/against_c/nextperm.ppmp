@@ -1,0 +1,8 @@
+# All orders of ten things, one after the other, in cells 100 to 109.
+0[ :o100+ts 1+:10<]$ 0
+[ 100tg109tg<+
+  8[ :0<{0}{:100+tgo101+tg>}; {1-1}{0}; ]
+  :0<{$0}{ 9[ o100+tgo100+tg>{1-1}{0}; ]
+    o100+tgo100+tgrrz100+tso100+ts
+    1+9[ oo<{ oo o100+tgo100+tgrrz100+tso100+ts$ 1-z1+z1}{0}; ]$$ 1 };
+] p10w

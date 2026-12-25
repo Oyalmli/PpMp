@@ -182,7 +182,11 @@ static int wide_op(Gen *g, Held *h, uint32_t i, uint32_t to) {
     case OP_NEG: /* the lowest number of 128 bits is too long afterwards */
         line(g, i, "if (RARELY(!n_sub(0, %s, &n%d))) goto %s;", a.s, v, slow(g, &was, i, false).s);
         break;
-    case OP_AND: line(g, i, "n%d = %s & %s;", v, a.s, b.s); break;
+    case OP_AND:
+        /* With a longer constant, there is most likely more to come. */
+        for (int k = 0; k < 2; k++) small |= in[k].kind == NUMBER && in[k].n >= 0 && in[k].n >> 48 == 0;
+        line(g, i, small ? "v%d = val_of_small((int64_t)(%s & %s));" : "n%d = %s & %s;", v, a.s, b.s);
+        break;
     case OP_OR: line(g, i, "n%d = %s | %s;", v, a.s, b.s); break;
     case OP_XOR: line(g, i, "n%d = %s ^ %s;", v, a.s, b.s); break;
     case OP_ADD: case OP_SUB: case OP_MUL: {

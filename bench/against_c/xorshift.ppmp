@@ -1,0 +1,2 @@
+# A random generator of 64 bits. All that it needs lies in cell 1.
+88172645463325252 1ts 0 5000000[ z 1tg :0x2000*0xFFFFFFFFFFFFFFFF&~ :128/~ :0x20000*0xFFFFFFFFFFFFFFFF&~ :1ts 0xFF&+ z1-:]$p10w

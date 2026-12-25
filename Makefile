@@ -18,9 +18,9 @@ SRC     := src/main.c src/parse.c src/interp.c src/precompute.c src/fast.c src/c
 OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o $(BUILD)/runtime_objects.o
 
 # The runtime is also compiled beforehand, for each kind of cell: its bits, and
-# whether it can be below 0. A program that is linked with that has the heads of
-# these files only.
-CELLS   := 64_0 32_0 32_1 16_0 16_1 8_0 8_1
+# whether it can be below 0, or with 64 bits, whether it is a plain number. A
+# program that is linked with that has the heads of these files only.
+CELLS   := 64_0 64_1 32_0 32_1 16_0 16_1 8_0 8_1
 # And once more for programs that use threads, for some of them.
 CELLS_T := 64_0 32_1 16_1 16_0 8_0
 RT_HEAD := src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/host.c

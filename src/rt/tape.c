@@ -112,9 +112,28 @@ static bool tape_reach(Tape *t, int64_t pos) {
            window_grow(t, size);
 }
 
+#if PPMP_WORDS
+PPMP_FN Val tape_word(uint64_t word) {
+    static Val given[8];
+    static uint32_t next;
+    Val *v = &given[next++ % 8];
+    val_drop(*v);
+    return *v = val_from_u64(word);
+}
+PPMP_FN uint64_t tape_word_of(Val v) {
+    uint64_t word = 0;
+#ifdef PPMP_CHECK
+    if (val_is_neg(v) || val_bit_len(v) > 64) __builtin_trap();
+#endif
+    val_text_copy(v, (uint8_t *)&word, 0, sizeof word);
+    val_drop(v);
+    return word;
+}
+#endif
+
 /* Sets n cells to 0. */
 static void cells_clear(Near *c, uint64_t n) {
-#if PPMP_CELL_BITS < 64
+#if PPMP_CELL_BITS < 64 || PPMP_WORDS
     memset(c, 0, (size_t)n * sizeof *c);
 #else
     for (; n >= 8; c += 8, n -= 8) {

@@ -53,15 +53,17 @@ static void start_cells(const Gen *g, FILE *out, const Start *start) {
     if (!cells) ppmp_fatal("out of memory");
     for (size_t i = 0; i < start->ncells; i++) {
         const Cell c = start->cells[i];
-        bool own = false;
-        for (int k = 0; k < ranges_owned(g->ranges) && !own; k++) own = ranges_owned_cell(g->ranges, k) == c.pos && ranges_owned_by(g->ranges, k, false);
-        if (!own) {
+        int own = -1;
+        for (int k = 0; k < ranges_owned(g->ranges) && own < 0; k++)
+            if (ranges_owned_cell(g->ranges, k) == c.pos && ranges_owned_by(g->ranges, k, false)) own = k;
+        if (own < 0) {
             cells[n++] = c;
             continue;
         }
-        fprintf(out, "    %s = ", ranges_cell_name(c.pos).s);
+        const OwnKind kind = own_kind(g->ranges, g->wides, own);
+        fprintf(out, kind == OWN_WORD ? "    %2$s = %1$s(" : "    %s(%s, ", kind == OWN_WORD ? "n_word_of" : kind == OWN_WIDE ? "OWN_SET_WIDE" : "OWN_SET", ranges_cell_name(c.pos).s);
         start_val(out, c.v);
-        fputs(";\n", out);
+        fputs(");\n", out);
     }
 
     /* Cells that are close together go in one row, with the zeros between them. */
@@ -80,7 +82,10 @@ static void start_cells(const Gen *g, FILE *out, const Start *start) {
         uint8_t *bytes = calloc(count, size);
         if (!bytes) ppmp_fatal("out of memory");
         /* The low bits of the Val, as near_of has it. */
-        for (size_t j = i; j < k; j++) memcpy(bytes + (size_t)(cells[j].pos - cells[i].pos) * size, &cells[j].v, size);
+        for (size_t j = i; j < k; j++) {
+            const uint64_t near = ranges_words(g->ranges) ? (uint64_t)val_small(cells[j].v) : cells[j].v;
+            memcpy(bytes + (size_t)(cells[j].pos - cells[i].pos) * size, &near, size);
+        }
         data(out, "Near", bytes, count * size, count);
         fprintf(out, "ppmp_start_cells(&R, INT64_C(%lld), d.v, %zu); }\n", (long long)cells[i].pos, count);
         free(bytes);

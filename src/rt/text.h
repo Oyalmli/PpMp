@@ -124,6 +124,14 @@ PPMP_HOT void t_store(int64_t mp, Text t) {
     tape_set(&R.tape, mp, t_val_here(t));
 }
 
+/* The same for a cell that is a C variable. */
+#define OWN_SET_TEXT(name, text)                                                              \
+    do {                                                                                      \
+        const Text t_ = (text);                                                               \
+        if (t_.own != VAL_ZERO && val_big(t_.own)->refs == 2 && (name) == t_.own) OWN_SET(name, VAL_ZERO); \
+        OWN_SET(name, t_val_here(t_));                                                        \
+    } while (0)
+
 /* A text whose bytes stay where they are when more input is read. */
 PPMP_FN Text t_own(Text t) {
     if (!t.p || t.own != VAL_ZERO) return t;
