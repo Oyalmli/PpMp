@@ -67,7 +67,7 @@ static void start_cells(const Gen *g, FILE *out, const Start *start) {
     }
 
     /* Cells that are close together go in one row, with the zeros between them. */
-    const size_t size = (size_t)g->cell_bits / 8;
+    const size_t size = (size_t)ranges_cells(g->ranges, false)->bits / 8;
     for (size_t i = 0; i < n;) {
         if (!val_is_small(cells[i].v)) {
             fprintf(out, "    tape_put(&R.tape, INT64_C(%lld), ", (long long)cells[i].pos);

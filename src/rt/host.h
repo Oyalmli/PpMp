@@ -29,6 +29,7 @@ typedef struct {
     bool calls, random;
     void (*begin)(void);           /* like the two above, for a thread, or NULL */
     void (*thread)(uint32_t block); /* runs a block in one */
+    int cells, thread_cells;  /* the kind of cells of the main tape and of those of threads */
 } PpmpProgram;
 
 PPMP_FN int ppmp_main(const PpmpProgram *p, int argc, char **argv);
@@ -41,7 +42,7 @@ PPMP_FN void ppmp_read_more(void);
 
 /* For a program that was run up to some place when it was built. */
 PPMP_FN void ppmp_start_stack(Rt *rt, const Val *v, size_t n);
-PPMP_FN void ppmp_start_cells(Rt *rt, int64_t first, const Near *cells, size_t n);
+PPMP_FN void ppmp_start_cells(Rt *rt, int64_t first, const void *cells, size_t n); /* of the kind that its tape has */
 PPMP_FN void ppmp_start_key(Rt *rt, Val key, Val v); /* takes both */
 
 PPMP_FN void ppmp_host_write(void *ctx, const uint8_t *p, size_t n);

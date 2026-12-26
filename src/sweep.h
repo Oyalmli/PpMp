@@ -34,5 +34,7 @@ void sweep_know(SweepName *names, uint32_t count, const uint32_t *held, const Ra
 bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char *name, bool *changes);
 /* Does the last one count on a window with all that ranges_in_window says? */
 bool sweep_needs_window(void);
+/* Does it do many passes at once, and maybe over many cells of the tape that threads have? */
+bool sweep_is_long(void);
 
 #endif

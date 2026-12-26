@@ -160,7 +160,7 @@ static int cmd_run(int argc, char **argv) {
     if (!have_seed) seed = ppmp_host_seed();
 
     interp_init(&run_in, &run_prog, seed);
-    tape_use_window(&run_in.rt.tape);
+    tape_use_window(&run_in.rt.tape, CELLS_VAL);
     run_in.unseen = true;
     if (trace_path) {
         run_trace = fopen(trace_path, "w");

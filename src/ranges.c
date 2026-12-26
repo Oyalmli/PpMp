@@ -206,10 +206,11 @@ typedef struct {
     End hi, neg;
 } Side;
 
-/* What it means that a variable is not 0. Or, for QUOTIENT, that it is a number from
- * a.plus on divided by b, which is above 0. */
+/* What it means that a variable is not 0. Or, from QUOTIENT on, what number it is: one from
+ * a.plus on divided by b, which is above 0, or a + b, or (a + b - 1) / b with both b and
+ * what is divided above 0. */
 typedef struct {
-    enum { NOTHING, LESS, SAME, BROKEN, QUOTIENT } kind; /* a < b, a == b, or a is no multiple of b */
+    enum { NOTHING, LESS, SAME, BROKEN, QUOTIENT, SUM, ROUND_UP } kind; /* a < b, a == b, or a is no multiple of b */
     bool not;
     /* It can stand for several of them, where all hold or at least one does. The others
      * are extra[next - 1] and so on. With `flip` it is the opposite of all this. */
@@ -336,8 +337,7 @@ struct Ranges {
     int64_t *times; /* `runs` for each operation that stores */
     uint32_t window[2]; /* for the main program and for a thread */
     uint32_t room[2]; /* see ranges_room */
-    int cell_bits;
-    int64_t cell_low, cell_high;
+    Cells cells[2];
     int64_t own[OWN_MOST];
     uint8_t own_on[OWN_MOST]; /* the tapes */
     bool own_any[OWN_MOST]; /* see ranges_owned_any */
@@ -470,7 +470,7 @@ static void at_most(State *s, const Side *x, const Side *y, int n) {
 }
 /* What f says is true, or it is not. */
 static void test_flag(State *s, Flag f, bool yes) {
-    if (!f.kind || f.kind == QUOTIENT || s->dead) return;
+    if (!f.kind || f.kind >= QUOTIENT || s->dead) return;
     yes ^= f.not;
     if (f.kind == BROKEN) {
         if (f.a.var < 0) return;
@@ -509,7 +509,7 @@ static void test(State *s, int v, bool yes) {
     }
 }
 
-static bool has_flag(const State *s, int v) { return s->flag[v].kind && s->flag[v].kind != QUOTIENT; }
+static bool has_flag(const State *s, int v) { return s->flag[v].kind && s->flag[v].kind < QUOTIENT; }
 static Flag flag_of(const State *s, int v) {
     if (has_flag(s, v)) return s->flag[v];
     return (Flag){.kind = SAME, .not = true, .a = side_of(s, v, 0), .b = {ZERO, 0, number(0), number(0)}};
@@ -1418,6 +1418,49 @@ static int64_t least_with_quotient(int64_t n) {
     return n / b + b;
 }
 
+/* z is x + y, or x - y. Which two variables and a number is it the sum of? */
+static Flag sum_of(const State *s, int x, int y, int z, bool minus) {
+    int64_t n;
+    for (int turn = 0; turn < 1 + !minus; turn++) { /* one of them is a number */
+        const int other = turn ? y : x;
+        Flag f = s->flag[other];
+        if (!is_plus(s, turn ? x : y, ZERO, &n)) continue;
+        if (f.kind != SUM || n > LARGE || n < -LARGE) return (Flag){0};
+        f.a.plus += minus ? -n : n;
+        return f.a.plus > LARGE || f.a.plus < -LARGE ? (Flag){0} : f;
+    }
+    const uint64_t gone = UINT64_C(1) << x | UINT64_C(1) << y | UINT64_C(1) << z;
+    Flag f = {.kind = SUM, .a = side_of(s, x, gone), .b = side_of(s, y, gone)};
+    return minus || f.a.var < 0 || f.b.var < 0 ? (Flag){0} : f;
+}
+/* x / y, with both above 0. If x is a + y - 1, the result times y is a multiple of y from a on. */
+static Flag quotient(const State *s, int x, int y) {
+    const Side by = side_of(s, y, 0);
+    const Flag *f = &s->flag[x];
+    int64_t n;
+    for (int i = 0; i < 2 && f->kind == SUM; i++) {
+        const Side *one = i ? &f->a : &f->b;
+        Side rest = i ? f->b : f->a;
+        if (one->var < 0 || rest.var < 0 || !is_plus(s, y, one->var, &n)) continue;
+        const __int128 plus = (__int128)rest.plus + one->plus - n + 1;
+        if (plus > LARGE || plus < -LARGE || by.var < 0) continue;
+        rest.plus = (int64_t)plus;
+        return (Flag){.kind = ROUND_UP, .a = rest, .b = by};
+    }
+    return by.var < 0 ? (Flag){0} : (Flag){.kind = QUOTIENT, .a = {-1, -most(s->d[ZERO][x]), none, none}, .b = by};
+}
+/* v is x * y. */
+static void times_quotient(State *s, int v, int x, int y) {
+    for (int turn = 0; turn < 2; turn++) {
+        const Flag f = s->flag[turn ? y : x];
+        const int by = turn ? x : y;
+        int64_t n;
+        if (f.kind != ROUND_UP || f.a.var < 0 || f.b.var < 0 || !is_plus(s, by, f.b.var, &n) || n != f.b.plus) continue;
+        refine(s, f.a.var, v, number(-f.a.plus));
+        refine(s, v, f.a.var, plus(s->d[by][ZERO], number(f.a.plus - 1)));
+    }
+}
+
 static void add(Ranges *r, State *s, uint32_t at, bool minus) {
     int x = top(s, 1), y = top(s, 0), z = new_var(r, s);
     Range b = range_of(s, y), a = range_of(s, x);
@@ -1449,6 +1492,7 @@ static void add(Ranges *r, State *s, uint32_t at, bool minus) {
     }
     s->d[z][z] = number(0);
     if (!minus && above(a, -1) && above(b, -1)) s->flag[z] = combine(s, x, y, ONE_OF);
+    if (!s->flag[z].kind) s->flag[z] = sum_of(s, x, y, z, minus);
     note(r, at, FACT_RESULT, is_small(range_of(s, z)));
     replace(r, s, 2, z);
 }
@@ -1616,13 +1660,12 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             note(r, i, FACT_RESULT, is_small(z));
             if (op->kind == OP_DIV) note(r, i, FACT_ABOVE, above(y, 0)), note(r, i, FACT_NATURAL, above(x, -1));
             int v = new_var(r, s);
-            Side by = side_of(s, top(s, 0), 0);
             Flag f = {0};
             if (op->kind != OP_DIV && op->kind != OP_XOR) f = combine(s, top(s, 1), top(s, 0), op->kind == OP_OR ? ONE_OF : ALL);
             set_range(s, v, z);
             s->flag[v] = f;
-            if (op->kind == OP_DIV && above(y, 0) && above(x, 0) && by.var >= 0)
-                s->flag[v] = (Flag){.kind = QUOTIENT, .a = {-1, -most(x.neg), none, none}, .b = by};
+            if (op->kind == OP_DIV && above(y, 0) && above(x, 0)) s->flag[v] = quotient(s, top(s, 1), top(s, 0));
+            if (op->kind == OP_MUL) times_quotient(s, v, top(s, 1), top(s, 0));
             replace(r, s, 2, v);
             break;
         }
@@ -1654,7 +1697,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
             new_var(r, s); /* makes room, before f names variables */
             int was = top(s, 0);
             Flag f = s->flag[was];
-            if (f.kind && f.kind != QUOTIENT) f.flip = !f.flip;
+            if (f.kind && f.kind < QUOTIENT) f.flip = !f.flip;
             else f = (Flag){.kind = SAME, .a = side_of(s, was, 0), .b = {ZERO, 0, number(0), number(0)}};
             bool is_0 = most(y.hi) == 0 && most(y.neg) == 0, never = above(y, 0) || most(y.hi) < 0;
             pop(s);
@@ -2161,15 +2204,20 @@ static void free_found(Found *f) {
 
 /* How often is each block called in all? Those that call themselves, also by way
  * of others, get INT64_MAX. */
-static int64_t *count_calls(const Ranges *r) {
+static int64_t *count_calls(const Ranges *r, bool thread) {
     uint32_t n = r->p->nblocks;
     int64_t *calls = get((size_t)n + 1, sizeof *calls), *next = get((size_t)n + 1, sizeof *next);
     /* Without such a circle, no way from the program to a block is longer than n. */
     for (uint32_t round = 0;; round++) {
         memset(next, 0, ((size_t)n + 1) * sizeof *next);
-        next[0] = 1;
+        next[0] = !thread;
         for (uint32_t i = 0; i < r->f.njumps; i++) {
             const Jump *j = &r->f.jumps[i];
+            if (thread && j->threads) next[j->to] = 1;
+        }
+        for (uint32_t i = 0; i < r->f.njumps; i++) {
+            const Jump *j = &r->f.jumps[i];
+            if (thread && j->threads) continue;
             int64_t by = calls[j->from] ? times_or_max(calls[j->from], j->runs) : 0;
             if (__builtin_add_overflow(next[j->to], by, &next[j->to])) next[j->to] = INT64_MAX;
         }
@@ -2267,7 +2315,7 @@ static void find_own_bits(Ranges *r) {
  * more than a small one? As above, that is counted on until something is against it. */
 static bool are_words(const Ranges *r) {
     const Program *p = r->p;
-    if (r->cell_bits < 64) return false;
+    if (r->cells[0].bits < 64) return false;
     for (uint32_t i = 0; i < p->nops; i++)
         if (p->ops[i].kind == OP_THREADS || (p->ops[i].kind >= OP_MAIN_GET && p->ops[i].kind <= OP_MAIN_ADD)) return false;
     for (size_t i = 0; r->start && i < r->start->ncells; i++)
@@ -2324,58 +2372,117 @@ static void find_own(Ranges *r) {
     }
 }
 
-/* Does every number that the program stores on the tape fit in cells of this
+/* Does an operation that stores in a cell do that on the main tape, or on that of a thread? */
+static bool puts_on(const Ranges *r, uint32_t at, bool thread) {
+    const uint8_t kind = r->p->ops[at].kind;
+    return kind == OP_MAIN_SET || kind == OP_MAIN_ADD ? !thread : tapes_of(r, at) & (thread ? THREAD : MAIN);
+}
+/* Is it a store that adds a number to what the same cell had, such as g1+s or a D? Then *by
+ * is how much that is at most. */
+static bool adds_there(const Ranges *r, const Put *put, int64_t *by) {
+    const Program *p = r->p;
+    uint32_t at = put->at;
+    if (p->ops[at].kind == OP_MAIN_ADD) {
+        *by = most(put->grows);
+        return true;
+    }
+    if (p->ops[at].kind != OP_SET) return false;
+    __int128 sum = 0;
+    for (; at && p->ops[at - 1].kind != OP_GET; at--) {
+        const uint8_t kind = p->ops[at - 1].kind;
+        if (kind == OP_DUP) continue;
+        if ((kind != OP_ADD && kind != OP_SUB) || at < 2 || p->ops[at - 2].kind != OP_PUSH) return false;
+        const Val n = p->lits[p->ops[at - 2].arg];
+        if (!val_is_small(n)) return false;
+        sum += kind == OP_ADD ? val_small(n) : -val_small(n);
+        at--;
+    }
+    if (!at || (r->start && r->start->at >= at && r->start->at <= put->at) || sum > INT64_MAX) return false;
+    *by = sum > 0 ? (int64_t)sum : 0;
+    return true;
+}
+/* A cell that is a C variable, for the main program. */
+static bool starts_as_own(const Ranges *r, int64_t pos) {
+    for (int k = 0; k < r->nown; k++)
+        if (r->own[k] == pos && r->own_on[k] & MAIN) return true;
+    return false;
+}
+/* What a store may add to the highest cell, all in all. */
+static __int128 grows_by(const Put *put, int64_t by, const int64_t *calls) {
+    return by > 0 ? (__int128)by * times_or_max(put->runs, calls[put->root]) : 0;
+}
+/* Does every number that the program stores on a tape fit in cells of this
  * many bits? A cell has the low bits of a Val, which is twice the number. A
  * store may put in more than that at first sight, such as one that adds 1 to a
  * cell. Then no cell can get higher than the other stores do, and that much for
- * each time it runs. This is about all cells, so with `all` those that are C
- * variables count as well, and without it no store may need this. */
-static bool cells_fit(Ranges *r, const int64_t *calls, int bits, bool all) {
-    bool sign = false;
-    for (uint32_t i = 0; i < r->f.nputs; i++)
-        sign |= (all || !r->owner[r->f.puts[i].at]) && most(r->f.puts[i].what.neg) > 0;
-    for (size_t i = 0; r->start && i < r->start->ncells; i++) sign |= val_is_neg(r->start->cells[i].v);
+ * each time it runs. If it only adds to the cell where it stores, these are the others
+ * on the same tape, and a thread begins with a new one. If not, they are all
+ * others anywhere, those in cells that are C variables too. */
+static bool cells_fit(Ranges *r, int64_t *const calls[2], bool thread, int bits) {
+    const size_t nstart = r->start ? r->start->ncells : 0;
+    bool sign = false, anywhere = false;
+    for (uint32_t i = 0; i < r->f.nputs; i++) {
+        const Put *put = &r->f.puts[i];
+        sign |= puts_on(r, put->at, thread) && !r->owner[put->at] && most(put->what.neg) > 0;
+    }
+    for (size_t i = 0; i < nstart && !thread; i++) sign |= val_is_neg(r->start->cells[i].v) && !starts_as_own(r, r->start->cells[i].pos);
     const int64_t end = INT64_C(1) << (bits - 1 - sign);
-    int64_t low = 0, high = 0;
+    int64_t low = 0, high = 0, by;
     __int128 grown = 0;
-    for (size_t i = 0; r->start && i < r->start->ncells; i++) {
+    for (size_t i = 0; i < nstart && !thread; i++) {
         const Cell *c = &r->start->cells[i];
-        bool own = false;
-        for (int k = 0; k < r->nown && !all; k++) own |= r->own[k] == c->pos && r->own_on[k] & MAIN;
-        if (own) continue;
+        if (starts_as_own(r, c->pos)) continue;
         if (!val_is_small(c->v)) return false;
         low = val_small(c->v) < low ? val_small(c->v) : low;
         high = val_small(c->v) > high ? val_small(c->v) : high;
     }
-    if (-low > end || high >= end) return false;
     for (uint32_t i = 0; i < r->f.nputs; i++) {
         const Put *put = &r->f.puts[i];
-        if (!all && r->owner[put->at]) continue;
-        int64_t hi = most(put->what.hi), neg = most(put->what.neg);
+        if (!puts_on(r, put->at, thread) || r->owner[put->at]) continue;
+        const int64_t hi = most(put->what.hi), neg = most(put->what.neg);
         if (neg > end) return false;
         if (-neg < low) low = -neg;
-        if (hi < end) {
-            high = hi > high ? hi : high;
-            continue;
-        }
-        if (!all) return false;
-        int64_t by = most(put->grows);
-        if (by > 0) grown += (__int128)by * times_or_max(put->runs, calls[put->root]);
+        if (hi < end) high = hi > high ? hi : high;
+        else if (adds_there(r, put, &by)) grown += grows_by(put, by, calls[thread]);
+        else anywhere = true;
         if (grown >= end) return false;
     }
-    if (high + grown >= end) return false;
-    r->cell_bits = bits;
-    r->cell_low = low;
-    r->cell_high = high + (int64_t)grown;
+    for (size_t i = 0; i < nstart && anywhere; i++) {
+        const Val v = r->start->cells[i].v;
+        if (!val_is_small(v) && !val_is_neg(v)) return false;
+        if (val_is_small(v) && val_small(v) > high) high = val_small(v);
+    }
+    if (anywhere) grown = 0;
+    for (uint32_t i = 0; i < r->f.nputs && anywhere; i++) {
+        const Put *put = &r->f.puts[i];
+        const int64_t hi = most(put->what.hi);
+        if (hi < end) high = hi > high ? hi : high;
+        else grown += grows_by(put, most(put->grows), calls[0]);
+        if (grown >= end) return false;
+    }
+    if (-low > end || high + grown >= end) return false;
+    r->cells[thread] = (Cells){bits, low, high + (int64_t)grown};
     return true;
 }
-static void find_cell_bits(Ranges *r) {
-    r->cell_bits = 64;
+static void find_sizes(Ranges *r) {
+    r->cells[0] = r->cells[1] = (Cells){.bits = 64};
     if (r->failed) return;
-    int64_t *calls = count_calls(r);
-    int bits = 32;
-    while (bits >= 8 && (cells_fit(r, calls, bits, false) || cells_fit(r, calls, bits, true))) bits /= 2;
-    free(calls);
+    int64_t *const calls[2] = {count_calls(r, false), count_calls(r, true)};
+    for (int thread = 0; thread < 2; thread++)
+        for (int bits = 32; bits >= 8 && cells_fit(r, calls, thread, bits);) bits /= 2;
+    free(calls[0]), free(calls[1]);
+
+    /* Code that runs on both kinds of tape finds the same cells on both. */
+    bool shared = false;
+    for (uint32_t i = 0; i < r->p->nops; i++) {
+        const uint8_t kind = r->p->ops[i].kind;
+        shared |= r->f.on[i] == (MAIN | THREAD) && uses_a_cell(kind) && !(kind >= OP_MAIN_GET && kind <= OP_MAIN_ADD);
+    }
+    if (!shared) return;
+    const Cells a = r->cells[0], b = r->cells[1];
+    Cells c = {a.bits > b.bits ? a.bits : b.bits, a.low < b.low ? a.low : b.low, a.high > b.high ? a.high : b.high};
+    while (c.bits < 64 && (-c.low > INT64_C(1) << (c.bits - 1 - (c.low < 0)) || c.high >= INT64_C(1) << (c.bits - 1 - (c.low < 0)))) c.bits *= 2;
+    r->cells[0] = r->cells[1] = c;
 }
 
 /* What is collected anew takes the place of what there was, or the other way round. */
@@ -2481,7 +2588,7 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
     }
     if (r->failed) memset(r->f.seen, 0, p->nops);
     find_own(r);
-    find_cell_bits(r);
+    find_sizes(r);
     find_words(r);
     find_depths(r);
 
@@ -2509,7 +2616,7 @@ void ranges_free(Ranges *r) {
 }
 
 bool ranges_fact(const Ranges *r, uint32_t at, Fact fact) {
-    if (fact == FACT_CELL && r->cell_bits < 64) return true;
+    if (fact == FACT_CELL && ranges_cells_at(r, at)->bits < 64) return true;
     return !r->failed && (r->f.seen[at] & fact) && !(r->f.bad[at] & fact);
 }
 bool ranges_no_sum(const Ranges *r, uint32_t at) {
@@ -2569,7 +2676,7 @@ uint32_t ranges_room(const Ranges *r, uint32_t at) {
 }
 int64_t ranges_answers(const Ranges *r) {
     if (r->failed) return INT64_MAX;
-    int64_t all = 0, *calls = count_calls(r);
+    int64_t all = 0, *calls = count_calls(r, false);
     for (uint32_t b = 0; b <= r->p->nblocks; b++)
         if (r->f.answers[b]) all = plus_or_max(all, times_or_max(calls[b], r->f.answers[b]));
     free(calls);
@@ -2638,5 +2745,21 @@ void ranges_stored_by(const Ranges *r, uint32_t block, int64_t *low, int64_t *hi
 }
 int64_t ranges_depth(const Ranges *r, uint32_t block) { return r->depth[block]; }
 bool ranges_words(const Ranges *r) { return r && r->words; }
-int ranges_cell_bits(const Ranges *r) { return r->cell_bits; }
-void ranges_cells(const Ranges *r, int64_t *low, int64_t *high) { *low = r->cell_low, *high = r->cell_high; }
+const Cells *ranges_cells(const Ranges *r, bool thread) { return &r->cells[thread]; }
+const Cells *ranges_cells_at(const Ranges *r, uint32_t at) {
+    const uint8_t kind = r->p->ops[at].kind;
+    return &r->cells[r->f.on[at] == THREAD && !(kind >= OP_MAIN_GET && kind <= OP_MAIN_ADD)];
+}
+bool ranges_widen(Ranges *r) {
+    if (r->cells[1].bits != 16 || r->cells[0].bits == 16) return false;
+    for (uint32_t i = 0; i < r->p->nops; i++)
+        if (r->f.on[i] & THREAD && !r->owner[i] && r->f.top[i] >= 4096) return false;
+    r->cells[1].bits = 32;
+    return true;
+}
+int64_t ranges_span(const Ranges *r, uint32_t at) {
+    const Range uses = r->f.uses[at];
+    const int64_t hi = most(uses.hi), neg = most(uses.neg);
+    int64_t span;
+    return r->failed || !uses.any || __builtin_add_overflow(hi, neg, &span) || span == INT64_MAX ? INT64_MAX : span + 1;
+}

@@ -33,10 +33,11 @@ PPMP_HOT Text t_of(Val v) {
 
 /* The text in a cell. `take` is for a cell that is set before anything else
  * looks at it, as in tape_take. */
-PPMP_HOT bool t_get(int64_t mp, bool take, Text *out) {
-    Val v = tape_get(&R.tape, mp);
+#define t_get(mp, take, out) t_get_as(mp, take, out, CELLS_HERE)
+PPMP_HOT bool t_get_as(int64_t mp, bool take, Text *out, int kind) {
+    Val v = tape_get_as(&R.tape, mp, kind);
     if (!t_fits(v)) return false;
-    *out = t_of(take ? tape_take(&R.tape, mp) : val_keep(v));
+    *out = t_of(take ? tape_take_as(&R.tape, mp, kind) : val_keep(v));
     return true;
 }
 
@@ -120,10 +121,11 @@ PPMP_HOT Val t_val_here(Text t) {
 
 /* Stores a text in the cell at mp. If the cell has the text that this one is a
  * part of, it lets go of that first, so that nothing needs to be copied. */
-PPMP_HOT void t_store(int64_t mp, Text t) {
-    if (t.own != VAL_ZERO && val_big(t.own)->refs == 2 && tape_get(&R.tape, mp) == t.own)
-        tape_set(&R.tape, mp, VAL_ZERO);
-    tape_set(&R.tape, mp, t_val_here(t));
+#define t_store(mp, t) t_store_as(mp, t, CELLS_HERE)
+PPMP_HOT void t_store_as(int64_t mp, Text t, int kind) {
+    if (t.own != VAL_ZERO && val_big(t.own)->refs == 2 && tape_get_as(&R.tape, mp, kind) == t.own)
+        tape_set_as(&R.tape, mp, VAL_ZERO, kind);
+    tape_set_as(&R.tape, mp, t_val_here(t), kind);
 }
 
 /* The same for a cell that is a C variable. */

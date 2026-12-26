@@ -69,12 +69,26 @@ int64_t ranges_answers(const Ranges *r);
 /* No value on the stack is ever large. */
 bool ranges_all_small(const Ranges *r);
 
-/* The size of a cell that holds all numbers the program stores on the tape, so
- * not in cells that are variables: 8, 16, 32 or 64 bits. If that is less than 64
- * they are from *low to *high, with 0 in it, and the cells have a sign only if
- * *low is below 0. */
-int ranges_cell_bits(const Ranges *r);
-void ranges_cells(const Ranges *r, int64_t *low, int64_t *high);
+/* The cells of a tape. `bits` is the size of a cell that holds all numbers the program
+ * stores there, so not in cells that are variables: 8, 16, 32 or 64 bits. If that is less
+ * than 64 they are from low to high, with 0 in it, and the cells have a sign only if low
+ * is below 0. */
+typedef struct {
+    int bits;
+    int64_t low, high;
+} Cells;
+/* Those of the main tape, or of the tapes that threads have. */
+const Cells *ranges_cells(const Ranges *r, bool thread);
+/* Those that this operation uses. Each asks for its own, so that a tape may have parts of
+ * different sizes some day. */
+const Cells *ranges_cells_at(const Ranges *r, uint32_t at);
+/* Cells of 16 bits take a little longer to store than those of 32. That pays off in a large
+ * tape, for the cache, and in long loops that do many passes at once. This is for a program
+ * without such a loop in its threads: it gives them cells of 32 bits if they use few of them,
+ * unless those of the main tape are as small. It returns whether that changed something. */
+bool ranges_widen(Ranges *r);
+/* How many cells there are from the lowest to the highest one that this operation uses. */
+int64_t ranges_span(const Ranges *r, uint32_t at);
 /* With 64 bits, can they be numbers from 0 to 2^64 - 1 instead of a Val? */
 bool ranges_words(const Ranges *r);
 

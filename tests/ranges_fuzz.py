@@ -264,6 +264,26 @@ class Edges:
     def uses(self, lo, hi):
         return "".join(self.use(lo, hi) for _ in range(self.rng.randint(1, 2)))
 
+    def rounded(self, c):
+        """The first multiple of p from b on, or a number close to that, as in a sieve."""
+        r = self.rng
+        b0, step, many = r.choice([0, 1, 5, 1000, 125000, 2**40, -20]), r.choice([1, 7, 1000]), r.randint(1, 6)
+        p0, p1 = r.choice([1, 1, 2, 9]), r.choice([10, 33, 70])
+        plus, other = r.choice([-1, -1, -1, -1, 0, -2, 1]), r.choice([0, 0, 0, 0, 1])
+        last = r.random() < 0.7
+        values = set()
+        for i in range(many):
+            for p in range(p0, p1):
+                x = b0 + i * step + p + plus
+                q = x // p if x >= 0 else -(-x // p)
+                values.add(q * (p + other) - (b0 + i * step if last else 0))
+        first = {0: "", 1: "1+", -1: "1-", -2: "2-"}[plus]
+        cell = c + "tg"
+        text = r.choice([cell + "o+", ":" + cell + "+"]) + first + "o/" + r.choice(["o%s*", "o%sz*"]) % ("1+" if other else "")
+        return "%s[:%sts%s[%s%s%s$1+:%d<]$%s:%s<]$" % (
+            lit(b0), c, lit(p0), text, cell + "-" if last else "", self.uses(min(values), max(values)), p1,
+            lit(step) + "+", lit(b0 + step * many))
+
     def source(self):
         """A piece of program that goes through all values from one to another."""
         r = self.rng
@@ -271,6 +291,8 @@ class Edges:
         self.cell += 3
         c, top = lit(self.cell), (n - 1) // step * step
         kind = r.randrange(38)
+        if r.random() < 0.06:
+            return self.rounded(c)
         if r.random() < 0.2:
             return self.by_factors(c)
         if r.random() < 0.2:

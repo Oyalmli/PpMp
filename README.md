@@ -82,6 +82,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/precompute_fuzz.py` | Does the same for `--precompute`, stopping after a different number of steps each time |
 | `tests/own_fuzz.py` | Does the same for numbers of 62 to 200 bits in cells, which compiled programs keep in C variables or as plain numbers of 64 bits where they can |
 | `tests/ranges_fuzz.py` | Checks the proofs that let compiled programs leave out tests, with values and positions close to the limits |
+| `tests/cells_fuzz.py` | Does the same for the sizes of cells, with numbers right at the limits on the main tape and on those of threads |
 | `tests/sweep_fuzz.py` | Does the same for loops along the tape, which compiled programs do many passes of at once |
 | `tests/analysis_fuzz.py` | Checks what the memory analysis says about random programs against traces of them running |
 | `tests/session_test.c` | Checks stepping back and undo on random programs, against the states seen on the way forward |
@@ -96,7 +97,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 `ppmp build` uses `cc`, `clang` or `gcc`, whichever it finds first. `PPMP_CC`
 names another compiler and `PPMP_CFLAGS` replaces `-O2 -falign-loops=32`.
 
-`make` compiles the runtime once for each kind of cell and puts the results into
+`make` compiles the runtime once for each kind of cell, and once for threads, and puts the results into
 `ppmp`. A program is linked with one of them, so the C compiler only has the
 program itself to do, which takes less than half the time. The runtime is
 compiled along with it for `--emit-c`, `PPMP_CC` and `PPMP_CFLAGS`, and whenever
@@ -352,15 +353,18 @@ over digits and bits gain most, at 10 to 15%.
 
 The same proofs decide how large a cell is. If every number that a program ever
 puts on the tape fits in 8, 16 or 32 bits, all its cells near cell 0 take that
-little, and otherwise 64. Cells that are C variables do not count for this. One
-size counts for the whole program: 8 bits hold up to 127, 16 up to 32767 and 32
-up to 2147483647, or half of that if a cell can be below 0. In a program with
-threads, 8 bits are only for numbers from 0 up, and 32 always hold half. A result
+little, and otherwise 64. Cells that are C variables do not count for this. 8 bits hold up to 127, 16 up to 32767
+and 32 up to 2147483647, or half of that if a cell can be below 0. In a program with
+threads the main tape and the tapes of the threads each have a size of their own, since
+the main one often holds large sums, and that of a thread a table of small numbers. Code
+that runs on both kinds of tape makes the two the same, if it uses cells. A result
 of `%`, a comparison and a counter that goes up a known number of times are easy to prove.
+So is that `b p + 1 - p / p *`, the first multiple of p from b on, is not below b.
 A number that is read, or that depends on the cells it came from as in a sum,
 mostly is not, and a `%` after it helps. Large tables then need less memory,
 also of what `--max-memory` allows, and more of them is in the cache. The
-interpreter always uses 64 bits. `ppmp build --emit-c` shows the size as `PPMP_CELL_BITS`.
+interpreter always uses 64 bits. `ppmp build --emit-c` shows the size as `PPMP_CELL_BITS`,
+or as `CELLS_MAIN` and `CELLS_THREAD`.
 
 If some numbers have more than 62 bits, but all are from 0 to 2^64 - 1, the cells
 hold these numbers as they are. That makes boards and tables of 64 bits about as fast as

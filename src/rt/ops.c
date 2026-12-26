@@ -361,7 +361,7 @@ PPMP_FN int ppmp_threads(Rt *rt, uint32_t block, bool *any) {
         memset(rt->side, 0, sizeof *rt->side);
         rt->side->cap = 256;
         rt->side->stack = ppmp_alloc(256 * sizeof(Val));
-        if (rt->tape.nmax) tape_use_window(&rt->side->tape);
+        if (rt->tape.nmax) tape_use_window(&rt->side->tape, CELLS_VAL);
     }
     change_sides(rt);
     rt->side->thread = 0;

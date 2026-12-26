@@ -23,8 +23,8 @@ CELLS = {"64 0": "0[:1099511627776*o1000+ts1+:9<]$1008tgp", "64 1": "0[:0x7FFFFF
          "32 0": "0[:100000*o1000+ts1+:9<]$1008tgp", "32 1": "0[:100000_*o1000+ts1+:9<]$1008tgp",
          "16 0": "0[:1000*o1000+ts1+:9<]$1008tgp", "16 1": "0[:1000_*o1000+ts1+:9<]$1008tgp", "8 0": "0[:o1000+ts1+:9<]$1008tgp",
          "8 1": "0[:_o1000+ts1+:9<]$1008tgp"}
-# There is not a runtime for each of them in programs with threads. These get a larger one.
-LARGER = {"64 1": "64 0", "32 0": "32 1", "8 1": "16 1"}
+# Threads never have those of 64 bits without a Val, and 32 bits instead of 16 in a small tape.
+LARGER = {"64 1": "64 0", "16 0": "32 0", "16 1": "32 1"}
 # How often a loop runs that counts down, which must be known however many numbers
 # the program compares with.
 DOWN = "0 3000000[z7*1+1000%:tg1+sz1-:]$$" + "0 100[%s1-:]$p" % "".join(":%d>{z1+z}?" % n for n in (4, 9, 20, 50, 77))
@@ -98,7 +98,7 @@ def main():
             want = f"{WANT[kind]} " * 3 + "7"
             out, calls, _ = build(in_threads, "good", "--emit-c", kept)
             with open(kept) as f:
-                has = " ".join(re.search(r"#define PPMP_CELL_BITS (\d+)\n#define PPMP_CELL_SIGN (\d)", f.read()).groups())
+                has = " ".join(re.search(r"#define CELLS_THREAD CELLS_KIND\((\d+), (\d)\)", f.read()).groups())
             check(f"cells of {kind} in threads", (out, has) == (want, LARGER.get(kind, kind)), (out, has))
             out, calls, said = build(in_threads, "good")
             check(f"cells of {kind} in threads, linked", (out, calls, said) == (want, ["apart"], ""), (out, calls, said))

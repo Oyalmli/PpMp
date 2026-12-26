@@ -25,8 +25,9 @@ PPMP_HOT Wide n_of(Val v) {
     val_drop(v);
     return a;
 }
-PPMP_HOT bool n_get(int64_t mp, Wide *out) {
-    Val v = tape_get(&R.tape, mp);
+#define n_get(mp, out) n_get_as(mp, out, CELLS_HERE)
+PPMP_HOT bool n_get_as(int64_t mp, Wide *out, int kind) {
+    Val v = tape_get_as(&R.tape, mp, kind);
     if (!n_fits(v)) return false;
     *out = n_look(v);
     return true;
@@ -46,10 +47,11 @@ PPMP_HOT Val n_val(Wide a) {
     return n_small(a, &v) ? v : n_value(a);
 }
 /* Stores it in the cell at mp, in the Big that is there if there is one. */
-PPMP_HOT void n_store(int64_t mp, Wide a) {
-    Val v, old = tape_get(&R.tape, mp);
+#define n_store(mp, a) n_store_as(mp, a, CELLS_HERE)
+PPMP_HOT void n_store_as(int64_t mp, Wide a, int kind) {
+    Val v, old = tape_get_as(&R.tape, mp, kind);
     if (n_small(a, &v)) {
-        tape_set(&R.tape, mp, v);
+        tape_set_as(&R.tape, mp, v, kind);
     } else if (!PPMP_WORDS && !val_is_small(old) && val_big(old)->refs == 1 && val_big(old)->cap <= 8) {
         Big *b = val_big(old);
         U128 m = a < 0 ? (U128)0 - (U128)a : (U128)a;
@@ -59,7 +61,7 @@ PPMP_HOT void n_store(int64_t mp, Wide a) {
         b->len = b->d[1] ? 2 : 1;
         b->neg = a < 0;
     } else {
-        tape_set(&R.tape, mp, n_value(a));
+        tape_set_as(&R.tape, mp, n_value(a), kind);
     }
 }
 
@@ -183,3 +185,17 @@ PPMP_HOT Val n_mod_by(Wide a, int64_t d) {
 }
 
 PPMP_HOT Val n_flag(bool yes) { return yes ? VAL_ONE : VAL_ZERO; }
+
+#ifdef PPMP_CELLS_APART
+/* What the functions of the program do with R.tape themselves. */
+#undef tape_look
+#undef tape_get
+#undef tape_put
+#undef tape_set
+#undef tape_take
+#define tape_look(t, pos) tape_look_as(t, pos, CELLS_HERE)
+#define tape_get(t, pos) tape_get_as(t, pos, CELLS_HERE)
+#define tape_put(t, pos, v) tape_put_as(t, pos, v, CELLS_HERE)
+#define tape_set(t, pos, v) tape_set_as(t, pos, v, CELLS_HERE)
+#define tape_take(t, pos) tape_take_as(t, pos, CELLS_HERE)
+#endif

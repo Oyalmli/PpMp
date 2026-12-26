@@ -8,14 +8,14 @@
 
 #include <stdio.h>
 
-/* The runtime, compiled for cells of so many bits. */
+/* The runtime, compiled for cells of so many bits, or for all kinds of them in a program with threads. */
 typedef struct {
     int bits, sign;
     bool threads;
     const char *bytes;
     size_t size;
 } RuntimeObject;
-extern const RuntimeObject ppmp_runtime_objects[]; /* made by tools/embed.c, the last has 0 bits */
+extern const RuntimeObject ppmp_runtime_objects[]; /* made by tools/embed.c, the last has no bytes */
 
 typedef enum {
     C_WHOLE,    /* complete, runtime included */

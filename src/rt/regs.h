@@ -30,6 +30,11 @@ static void u_main_begin(void) {
 static Rt R;
 #endif
 
+/* What ends in _as below works on a tape with that kind of cell. The program leaves the _as
+ * and the kind out, and then it is CELLS_HERE, for the tape that the function runs on. In a
+ * program with threads src/emit.c defines that again before each function where it is
+ * another one. CELLS_MAIN is for the main tape in any of them. */
+
 /* Stops the program with the error in R.err. */
 PPMP_RARE void r_fail(uint32_t at) {
     R.at = at;
@@ -424,8 +429,9 @@ PPMP_HOT bool f_negate(Val a, Val *out) {
     *out = (Val)r;
     return true;
 }
-PPMP_HOT bool f_get(int64_t mp, Val *out) {
-    *out = tape_get(&R.tape, mp);
+#define f_get(mp, out) f_get_as(mp, out, CELLS_HERE)
+PPMP_HOT bool f_get_as(int64_t mp, Val *out, int kind) {
+    *out = tape_get_as(&R.tape, mp, kind);
     return val_is_small(*out);
 }
 PPMP_HOT bool f_where(int64_t mp, Val *out) {
@@ -630,84 +636,98 @@ PPMP_HOT int64_t b_mul_mod(int64_t a, int64_t b, int64_t n) {
 }
 /* A small number is in the cell, or takes its place. */
 #if PPMP_WORDS
-PPMP_HOT bool near_is_small(Near c) { return c >> 62 == 0; }
-PPMP_HOT void near_put(Near *cell, Val v) { *cell = near_of_small(v); }
+PPMP_HOT bool near_is_small(uint64_t c) { return c >> 62 == 0; }
+PPMP_HOT void near_put(void *cell0, int64_t mp, Val v, int kind) { cell_store(cell0, mp, near_of_small(v, kind), kind); }
 #else
-PPMP_HOT bool near_is_small(Near c) { return val_is_small(near_val(c)); }
-PPMP_HOT void near_put(Near *cell, Val v) {
-    Val old = near_val(*cell);
-    *cell = near_of(v);
+PPMP_HOT bool near_is_small(uint64_t c) { return val_is_small(near_val(c)); }
+PPMP_HOT void near_put(void *cell0, int64_t mp, Val v, int kind) {
+    const Val old = near_val(cell_load(cell0, mp, kind));
+    cell_store(cell0, mp, near_of(v, kind), kind);
     val_drop(old);
 }
 #endif
 /* The cell is in the window, */
-PPMP_HOT bool u_get_any(Near *cell0, int64_t mp, Val *out) {
+#define u_get_any(cell0, mp, out) u_get_any_as(cell0, mp, out, CELLS_HERE)
+#define u_replace(cell0, mp, v) u_replace_as(cell0, mp, v, CELLS_HERE)
+PPMP_HOT bool u_get_any_as(const void *cell0, int64_t mp, Val *out, int kind) {
     PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp));
-    *out = near_small(cell0[mp]);
-    return near_is_small(cell0[mp]);
+    const uint64_t c = cell_load(cell0, mp, kind);
+    *out = near_small(c);
+    return near_is_small(c);
 }
-PPMP_HOT void u_replace(Near *cell0, int64_t mp, Val v) {
+PPMP_HOT void u_replace_as(void *cell0, int64_t mp, Val v, int kind) {
     PPMP_ON_TAPE(mp, mp);
     SURE(tape_in_window(&R.tape, mp));
-    near_put(cell0 + mp, v);
+    near_put(cell0, mp, v, kind);
 }
 /* or holds a small number, */
-PPMP_HOT Val u_tape_get(int64_t mp) {
-    Val v = tape_get(&R.tape, mp);
+#define u_tape_get(mp) u_tape_get_as(mp, CELLS_HERE)
+#define u_tape_set(t, pos, v) u_tape_set_as(t, pos, v, CELLS_HERE)
+PPMP_HOT Val u_tape_get_as(int64_t mp, int kind) {
+    Val v = tape_get_as(&R.tape, mp, kind);
     SURE(val_is_small(v));
     return v;
 }
-PPMP_HOT void u_tape_set(Tape *t, int64_t pos, Val v) {
+PPMP_HOT void u_tape_set_as(Tape *t, int64_t pos, Val v, int kind) {
     if (tape_in_window(t, pos)) {
-        SURE(near_is_small(t->cell0[pos]) && NEAR_FITS(v));
-        t->cell0[pos] = near_of_small(v);
+        SURE(near_is_small(cell_load(t->cell0, pos, kind)) && NEAR_FITS(v, kind));
+        cell_store(t->cell0, pos, near_of_small(v, kind), kind);
     } else {
-        tape_set(t, pos, v);
+        tape_set_as(t, pos, v, kind);
     }
 }
 /* Most likely the cell is in the part of the window that is there for good. `room` is how
  * many cells that has, and the function knows it, so this looks at nothing in memory. */
 #define IN_ROOM(mp, room) __builtin_expect((uint64_t)(mp) + PPMP_BELOW < (room), 1)
-PPMP_HOT Val a_get(Near *cell0, int64_t mp, uint32_t room) {
+#define a_get(cell0, mp, room) a_get_as(cell0, mp, room, CELLS_HERE)
+#define a_get_any(cell0, mp, room, out) a_get_any_as(cell0, mp, room, out, CELLS_HERE)
+#define a_set(cell0, mp, v, room) a_set_as(cell0, mp, v, room, CELLS_HERE)
+#define a_replace(cell0, mp, v, room) a_replace_as(cell0, mp, v, room, CELLS_HERE)
+PPMP_HOT Val a_get_as(const void *cell0, int64_t mp, uint32_t room, int kind) {
     PPMP_ON_TAPE(mp, mp);
-    if (!IN_ROOM(mp, room)) return u_tape_get(mp);
-    SURE(near_is_small(cell0[mp]));
-    return near_small(cell0[mp]);
+    if (!IN_ROOM(mp, room)) return u_tape_get_as(mp, kind);
+    const uint64_t c = cell_load(cell0, mp, kind);
+    SURE(near_is_small(c));
+    return near_small(c);
 }
-PPMP_HOT bool a_get_any(Near *cell0, int64_t mp, uint32_t room, Val *out) {
+PPMP_HOT bool a_get_any_as(const void *cell0, int64_t mp, uint32_t room, Val *out, int kind) {
     PPMP_ON_TAPE(mp, mp);
-    if (!IN_ROOM(mp, room)) return f_get(mp, out);
-    *out = near_small(cell0[mp]);
-    return near_is_small(cell0[mp]);
+    if (!IN_ROOM(mp, room)) return f_get_as(mp, out, kind);
+    const uint64_t c = cell_load(cell0, mp, kind);
+    *out = near_small(c);
+    return near_is_small(c);
 }
-PPMP_HOT void a_set(Near *cell0, int64_t mp, Val v, uint32_t room) {
+PPMP_HOT void a_set_as(void *cell0, int64_t mp, Val v, uint32_t room, int kind) {
     PPMP_ON_TAPE(mp, mp);
     if (IN_ROOM(mp, room)) {
-        SURE(near_is_small(cell0[mp]) && NEAR_FITS(v));
-        cell0[mp] = near_of_small(v);
+        SURE(near_is_small(cell_load(cell0, mp, kind)) && NEAR_FITS(v, kind));
+        cell_store(cell0, mp, near_of_small(v, kind), kind);
     } else {
-        u_tape_set(&R.tape, mp, v);
+        u_tape_set_as(&R.tape, mp, v, kind);
     }
 }
-PPMP_HOT void a_replace(Near *cell0, int64_t mp, Val v, uint32_t room) {
+PPMP_HOT void a_replace_as(void *cell0, int64_t mp, Val v, uint32_t room, int kind) {
     PPMP_ON_TAPE(mp, mp);
     if (IN_ROOM(mp, room)) {
-        near_put(cell0 + mp, v);
+        near_put(cell0, mp, v, kind);
     } else {
-        tape_set(&R.tape, mp, v);
+        tape_set_as(&R.tape, mp, v, kind);
     }
 }
 /* or both. */
-PPMP_HOT Val u_get(Near *cell0, int64_t mp) {
+#define u_get(cell0, mp) u_get_as(cell0, mp, CELLS_HERE)
+#define u_set(cell0, mp, v) u_set_as(cell0, mp, v, CELLS_HERE)
+PPMP_HOT Val u_get_as(const void *cell0, int64_t mp, int kind) {
     PPMP_ON_TAPE(mp, mp);
-    SURE(tape_in_window(&R.tape, mp) && near_is_small(cell0[mp]));
-    return near_small(cell0[mp]);
+    const uint64_t c = cell_load(cell0, mp, kind);
+    SURE(tape_in_window(&R.tape, mp) && near_is_small(c));
+    return near_small(c);
 }
-PPMP_HOT void u_set(Near *cell0, int64_t mp, Val v) {
+PPMP_HOT void u_set_as(void *cell0, int64_t mp, Val v, int kind) {
     PPMP_ON_TAPE(mp, mp);
-    SURE(tape_in_window(&R.tape, mp) && near_is_small(cell0[mp]) && NEAR_FITS(v));
-    cell0[mp] = near_of_small(v);
+    SURE(tape_in_window(&R.tape, mp) && near_is_small(cell_load(cell0, mp, kind)) && NEAR_FITS(v, kind));
+    cell_store(cell0, mp, near_of_small(v, kind), kind);
 }
 
 /* Are the cells from MP + low to MP + high in the window? It is made large
@@ -715,19 +735,18 @@ PPMP_HOT void u_set(Near *cell0, int64_t mp, Val v) {
 __attribute__((noinline, cold)) PPMP_FN bool f_frame_far(uint64_t first, uint64_t last) {
     return first <= last && last < PPMP_BELOW + PPMP_WORTH && tape_open(&R.tape, (uint32_t)(last < PPMP_BELOW ? 1 : last - PPMP_BELOW + 1));
 }
-PPMP_HOT bool f_frame(int64_t mp, int64_t low, int64_t high, Near **cell0) {
+PPMP_HOT bool f_frame_is_there(int64_t mp, int64_t low, int64_t high) {
     uint64_t first = (uint64_t)mp + (uint64_t)low + PPMP_BELOW, last = (uint64_t)mp + (uint64_t)high + PPMP_BELOW;
-    if (RARELY(first > last || last >= R.tape.nnear) && !f_frame_far(first, last)) return false;
-    *cell0 = R.tape.cell0;
-    return true;
+    return !RARELY(first > last || last >= R.tape.nnear) || f_frame_far(first, last);
 }
+#define f_frame(mp, low, high, to) (f_frame_is_there(mp, low, high) && (*(to) = R.tape.cell0, true))
 
 #if PPMP_THREADS
 /* R K and D for small numbers and cells in the window. All threads may do this at the
  * same time, and ppmp_main_get and the others too, see threads.c. Only D has to come out
  * right if two of them use the same cell. So R and K are as plain as g and s, since then
  * the C compiler can do several at once. */
-PPMP_HOT Near *f_main_cell(Val n) { return &u_main->cell0[val_small(n)]; }
+PPMP_HOT Val f_main_look(Val n) { return near_val(cell_load(u_main->cell0, val_small(n), CELLS_MAIN)); }
 /* D may have kept something for this cell, see PpmpAdd. This comes before an R or K if no
  * proof says that no D uses that cell. */
 PPMP_HOT PpmpAdd *f_main_kept(Val n) { return &HERE->adds[val_small(n) & (PPMP_ADDS - 1)]; }
@@ -737,23 +756,23 @@ PPMP_HOT void f_main_now(Val n) {
 }
 PPMP_HOT bool f_main_get(Val n, Val *out) {
     if (!tape_in_window(u_main, val_small(n))) return false;
-    *out = near_val(*f_main_cell(n));
+    *out = f_main_look(n);
     return val_is_small(*out);
 }
 PPMP_HOT Val u_main_get(Val n) {
     SURE(tape_in_window(u_main, val_small(n)) && (!PPMP_USES_D || f_main_kept(n)->cell != (n | 1)));
-    const Val v = near_val(*f_main_cell(n));
+    const Val v = f_main_look(n);
     SURE(val_is_small(v));
     IT_IS_KNOWN(val_is_small(v));
     return v;
 }
 PPMP_HOT void u_main_set(Val v, Val n) {
-    SURE(tape_in_window(u_main, val_small(n)) && near_val(near_of(v)) == v && (!PPMP_USES_D || f_main_kept(n)->cell != (n | 1)));
-    *f_main_cell(n) = near_of(v);
+    SURE(tape_in_window(u_main, val_small(n)) && NEAR_FITS(v, CELLS_MAIN) && (!PPMP_USES_D || f_main_kept(n)->cell != (n | 1)));
+    cell_store(u_main->cell0, val_small(n), near_of(v, CELLS_MAIN), CELLS_MAIN);
 }
 PPMP_HOT bool f_main_set(Val v, Val n) {
     if (!tape_in_window(u_main, val_small(n))) return false;
-    if (PPMP_CELL_BITS == 64 && !val_is_small(near_val(__atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED)))) return false;
+    if (CELLS_MAIN == CELLS_VAL && !val_is_small(__atomic_load_n((Val *)u_main->cell0 + val_small(n), __ATOMIC_RELAXED))) return false;
     u_main_set(v, n);
     return true;
 }
@@ -770,14 +789,14 @@ PPMP_HOT bool f_main_add(Val v, Val n) {
         ppmp_adds_begin(a, v, n);
         return true;
     }
-#if PPMP_CELL_BITS < 64
-    __atomic_fetch_add(f_main_cell(n), (Near)v, __ATOMIC_RELAXED);
-#else
-    Val old = __atomic_load_n(f_main_cell(n), __ATOMIC_RELAXED), sum;
+    if (CELLS_MAIN != CELLS_VAL) {
+        cell_add(u_main->cell0, val_small(n), v, CELLS_MAIN);
+        return true;
+    }
+    Val *cell = (Val *)u_main->cell0 + val_small(n), old = __atomic_load_n(cell, __ATOMIC_RELAXED), sum;
     do {
         if (!val_is_small(old) || __builtin_add_overflow((int64_t)old, (int64_t)v, (int64_t *)&sum)) return false;
-    } while (!__atomic_compare_exchange_n(f_main_cell(n), &old, sum, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
-#endif
+    } while (!__atomic_compare_exchange_n(cell, &old, sum, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
     return true;
 }
 #endif
@@ -890,11 +909,13 @@ PPMP_HOT int64_t w_fits(int64_t n, int bits) {
     return n;
 }
 #define W_LANE(bits, x) ((int##bits##_t)w_fits(x, bits))
-#define W_NEAR(x) near_of((Val)(int64_t)(x))
+#define W_NEAR(x) near_of((Val)(int64_t)(x), CELLS_HERE)
+#define W_NEAR_MAIN(x) near_of((Val)(int64_t)(x), CELLS_MAIN)
 #else
 typedef int WLane;
 #define W_LANE(bits, x) ((int##bits##_t)(x))
 #define W_NEAR(x) ((Near)(x))
+#define W_NEAR_MAIN(x) ((NearMain)(x))
 #endif
 
 /* For tests/sweep_fuzz.py, which wants to know what the sweeps do. */
@@ -970,17 +991,17 @@ PPMP_HOT int64_t w_apart(int64_t p, int64_t by, int64_t q, int64_t qby, int64_t 
     return phigh < qlow || qhigh < plow ? most : 0;
 }
 /* Do the cells c, c + by, ... that the next m passes set hold small numbers? */
-PPMP_HOT bool w_small_of(const Tape *t, const Near *c, int64_t by, int64_t m) {
-    if (PPMP_CELL_BITS < 64 || !__builtin_expect(t->big, 0)) return true;
+#define w_small(c, by, m) w_small_of(&R.tape, c, by, m, CELLS_HERE)
+PPMP_HOT bool w_small_of(const Tape *t, const void *c, int64_t by, int64_t m, int kind) {
+    if ((kind != CELLS_VAL && kind != CELLS_WORD) || !__builtin_expect(t->big, 0)) return true;
     Val any = 0;
-    for (int64_t k = 0; k < m; k++) any |= near_val(c[k * by]);
+    for (int64_t k = 0; k < m; k++) any |= near_val(cell_load(c, k * by, kind));
     return val_is_small(any);
 }
-PPMP_HOT bool w_small(const Near *c, int64_t by, int64_t m) { return w_small_of(&R.tape, c, by, m); }
 #if PPMP_THREADS
 /* The same for R and K in a thread. */
 PPMP_HOT int64_t w_inside_main(int64_t p, int64_t by, int64_t n) { return w_inside_of(u_main, p, by, n); }
-PPMP_HOT bool w_small_main(const Near *c, int64_t by, int64_t m) { return w_small_of(u_main, c, by, m); }
+#define w_small_main(c, by, m) w_small_of(u_main, c, by, m, CELLS_MAIN)
 #endif
 /* Division by a number that the C compiler can see. Numbers below 0 are rare, and
  * guessing right about them is faster than rounding down in any case. The empty
@@ -1005,7 +1026,7 @@ PPMP_HOT int64_t w_mod_by(int64_t a, int64_t n) {
 }
 /* p, without letting the C compiler know. Where an if does not store, a sweep in
  * order stores here, and the C compiler is not to make that a jump again. */
-PPMP_HOT Near *w_hide(Near *p) {
+PPMP_HOT void *w_hide(void *p) {
     __asm__("" : "+r"(p));
     return p;
 }
@@ -1035,12 +1056,10 @@ PPMP_HOT bool w_outside(int64_t w, uint64_t cells) {
     return (n >> 1 | n << 63) >= cells;
 }
 /* The cell at n, given the word 2n. */
-#if PPMP_CELL_BITS > 8
-#define W_CELL_OF(cell0, w) ((Near *)((char *)(cell0) + (w) * (PPMP_CELL_BITS / 16)))
-#else
-#define W_CELL_OF(cell0, w) ((cell0) + ((w) >> 1))
-#endif
-#define W_CELL(w) W_CELL_OF(cell0, w)
+#define W_CELL_OF(type, cell0, w) \
+    ((type *)((char *)(cell0) + (sizeof(type) > 1 ? (w) * (int64_t)(sizeof(type) / 2) : (w) >> 1)))
+#define W_CELL(w) W_CELL_OF(Near, cell0, w)
+#define W_CELL_MAIN(w) W_CELL_OF(NearMain, main0, w)
 /* A sweep that did nothing. The loop runs for longer and longer before the
  * next try, so that trying costs next to nothing where it never works. */
 PPMP_HOT int64_t w_none(int64_t *wait) {

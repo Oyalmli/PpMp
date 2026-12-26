@@ -113,15 +113,18 @@ PPMP_FN void ppmp_read_more(void) {
 PPMP_FN void ppmp_start_stack(Rt *rt, const Val *v, size_t n) {
     for (size_t i = 0; i < n; i++) ppmp_push(rt, v[i]);
 }
-PPMP_FN void ppmp_start_cells(Rt *rt, int64_t first, const Near *cells, size_t n) {
+PPMP_FN void ppmp_start_cells(Rt *rt, int64_t first, const void *cells, size_t n) {
+    Tape *t = &rt->tape;
+    const int kind = CELLS_OF(t);
+    const size_t size = (size_t)1 << CELLS_SHIFT(kind);
     /* In pieces, since the window grows with what is in it. */
-    for (size_t k; n; n -= k, cells += k, first += (int64_t)k) {
+    for (size_t k; n; n -= k, cells = (const char *)cells + k * size, first += (int64_t)k) {
         k = n < 4096 ? n : 4096;
-        tape_put(&rt->tape, first + (int64_t)k - 1, near_val(cells[k - 1]));
-        if (tape_in_window(&rt->tape, first) && tape_in_window(&rt->tape, first + (int64_t)k - 1))
-            memcpy(rt->tape.cell0 + first, cells, k * sizeof *cells);
+        tape_put(t, first + (int64_t)k - 1, near_val(cell_load(cells, (int64_t)k - 1, kind)));
+        if (tape_in_window(t, first) && tape_in_window(t, first + (int64_t)k - 1))
+            memcpy((char *)t->cell0 + first * (int64_t)size, cells, k * size);
         else
-            for (size_t i = 0; i < k; i++) tape_put(&rt->tape, first + (int64_t)i, near_val(cells[i]));
+            for (size_t i = 0; i < k; i++) tape_put(t, first + (int64_t)i, near_val(cell_load(cells, (int64_t)i, kind)));
     }
 }
 PPMP_FN void ppmp_start_key(Rt *rt, Val key, Val v) {
@@ -155,7 +158,7 @@ static void *start_thread(void *arg) {
     rt->answers->at = 0;
     rt->answers->again = true;
     rt->answers->goes_on = false;
-    tape_use_window(&rt->tape);
+    tape_use_window(&rt->tape, p->cells);
     start_last = true;
     start_at = 0;
     start_written = 0;
@@ -204,7 +207,7 @@ static void start_program(const PpmpProgram *p, uint64_t seed, size_t limit) {
     rt->answers = start_input.answers;
     if (rt->answers) rt->answers->round = 0;
     ppmp_show(rt);
-    tape_use_window(&rt->tape);
+    tape_use_window(&rt->tape, p->cells);
     p->literals();
     ppmp_mem_set_limit(limit);
     start_seed = rt->rng;

@@ -302,9 +302,20 @@ PPMP_FN bool far_next(const Far *f, size_t *at, Row *row);
  * to 2^64 - 1, and the program is sure that no cell ever gets another one. A Val for one
  * that is not small is only made when an operation asks for it.
  *
+ * A program with threads defines PPMP_CELLS_APART instead. Then every tape has a kind of
+ * cell of its own, in Tape.cells, and the runtime looks there. The functions of the
+ * program know which tape they run on, so for them it is a constant, see regs.h.
+ *
  * A tape has no window until tape_use_window. Snapshots of a session need
  * many tapes that can be copied, and WebAssembly cannot reserve addresses, so
  * those keep all cells in far. */
+enum { CELLS_VAL, CELLS_WORD, CELLS_U32, CELLS_I32, CELLS_U16, CELLS_I16, CELLS_U8, CELLS_I8 };
+#define CELLS_KIND(bits, sign) (((bits) == 64 ? 0 : (bits) == 32 ? 2 : (bits) == 16 ? 4 : 6) + (sign))
+#define CELLS_SHIFT(kind) (3 - (kind) / 2) /* such a cell has 1 << that many bytes */
+#ifdef PPMP_CELLS_APART
+#define PPMP_WORDS 0
+#define CELLS_OF(t) ((t)->cells)
+#else
 #ifndef PPMP_CELL_BITS
 #define PPMP_CELL_BITS 64
 #endif
@@ -312,45 +323,88 @@ PPMP_FN bool far_next(const Far *f, size_t *at, Row *row);
 #define PPMP_CELL_SIGN 0
 #endif
 #define PPMP_WORDS (PPMP_CELL_BITS == 64 && PPMP_CELL_SIGN)
-#if PPMP_WORDS
-typedef uint64_t Near;
-PPMP_FN Val tape_word(uint64_t word); /* borrowed from the tape, until it has given a few more */
-PPMP_FN uint64_t tape_word_of(Val v); /* takes v, which is not small */
-PPMP_HOT Val near_val(Near c) { return __builtin_expect(c >> 62 == 0, 1) ? val_of_small((int64_t)c) : tape_word(c); }
-#elif PPMP_CELL_BITS == 64
-typedef Val Near;
-PPMP_HOT Val near_val(Near c) { return c; }
+#define CELLS_HERE CELLS_KIND(PPMP_CELL_BITS, PPMP_CELL_SIGN)
+#define CELLS_OF(t) CELLS_HERE
+#if PPMP_CELL_BITS == 64
+typedef uint64_t Near; /* what is in a cell */
 #else
 #define PPMP_NEAR_(bits, sign) PPMP_NEAR_##sign(bits)
 #define PPMP_NEAR_0(bits) uint##bits##_t
 #define PPMP_NEAR_1(bits) int##bits##_t
 #define PPMP_NEAR(bits, sign) PPMP_NEAR_(bits, sign)
 typedef PPMP_NEAR(PPMP_CELL_BITS, PPMP_CELL_SIGN) Near;
-PPMP_HOT Val near_val(Near c) { return (Val)(int64_t)c; }
 #endif
-#if PPMP_WORDS
-/* The same for a small number. */
-PPMP_HOT Val near_small(Near c) { return val_of_small((int64_t)c); }
-PPMP_HOT Near near_of_small(Val v) { return v >> 1; }
-PPMP_HOT Near near_of(Val v) { return val_is_small(v) ? near_of_small(v) : tape_word_of(v); } /* takes v */
-#else
-#define near_small near_val
-#define near_of_small near_of
-PPMP_HOT Near near_of(Val v) {
-#ifdef PPMP_CHECK
-    if (near_val((Near)v) != v) __builtin_trap();
-#else
-    /* So a C compiler that still has v when the cell is read can go on with it. */
-    if (near_val((Near)v) != v) __builtin_unreachable();
 #endif
-    return (Near)v;
+
+/* Reads and writes a cell. `kind` is a constant in most places, and then this is one
+ * instruction. */
+#ifdef PPMP_CELLS_APART
+#define CELLS_EACH(kind, DO)  \
+    switch (kind) {           \
+    case CELLS_U32: DO(uint32_t) \
+    case CELLS_I32: DO(int32_t)  \
+    case CELLS_U16: DO(uint16_t) \
+    case CELLS_I16: DO(int16_t)  \
+    case CELLS_U8: DO(uint8_t)   \
+    case CELLS_I8: DO(int8_t)    \
+    default: DO(uint64_t)     \
+    }
+#else
+#define CELLS_EACH(kind, DO) (void)(kind); DO(Near)
+#endif
+PPMP_HOT uint64_t cell_load(const void *cell0, int64_t pos, int kind) {
+#define DO(type) return (uint64_t)(int64_t)((const type *)cell0)[pos];
+    CELLS_EACH(kind, DO)
+#undef DO
+}
+PPMP_HOT void cell_store(void *cell0, int64_t pos, uint64_t near, int kind) {
+#define DO(type) ((type *)cell0)[pos] = (type)near; return;
+    CELLS_EACH(kind, DO)
+#undef DO
+}
+#if PPMP_THREADS
+/* Adds v to a cell that others may add to as well. Both are small, and so is the sum. */
+PPMP_HOT void cell_add(void *cell0, int64_t pos, Val v, int kind) {
+#define DO(type) __atomic_fetch_add((type *)cell0 + pos, (type)v, __ATOMIC_RELAXED); return;
+    CELLS_EACH(kind, DO)
+#undef DO
 }
 #endif
+/* What a cell of that kind still has of it. */
+PPMP_HOT uint64_t cell_cut(uint64_t near, int kind) {
+#define DO(type) return (uint64_t)(int64_t)(type)near;
+    CELLS_EACH(kind, DO)
+#undef DO
+}
+
+#if PPMP_WORDS
+PPMP_FN Val tape_word(uint64_t word); /* borrowed from the tape, until it has given a few more */
+PPMP_FN uint64_t tape_word_of(Val v); /* takes v, which is not small */
+PPMP_HOT Val near_val(uint64_t c) { return __builtin_expect(c >> 62 == 0, 1) ? val_of_small((int64_t)c) : tape_word(c); }
+/* The same for a small number. */
+PPMP_HOT Val near_small(uint64_t c) { return val_of_small((int64_t)c); }
+PPMP_HOT uint64_t near_of_small(Val v, int kind) { return (void)kind, v >> 1; }
+PPMP_HOT uint64_t near_of(Val v, int kind) { return val_is_small(v) ? near_of_small(v, kind) : tape_word_of(v); } /* takes v */
 /* Is v one that such a cell can hold? */
-#define NEAR_FITS(v) (PPMP_WORDS ? (int64_t)(v) >= 0 : near_val(near_of(v)) == (v))
+#define NEAR_FITS(v, kind) ((int64_t)(v) >= 0)
+#else
+PPMP_HOT Val near_val(uint64_t c) { return c; }
+#define near_small near_val
+#define near_of_small near_of
+PPMP_HOT uint64_t near_of(Val v, int kind) {
+#ifdef PPMP_CHECK
+    if (cell_cut(v, kind) != v) __builtin_trap();
+#else
+    /* So a C compiler that still has v when the cell is read can go on with it. */
+    if (cell_cut(v, kind) != v) __builtin_unreachable();
+#endif
+    return v;
+}
+#define NEAR_FITS(v, kind) (cell_cut(v, kind) == (v))
+#endif
 
 typedef struct Tape {
-    Near *cell0;    /* the place of cell 0, or NULL if nothing is reserved */
+    void *cell0;    /* the place of cell 0, or NULL if nothing is reserved */
     /* The window holds nnear cells from -PPMP_BELOW on. 32 bits are enough, and
      * tell the compiler that storing a Val does not change it. */
     uint32_t nnear;
@@ -359,6 +413,9 @@ typedef struct Tape {
     uint32_t nleast; /* nnear does not get below this again */
     uint32_t tries, wait; /* see tape_reach */
     bool big;       /* some cell of the window may hold a large value */
+#ifdef PPMP_CELLS_APART
+    uint8_t cells;  /* their kind, such as CELLS_U8 */
+#endif
 
     Far far;
 } Tape;
@@ -372,7 +429,7 @@ typedef struct Tape {
 
 PPMP_FN void tape_init(Tape *t);
 PPMP_FN void tape_free(Tape *t);
-PPMP_FN void tape_use_window(Tape *t); /* right after tape_init */
+PPMP_FN void tape_use_window(Tape *t, int kind); /* right after tape_init. The kind counts only with PPMP_CELLS_APART */
 /* Makes the window long enough for this many cells from cell 0 up, for good.
  * Returns false if that takes too much of the memory limit. */
 PPMP_FN bool tape_open(Tape *t, uint32_t cells);
@@ -392,24 +449,29 @@ PPMP_FN bool ppmp_is_worker(void);
 #else
 #define PPMP_ON_TAPE(first, last) ((void)0)
 #endif
-PPMP_HOT Val tape_look(Tape *t, int64_t pos) {
-    if (tape_in_window(t, pos)) return near_val(t->cell0[pos]);
+/* These are for a tape with this kind of cell. Without the _as they find that out. */
+#define tape_look(t, pos) tape_look_as(t, pos, CELLS_OF(t))
+#define tape_get(t, pos) tape_get_as(t, pos, CELLS_OF(t))
+#define tape_put(t, pos, v) tape_put_as(t, pos, v, CELLS_OF(t))
+#define tape_set(t, pos, v) tape_set_as(t, pos, v, CELLS_OF(t))
+#define tape_take(t, pos) tape_take_as(t, pos, CELLS_OF(t))
+PPMP_HOT Val tape_look_as(Tape *t, int64_t pos, int kind) {
+    if (tape_in_window(t, pos)) return near_val(cell_load(t->cell0, pos, kind));
     uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
     return k < t->far.nlast ? t->far.last_cell[k] : far_get(&t->far, pos);
 }
-PPMP_HOT Val tape_get(Tape *t, int64_t pos) { /* borrowed */
+PPMP_HOT Val tape_get_as(Tape *t, int64_t pos, int kind) { /* borrowed */
     PPMP_ON_TAPE(pos, pos);
-    return tape_look(t, pos);
+    return tape_look_as(t, pos, kind);
 }
-PPMP_HOT void tape_put(Tape *t, int64_t pos, Val v) {
+PPMP_HOT void tape_put_as(Tape *t, int64_t pos, Val v, int kind) {
     Val *cell;
     if (tape_in_window(t, pos)) {
-#if PPMP_CELL_BITS < 64 || PPMP_WORDS
-        t->cell0[pos] = near_of(v);
-        return;
-#else
-        cell = &t->cell0[pos];
-#endif
+        if (kind != CELLS_VAL) {
+            cell_store(t->cell0, pos, near_of(v, kind), kind);
+            return;
+        }
+        cell = &((Val *)t->cell0)[pos];
     } else {
         uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
         if (k >= t->far.nlast) {
@@ -426,22 +488,22 @@ PPMP_HOT void tape_put(Tape *t, int64_t pos, Val v) {
         val_drop(old);
     }
 }
-PPMP_HOT void tape_set(Tape *t, int64_t pos, Val v) { /* takes v */
+PPMP_HOT void tape_set_as(Tape *t, int64_t pos, Val v, int kind) { /* takes v */
     PPMP_ON_TAPE(pos, pos);
-    tape_put(t, pos, v);
+    tape_put_as(t, pos, v, kind);
 }
 /* Like tape_get, for a cell that is about to be set. A large value is taken
  * out of the cell, which holds some small number until then: nothing else
  * holds the value now, so an operation can change it where it is. */
-PPMP_HOT Val tape_take(Tape *t, int64_t pos) {
-    Val v = tape_get(t, pos);
-#if PPMP_WORDS
-    if (tape_in_window(t, pos)) return val_keep(v);
-    if (!val_is_small(v)) t->far.last_cell[pos - t->far.last] = VAL_ONE;
-#elif PPMP_CELL_BITS == 64
-    /* Reading the cell has made it one of those used last if it is far. */
-    if (!val_is_small(v)) *(tape_in_window(t, pos) ? &t->cell0[pos] : &t->far.last_cell[pos - t->far.last]) = VAL_ONE;
-#endif
+PPMP_HOT Val tape_take_as(Tape *t, int64_t pos, int kind) {
+    Val v = tape_get_as(t, pos, kind);
+    if (kind == CELLS_WORD) {
+        if (tape_in_window(t, pos)) return val_keep(v);
+        if (!val_is_small(v)) t->far.last_cell[pos - t->far.last] = VAL_ONE;
+    } else if (kind == CELLS_VAL) {
+        /* Reading the cell has made it one of those used last if it is far. */
+        if (!val_is_small(v)) *(tape_in_window(t, pos) ? &((Val *)t->cell0)[pos] : &t->far.last_cell[pos - t->far.last]) = VAL_ONE;
+    }
     return v;
 }
 PPMP_FN void tape_clear(Tape *t, int64_t first, int64_t last);

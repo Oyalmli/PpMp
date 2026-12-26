@@ -21,8 +21,6 @@ OBJ     := $(SRC:%.c=$(BUILD)/%.o) $(BUILD)/runtime_source.o $(BUILD)/runtime_ob
 # whether it can be below 0, or with 64 bits, whether it is a plain number. A
 # program that is linked with that has the heads of these files only.
 CELLS   := 64_0 64_1 32_0 32_1 16_0 16_1 8_0 8_1
-# And once more for programs that use threads, for some of them.
-CELLS_T := 64_0 32_1 16_1 16_0 8_0
 RT_HEAD := src/rt/big.c src/rt/far.c src/rt/tape.c src/rt/io.c src/rt/host.c
 
 ppmp: $(OBJ)
@@ -46,11 +44,12 @@ $(CELLS:%=$(BUILD)/rt_%.o): $(BUILD)/rt_%.o: src/rt/all.c $(RT_H) $(RT_C) $(RT_S
 	@mkdir -p $(BUILD)
 	$(CC) -O3 -w -fPIE -ffunction-sections -DPPMP_APART -DPPMP_CELL_BITS=$(word 1,$(subst _, ,$*)) -DPPMP_CELL_SIGN=$(word 2,$(subst _, ,$*)) -c -o $@ $<
 
-$(CELLS_T:%=$(BUILD)/rt_%_t.o): $(BUILD)/rt_%_t.o: src/rt/all.c $(RT_H) $(RT_C) $(RT_START)
+# In a program that uses threads each tape says what kind of cells it has.
+$(BUILD)/rt_threads.o: src/rt/all.c $(RT_H) $(RT_C) $(RT_START)
 	@mkdir -p $(BUILD)
-	$(CC) -O3 -w -fPIE -ffunction-sections -DPPMP_APART -DPPMP_THREADS=1 -DPPMP_CELL_BITS=$(word 1,$(subst _, ,$*)) -DPPMP_CELL_SIGN=$(word 2,$(subst _, ,$*)) -c -o $@ $<
+	$(CC) -O3 -w -fPIE -ffunction-sections -DPPMP_APART -DPPMP_THREADS=1 -DPPMP_CELLS_APART -c -o $@ $<
 
-RT_OBJ  := $(CELLS:%=$(BUILD)/rt_%.o) $(CELLS_T:%=$(BUILD)/rt_%_t.o)
+RT_OBJ  := $(CELLS:%=$(BUILD)/rt_%.o) $(BUILD)/rt_threads.o
 $(BUILD)/runtime_objects.c: $(BUILD)/embed $(RT_OBJ)
 	$(BUILD)/embed -objects $(RT_OBJ) > $@
 

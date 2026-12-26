@@ -354,22 +354,23 @@ static void main_change(Tape *t, int64_t pos, Val v, bool add);
 PPMP_FN void ppmp_adds_end(PpmpAdd *a) {
     const int64_t pos = (int64_t)a->cell >> 1;
     const Val v = (Val)a->sum;
-    Near *cell = &here_main.here.rt.tape.cell0[pos];
+    Tape *t = &here_main.here.rt.tape;
     a->cell = 0;
-#if PPMP_CELL_BITS < 64
-    __atomic_fetch_add(cell, (Near)v, __ATOMIC_RELAXED);
-#else
+    if (t->cells != CELLS_VAL) {
+        cell_add(t->cell0, pos, v, t->cells);
+        return;
+    }
+    Val *cell = (Val *)t->cell0 + pos;
     int64_t sum;
     Val old = __atomic_load_n(cell, __ATOMIC_RELAXED);
     do {
         if (val_is_small(old) && !__builtin_add_overflow((int64_t)old, (int64_t)v, &sum)) continue;
         Worker *w = visit();
-        main_change(&here_main.here.rt.tape, pos, v, true);
+        main_change(t, pos, v, true);
         go_home(w);
         leave(w);
         return;
     } while (!__atomic_compare_exchange_n(cell, &old, (Val)sum, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
-#endif
 }
 PPMP_FN void ppmp_adds_begin(PpmpAdd *a, Val v, Val n) {
     if (a->cell) ppmp_adds_end(a);
@@ -413,7 +414,7 @@ PPMP_FN int ppmp_main_get(Rt *rt) {
         return PPMP_OK;
     }
     rt->stack[rt->sp - 1] = VAL_ZERO;
-    const Val v = tape_in_window(t, pos) ? near_val(__atomic_load_n(&t->cell0[pos], __ATOMIC_RELAXED)) : tape_look(t, pos);
+    const Val v = tape_look(t, pos);
     go_home(w);
     rt->stack[rt->sp - 1] = val_apart(v);
     leave(w);
@@ -430,11 +431,12 @@ static void main_change(Tape *t, int64_t pos, Val v, bool add) {
         far_set(&t->far, pos, v);
         return;
     }
-    Near *cell = &t->cell0[pos];
-#if PPMP_CELL_BITS < 64
-    if (add) __atomic_fetch_add(cell, (Near)v, __ATOMIC_RELAXED);
-    else __atomic_store_n(cell, near_of(v), __ATOMIC_RELAXED);
-#else
+    if (t->cells != CELLS_VAL) {
+        if (add) cell_add(t->cell0, pos, v, t->cells);
+        else cell_store(t->cell0, pos, near_of(v, t->cells), t->cells);
+        return;
+    }
+    Val *cell = (Val *)t->cell0 + pos;
     Val old = __atomic_load_n(cell, __ATOMIC_RELAXED);
     for (;;) {
         const Val new = add ? val_add(val_keep(old), val_keep(v)) : v;
@@ -444,7 +446,6 @@ static void main_change(Tape *t, int64_t pos, Val v, bool add) {
     }
     val_drop(old);
     if (add) val_drop(v);
-#endif
 }
 static int main_op(Rt *rt, bool add) {
     int64_t pos;
@@ -504,8 +505,7 @@ static void run_thread(Worker *w, int64_t thread) {
     tape_restart(&rt->tape, job.low, job.high);
     if (rt->map.nslots) map_free(&rt->map);
 #ifdef PPMP_CHECK
-    for (uint32_t i = 0; rt->tape.cell0 && i < rt->tape.nheld; i++)
-        if (rt->tape.cell0[(int64_t)i - PPMP_BELOW]) __builtin_trap();
+    if (rt->tape.cell0 && !cells_are_zero(&rt->tape, -PPMP_BELOW, rt->tape.nheld)) __builtin_trap();
 #endif
 }
 
@@ -548,7 +548,7 @@ static void worker_begin(Worker *w) {
     rt->side = &in_worker;
     rt->out_fn = worker_write;
     rt->out_ctx = w;
-    tape_use_window(&rt->tape);
+    tape_use_window(&rt->tape, program_of->thread_cells);
     program_of->begin();
 }
 /* Wakes n workers from the given one on, if they sleep. */

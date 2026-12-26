@@ -491,13 +491,18 @@ static SweepName *known_names;
 static uint32_t nknown_names;
 static const uint32_t *known_held;
 
-/* Is it known that no cell holds more than fits in fewer bits than a Val has? */
-static bool small_cells(void) { return known_ranges && ranges_cell_bits(known_ranges) < 64; }
+/* The cells that the operation at `at` uses, if it is known that none holds more than fits
+ * in fewer bits than a Val has, or NULL. */
+static const Cells *small_cells(uint32_t at) {
+    const Cells *cells = known_ranges ? ranges_cells_at(known_ranges, at) : NULL;
+    return cells && cells->bits < 64 ? cells : NULL;
+}
+static const Cells *small_place(const Sweep *s, int i) { return small_cells(s->places[i].at); }
+/* The place that a node of the kind LOAD or READ is about. */
+static int place_of(const Sweep *s, const Node *n) { return n->kind == READ ? s->events[n->n].place : (int)n->n; }
 /* And what is the largest number in one then, below or above 0? */
-static double largest_cell(void) {
-    int64_t low, high;
-    ranges_cells(known_ranges, &low, &high);
-    return (double)(-low > high ? -low : high > 0 ? high : 1);
+static double largest_cell(const Cells *cells) {
+    return (double)(-cells->low > cells->high ? -cells->low : cells->high > 0 ? cells->high : 1);
 }
 void sweep_know(SweepName *names, uint32_t count, const uint32_t *held, const Ranges *ranges) {
     known_ranges = ranges;
@@ -1120,11 +1125,11 @@ static bool not_negative(Sweep *s, int a) {
     enum { NOT_YET, YES, NO };
     if (s->sign[a]) return s->sign[a] == YES;
     const Node *n = &s->nodes[a];
-    int64_t low, high;
+    const Cells *cells;
     bool r = false;
     switch (n->kind) {
     case CONST: r = n->n >= 0; break;
-    case LOAD: case READ: r = small_cells() && (ranges_cells(known_ranges, &low, &high), low >= 0); break;
+    case LOAD: case READ: r = (cells = small_place(s, place_of(s, n))) && cells->low >= 0; break;
     case MOD: case REST: case LESS: case EQUAL: r = true; break;
     case AND: r = not_negative(s, n->a) || not_negative(s, n->b); break;
     case ADD: case MUL: case OR: case XOR: r = not_negative(s, n->a) && not_negative(s, n->b); break;
@@ -1207,10 +1212,12 @@ static double largest(Sweep *s, double *known, int a) {
     switch (n->kind) {
     case CONST: r = (double)(n->n < 0 ? -n->n : n->n); break;
     case STATE: r = (double)(INT64_C(1) << (s->slim[n->n] ? s->slim_bits : s->bits)); break;
-    case LOAD: case READ:
-        r = small_cells() ? largest_cell() : (double)(INT64_C(1) << s->bits);
+    case LOAD: case READ: {
+        const Cells *cells = small_place(s, place_of(s, n));
+        r = cells ? largest_cell(cells) : (double)(INT64_C(1) << s->bits);
         if (n->kind == LOAD && (double)s->proven[a] < r) r = (double)s->proven[a];
         break;
+    }
     case ADD: case SUB: r = x + y; break;
     case MUL: r = x * y; break;
     case AND: case OR: case XOR: {
@@ -1287,7 +1294,11 @@ static bool is_result(const State *state) { return state->class >= SUM && !(stat
 static void find_lane(Sweep *s) {
     s->lane = 64;
     s->chunk = SWEEP_CHUNK;
-    if (s->ordered || s->never_slim || !small_cells()) return;
+    const Cells *cells = small_cells(known_loop);
+    double most_held = cells ? largest_cell(cells) : 0;
+    for (int i = 0; i < s->nplaces; i++)
+        if ((cells = small_place(s, i)) && largest_cell(cells) > most_held) most_held = largest_cell(cells);
+    if (s->ordered || s->never_slim || most_held == 0) return;
     bool can = true, steps = false, held = false;
     s->round++;
     for (int i = 0; i < s->nplaces; i++)
@@ -1307,7 +1318,7 @@ static void find_lane(Sweep *s) {
         /* What does not change is mostly like what cells hold, and what goes up
          * in steps has to have some room for that. */
         for (s->slim_bits = lane - 2; s->slim_bits > 0; s->slim_bits--) {
-            if ((held && (double)(INT64_C(1) << s->slim_bits) <= largest_cell()) || (steps && s->slim_bits < 24)) break;
+            if ((held && (double)(INT64_C(1) << s->slim_bits) <= most_held) || (steps && s->slim_bits < 24)) break;
             for (int i = 0; i < s->nnodes; i++) s->range[i] = -1;
             bool fits = true;
             for (int i = 0; i < s->nnodes; i++) fits &= !computed[i] || largest(s, s->range, i) * 2 < (double)(INT64_C(1) << (lane - 1));
@@ -1469,6 +1480,9 @@ static void find_steps(Sweep *s, int a, bool *need) {
     walk_steps(s, a, need);
 }
 
+/* The type of a cell there. */
+static const char *type_of(const Sweep *s, int i) { return s->places[i].main ? "NearMain" : "Near"; }
+
 /* k steps on from the start of a chunk at place i. */
 static Name cell_of(const Sweep *s, int i) {
     Name r;
@@ -1488,8 +1502,9 @@ static OwnName own_cell(const Sweep *s, int i) {
     return (OwnName){""};
 }
 
-static bool needs_window;
+static bool needs_window, is_long;
 bool sweep_needs_window(void) { return needs_window; }
+bool sweep_is_long(void) { return is_long; }
 
 /* Everything up to the passes: whether there is anything to do, and how much. */
 static void write_start(Sweep *s, const Until *until) {
@@ -1498,7 +1513,7 @@ static void write_start(Sweep *s, const Until *until) {
     bool main = false, sums = false;
     for (int i = 0; i < s->nplaces; i++) main |= s->places[i].main;
     for (uint32_t i = known_loop; i < s->op->arg; i++) sums |= on_main(i, s->p) && !ranges_no_sum(known_ranges, i);
-    if (main) line(s, 1, "Near *const main0 = u_main->cell0;");
+    if (main) line(s, 1, "NearMain *const main0 = u_main->cell0;");
     if (sums) line(s, 1, "ppmp_adds_end_all();");
     line(s, 1, "const uint64_t half = UINT64_C(1) << %d, wide = ~(2 * half - 2);", s->bits + 1);
     line(s, 1, "uint64_t any = 0;");
@@ -1593,7 +1608,7 @@ static void write_start(Sweep *s, const Until *until) {
 
 /* Is it known without a look that what the cells of place i hold is not too large? */
 static bool is_proven(const Sweep *s, int i) {
-    if (small_cells()) return true;
+    if (small_place(s, i)) return true;
     for (int a = 0; a < s->nnodes; a++)
         if (s->nodes[a].kind == LOAD && s->nodes[a].n == i) return s->proven[a] <= INT64_C(1) << s->bits;
     return false;
@@ -1633,7 +1648,7 @@ static void write_chunk(Sweep *s) {
     }
     for (int i = 0; i < s->nplaces; i++) {
         if (s->places[i].state < 0 && (s->places[i].loaded || s->places[i].value >= 0))
-            line(s, 2, "Near *const q%d = %s0 + p%d + at * d%d;", i, s->places[i].main ? "main" : "cell", i, i);
+            line(s, 2, "%s *const q%d = %s0 + p%d + at * d%d;", type_of(s, i), i, s->places[i].main ? "main" : "cell", i, i);
     }
     bool look = false, direct = true;
     for (int i = 0; i < s->nplaces; i++) look |= s->places[i].loaded && !is_proven(s, i);
@@ -1641,12 +1656,12 @@ static void write_chunk(Sweep *s) {
     for (int i = 0; i < s->nplaces; i++) direct &= !temp[i] || is_the_number(s, s->places[i].step, 1);
     direct &= !look;
     for (int i = 0; i < s->nplaces && !direct; i++)
-        if (temp[i]) line(s, 2, "Near t%d[%d];", i, s->chunk);
+        if (temp[i]) line(s, 2, "%s t%d[%d];", type_of(s, i), i, s->chunk);
 
     if (first) {
         if (look) line(s, 2, "any = 0;");
-        for (int i = 0; i < s->nplaces && direct && !small_cells(); i++)
-            if (temp[i] && !s->places[i].loaded) line(s, 2, "if (!w_small%s(q%d, d%d, m)) break;", s->places[i].main ? "_main" : "", i, i);
+        for (int i = 0; i < s->nplaces && direct; i++)
+            if (temp[i] && !s->places[i].loaded && !small_place(s, i)) line(s, 2, "if (!w_small%s(q%d, d%d, m)) break;", s->places[i].main ? "_main" : "", i, i);
         if (direct) line(s, 0, "SWEEP_APART");
         line(s, 2, "for (int64_t k = 0; k < m; k++) {");
         new_part(s);
@@ -1664,7 +1679,7 @@ static void write_chunk(Sweep *s) {
             if (s->states[i].class == CARRIED) line(s, 3, "any |= (uint64_t)u%d + half;", i);
         for (int i = 0; i < s->nplaces; i++)
             if (temp[i] && direct) compute(s, 3, 'b', s->places[i].value);
-            else if (temp[i]) line(s, 3, "t%d[k] = W_NEAR(%s);", i, compute(s, 3, 'b', s->places[i].value).s);
+            else if (temp[i]) line(s, 3, "t%d[k] = W_NEAR%s(%s);", i, s->places[i].main ? "_MAIN" : "", compute(s, 3, 'b', s->places[i].value).s);
         for (int i = 0; i < s->nstates; i++) {
             const State *state = &s->states[i];
             if (state->class < SUM || (state->class == LAST && state->part >= 0)) continue;
@@ -1685,7 +1700,7 @@ static void write_chunk(Sweep *s) {
             else line(s, 3, "u%d = e%d;", i, i);
         }
         for (int i = 0; i < s->nplaces; i++)
-            if (temp[i] && direct) line(s, 3, "q%d[k] = W_NEAR(%s);", i, name_of(s, 'b', s->places[i].value).s);
+            if (temp[i] && direct) line(s, 3, "q%d[k] = W_NEAR%s(%s);", i, s->places[i].main ? "_MAIN" : "", name_of(s, 'b', s->places[i].value).s);
         line(s, 2, "}");
         if (look) line(s, 2, "if (any & wide) break;");
     }
@@ -1697,7 +1712,7 @@ static void write_chunk(Sweep *s) {
         const Place *place = &s->places[i];
         if (place->value < 0 || (temp[i] && direct)) continue;
         if (temp[i] && is_the_number(s, place->step, 1)) {
-            line(s, 2, "memcpy(q%d, t%d, (size_t)m * sizeof(Near));", i, i);
+            line(s, 2, "memcpy(q%d, t%d, (size_t)m * sizeof *t%d);", i, i, i);
             continue;
         }
         line(s, 2, "for (int64_t k = 0; k < m; k++) {");
@@ -1709,7 +1724,7 @@ static void write_chunk(Sweep *s) {
             new_part(s);
             write_steps(s, 3, need);
             Name value = compute(s, 3, 'b', place->value);
-            line(s, 3, "%s = W_NEAR(%s);", cell_of(s, i).s, value.s);
+            line(s, 3, "%s = W_NEAR%s(%s);", cell_of(s, i).s, place->main ? "_MAIN" : "", value.s);
         }
         line(s, 2, "}");
     }
@@ -1746,7 +1761,7 @@ static void write_end(Sweep *s, const Name *last, const Name *by) {
         char set[64];
         const OwnName own = state->place >= 0 ? own_cell(s, state->place) : (OwnName){""};
         if (own.s[0]) snprintf(set, sizeof set, "%s = ((Val)", own.s);
-        else if (state->place >= 0 && s->places[state->place].main) snprintf(set, sizeof set, "main0[p%d] = near_of((Val)", state->place);
+        else if (state->place >= 0 && s->places[state->place].main) snprintf(set, sizeof set, "main0[p%d] = W_NEAR_MAIN(", state->place);
         else if (state->place >= 0) snprintf(set, sizeof set, "tape_put(&R.tape, p%d, (Val)", state->place);
         else snprintf(set, sizeof set, "s[%d] = (", i);
         const char *half = i == s->held ? " >> 1" : "";
@@ -1867,7 +1882,7 @@ static void find_kept(Sweep *s) {
 static Name cell_at(const Sweep *s, int i) {
     if (s->places[i].step >= 0) return cell_of(s, i);
     Name r;
-    snprintf(r.s, sizeof r.s, s->places[i].main ? "*W_CELL_OF(main0, w%d)" : "*W_CELL(w%d)", i);
+    snprintf(r.s, sizeof r.s, s->places[i].main ? "*W_CELL_MAIN(w%d)" : "*W_CELL(w%d)", i);
     return r;
 }
 
@@ -1947,21 +1962,22 @@ static void write_pass(Sweep *s) {
             if (e->kept >= 0) line(s, 3, "const int64_t x%d = f%d;", next, next);
             else line(s, 3, "const int64_t x%d = (int64_t)near_val(%s);", next, cell_at(s, e->place).s);
             s->places[e->place].small = true;
-            if (is_position(s, next) || small_cells()) continue;
+            if (is_position(s, next) || small_place(s, e->place)) continue;
             line(s, 3, "any |= (uint64_t)x%d + half;", next);
             looked = true;
         } else {
             Name value = compute(s, 3, 'b', e->value);
             write_look(s, next, stores, nstores);
-            if (e->when < 0) line(s, 3, "Near *const a%d = &%s;", next, cell_at(s, e->place).s);
-            else line(s, 3, "Near *const a%d = %s != 0 ? &%s : skip;", next, compute(s, 3, 'b', e->when).s, cell_at(s, e->place).s);
-            line(s, 3, "const Near o%d = *a%d;", next, next);
+            const char *type = type_of(s, e->place);
+            if (e->when < 0) line(s, 3, "%s *const a%d = &%s;", type, next, cell_at(s, e->place).s);
+            else line(s, 3, "%s *const a%d = %s != 0 ? &%s : skip;", type, next, compute(s, 3, 'b', e->when).s, cell_at(s, e->place).s);
+            line(s, 3, "const %s o%d = *a%d;", type, next, next);
             if (s->places[e->place].step < 0 && !s->places[e->place].small) {
                 line(s, 3, "any |= o%d & 1;", next); /* a large one has to be freed */
                 looked = true;
             }
             TEST();
-            line(s, 3, "*a%d = W_NEAR(%s);", next, value.s);
+            line(s, 3, "*a%d = W_NEAR%s(%s);", next, s->places[e->place].main ? "_MAIN" : "", value.s);
             stores[nstores++] = next;
         }
     }
@@ -2000,7 +2016,7 @@ static void write_ordered(Sweep *s, const char *name, const Until *until) {
         }
     for (int i = 0; i < s->nevents; i++)
         if (s->events[i].when >= 0) {
-            line(s, 1, "Near skipped = 0, *const skip = w_hide(&skipped);");
+            line(s, 1, "uint64_t skipped = 0;\n    void *const skip = w_hide(&skipped);"); /* a cell of any kind */
             break;
         }
     for (int i = 0; i < s->nstates; i++) {
@@ -2022,7 +2038,7 @@ static void write_ordered(Sweep *s, const char *name, const Until *until) {
     for (int i = 0; i < s->nplaces; i++) {
         const Place *place = &s->places[i];
         if (place->state >= 0 || place->step < 0) continue;
-        line(s, 2, "Near *const q%d = %s0 + p%d + at * d%d;", i, place->main ? "main" : "cell", i, i);
+        line(s, 2, "%s *const q%d = %s0 + p%d + at * d%d;", type_of(s, i), i, place->main ? "main" : "cell", i, i);
         if (place->value >= 0) line(s, 2, "if (!w_small%s(q%d, d%d, m)) break;", place->main ? "_main" : "", i, i);
     }
     line(s, 2, "int64_t k = 0;");
@@ -2109,7 +2125,7 @@ static bool is_plain(const Program *p, uint32_t from, uint32_t to, int depth, in
 }
 
 bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char *name, bool *changes) {
-    needs_window = false;
+    needs_window = is_long = false;
     if (held > SWEEP_HELD || p->ops[at].arg - at > MAX_OPS) return false;
     known_loop = at;
     Until until = {0};
@@ -2148,6 +2164,8 @@ bool sweep_write(FILE *out, const Program *p, uint32_t at, int held, const char 
         }
         if (*other) s->other = other;
         write_function(s, name, &until);
+        for (int i = 0; i < s->nplaces && known_ranges; i++)
+            is_long |= ranges_cells_at(known_ranges, s->places[i].at) == ranges_cells(known_ranges, true) && ranges_span(known_ranges, s->places[i].at) >= 256;
         for (int i = 0; i <= held; i++) changes[i] = s->states[i].class != SAME;
     }
     return true;

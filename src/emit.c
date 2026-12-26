@@ -441,7 +441,8 @@ typedef struct {
     /* What goes before the function being written, and its extra variables. */
     FILE *sweeps, *more_vars;
     bool threads;     /* does the program use any? */
-    int cell_bits;
+    bool long_sweeps; /* see ranges_widen */
+    int cells;        /* the tape that CELLS_HERE is for now, 1 for the main one and 2 for that of a thread */
     uint32_t nwaits;  /* then each has so many numbers about sweeps for itself */
 
     Ranges *ranges;
@@ -1725,6 +1726,7 @@ static void sweep(Gen *g, const Held *h, uint32_t at) {
         free(names);
         return;
     }
+    g->long_sweeps |= sweep_is_long();
     if (sweep_needs_window()) {
         g->wide = true;
         for (uint32_t i = at; i <= g->p->ops[at].arg; i++) g->unsure |= !ranges_window_is_there(g->ranges, i);
@@ -3261,6 +3263,25 @@ static bool splits(Gen *g, uint32_t from, int takes) {
     return !g->again;
 }
 
+/* In a program with threads each tape has a kind of cell of its own, and a function runs
+ * either on the main tape or on those of threads, or the two have the same. This says so,
+ * see CELLS_HERE in src/rt/regs.h. */
+static void emit_cells(Gen *g, FILE *out, bool thread) {
+    if (!g->threads || g->cells == 1 + thread) return;
+    g->cells = 1 + thread;
+    const char *whose = thread ? "THREAD" : "MAIN", *type = thread ? "NearThread" : "NearMain";
+    fprintf(out, "\n#undef CELLS_HERE\n#undef Near\n#define CELLS_HERE CELLS_%s\n#define Near %s\n", whose, type);
+}
+/* Do only threads run what is from `from` to `to`? */
+static bool in_threads(const Gen *g, uint32_t from, uint32_t to) {
+    for (uint32_t i = from; i < to; i++) {
+        const uint8_t kind = g->p->ops[i].kind;
+        if (kind == OP_BLOCK) i = g->p->blocks[g->p->ops[i].arg - 1].close; /* another function */
+        else if (ranges_cells_at(g->ranges, i) != ranges_cells(g->ranges, false)) return true;
+    }
+    return false;
+}
+
 /* The start of a function, up to its first operation. */
 static void emit_variables(Gen *g, FILE *out, int takes, const char *more_vars, size_t more_len) {
     fputs(" {\n    uint32_t t = 0;\n    bool again = false;\n", out);
@@ -3361,6 +3382,7 @@ static void emit_body(Gen *g, FILE *out, const char *head, uint32_t from, uint32
         if (!done && !g->guessing) ppmp_fatal("ppmp build lost its way, which is a bug in ppmp");
     }
 
+    emit_cells(g, out, in_threads(g, from, to));
     fwrite(sweeps, 1, sweeps_len, out);
     if (g->split) {
         const char *args = strchr(head, '(');
@@ -3514,7 +3536,7 @@ static const char postlude[] =
     "    own_clear();\n"
     "    run_block(block);\n"
     "}\n"
-    "static const PpmpProgram all = {NULL, ppmp_file, ppmp_pos, first, fresh, program, PLAIN, NBLOCKS > 0, USES_RANDOM, begin, thread};\n"
+    "static const PpmpProgram all = {NULL, ppmp_file, ppmp_pos, first, fresh, program, PLAIN, NBLOCKS > 0, USES_RANDOM, begin, thread, CELLS_MAIN, CELLS_THREAD};\n"
     "#else\n"
     "#define u_main_begin() ((void)0)\n"
     "static const PpmpProgram all = {&R, ppmp_file, ppmp_pos, literals, fresh, program, PLAIN, NBLOCKS > 0, USES_RANDOM};\n"
@@ -3591,6 +3613,7 @@ typedef struct {
     Ranges *ranges;
     uint32_t *target; /* as in Gen */
     uint64_t wides, texts; /* these may get more */
+    bool long_sweeps;
 } Kept;
 
 static const RuntimeObject *write_all(const Program *p, FILE *out, CKind kind, const Start *start, Kept *kept) {
@@ -3625,19 +3648,19 @@ static const RuntimeObject *write_all(const Program *p, FILE *out, CKind kind, c
     fputs(". */\n", out);
     fputs(apart ? "#define PPMP_APART\n" : "#define PPMP_FN static __attribute__((unused))\n", out);
     fprintf(out, "#define NBLOCKS %u\n#define TAKES_OVER %d\n", (unsigned)p->nblocks, kind == C_TAKEOVER);
-    int64_t low, high;
-    ranges_cells(g.ranges, &low, &high);
+    const Cells *cells = ranges_cells(g.ranges, false);
+    const int bits = cells->bits;
+    const bool sign = bits < 64 ? cells->low < 0 : ranges_words(g.ranges);
     const bool threads = program_uses(p, OP_THREADS) || program_uses(p, OP_MAIN_GET) || program_uses(p, OP_MAIN_SET) || program_uses(p, OP_MAIN_ADD);
-    int bits = ranges_cell_bits(g.ranges);
-    bool sign = low < 0;
-    /* There is not a runtime for each kind of cell for these. */
-    if (threads && bits == 32 && !sign) high < 1 << 30 ? (sign = true) : (bits = 64);
-    else if (threads && bits == 8 && sign) bits = 16;
-    g.cell_bits = bits;
-    sign = bits < 64 ? sign : ranges_words(g.ranges);
     fprintf(out, "#define PPMP_THREADS %d\n", threads);
-    if (threads) fprintf(out, "#define PPMP_USES_D %d\n", program_uses(p, OP_MAIN_ADD));
-    fprintf(out, "#define PPMP_CELL_BITS %d\n#define PPMP_CELL_SIGN %d\n", bits, sign);
+    if (threads) {
+        const Cells *other = ranges_cells(g.ranges, true);
+        fprintf(out, "#define PPMP_USES_D %d\n#define PPMP_CELLS_APART\n", program_uses(p, OP_MAIN_ADD));
+        fprintf(out, "#define CELLS_MAIN CELLS_KIND(%d, %d)\n#define NearMain %sint%d_t\n", bits, sign, sign ? "" : "u", bits);
+        fprintf(out, "#define CELLS_THREAD CELLS_KIND(%d, %d)\n#define NearThread %sint%d_t\n", other->bits, other->low < 0, other->low < 0 ? "" : "u", other->bits);
+    } else {
+        fprintf(out, "#define PPMP_CELL_BITS %d\n#define PPMP_CELL_SIGN %d\n", bits, sign);
+    }
     fputs("#ifdef PPMP_CHECK\n#define PPMP_OWNED(first, last) (0", out);
     for (int k = 0; k < ranges_owned(g.ranges); k++) {
         const long long cell = ranges_owned_cell(g.ranges, k);
@@ -3741,11 +3764,13 @@ static const RuntimeObject *write_all(const Program *p, FILE *out, CKind kind, c
         const char *whose = thread ? "THREAD_" : "";
         fprintf(out, "#define %sWINDOW %u\n#define %sROOM %u\n", whose, g.opens ? (unsigned)ranges_window(g.ranges, thread) : 0, whose, (unsigned)g.room);
     }
+    emit_cells(&g, out, false);
     emit_start(&g, out);
     const RuntimeObject *object = ppmp_runtime_objects;
-    while (object->bits && (object->bits != bits || object->sign != sign || object->threads != threads)) object++;
+    while (object->bytes && (object->threads != threads || (!threads && (object->bits != bits || object->sign != sign)))) object++;
     kept->wides |= g.more_wides;
     kept->texts |= g.get_texts & g.ask_texts;
+    kept->long_sweeps = g.long_sweeps;
     free(g.shift);
     free(g.stays);
     free(g.names);
@@ -3762,11 +3787,11 @@ static const RuntimeObject *write_all(const Program *p, FILE *out, CKind kind, c
     free(g.marks);
     free(g.quotes);
     fputs(postlude, out);
-    return apart && object->bits ? object : NULL;
+    return apart && object->bytes ? object : NULL;
 }
 
-/* Which cells should be of the kind OWN_WIDE, and which have texts, turns out when the program has been written,
- * and then it is written again. */
+/* Which cells should be of the kind OWN_WIDE, which have texts and whether threads should have larger ones turns
+ * out when the program has been written, and then it is written again. */
 const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const Start *start) {
     Kept kept = {.target = calloc((size_t)p->nops + 1, sizeof(uint32_t))};
     if (!kept.target) ppmp_fatal("out of memory");
@@ -3778,7 +3803,7 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
         const uint64_t wides = kept.wides, texts = kept.texts;
         const RuntimeObject *object = write_all(p, aside, kind, start, &kept);
         if (fclose(aside)) ppmp_fatal("out of memory");
-        const bool done = kept.wides == wides && kept.texts == texts;
+        const bool done = kept.wides == wides && kept.texts == texts && (kept.long_sweeps || !ranges_widen(kept.ranges));
         if (done) fwrite(text, 1, size, out);
         free(text);
         if (!done) continue;

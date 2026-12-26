@@ -498,14 +498,14 @@ static RARE Ins *slow_check(Fast *f, Ins *ip, Val **sp) {
 /* The cell at pos if there is a quick way to it, or NULL. */
 PPMP_HOT Val *near_cell(Fast *f, int64_t pos) {
     Tape *t = &f->rt->tape;
-    if (tape_in_window(t, pos)) return &t->cell0[pos];
+    if (tape_in_window(t, pos)) return (Val *)t->cell0 + pos;
     uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
     return k < t->far.nlast ? &t->far.last_cell[k] : NULL;
 }
 /* The same for storing v. A 0 outside the window has to be counted. */
 PPMP_HOT Val *near_cell_for(Fast *f, int64_t pos, Val v) {
     Tape *t = &f->rt->tape;
-    if (tape_in_window(t, pos)) return &t->cell0[pos];
+    if (tape_in_window(t, pos)) return (Val *)t->cell0 + pos;
     uint64_t k = (uint64_t)pos - (uint64_t)t->far.last;
     return k < t->far.nlast && !val_is_zero(v) ? &t->far.last_cell[k] : NULL;
 }

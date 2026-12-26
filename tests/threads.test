@@ -215,3 +215,55 @@ a\c
 4{ $1up 32w 100[1u{"no"w}? 1-:]$ 1000000000000000000000u0<p 32w }T
 --- out
 0 0 0 0 0 0 0 0 \c
+### threads-small-cells-beside-large-ones
+# The main tape and those of threads each have cells of their own size.
+3{0ts0[:7*0tg+100%o200+ts1+:600<]$0 0[:200+tgr+z1+:600<]$100000000*0tg500+K}T
+500Rp" "w501tgp" "w502Rp
+--- out
+2970000000000 2970000000000 2970000000000\c
+### threads-large-number-from-the-main-tape
+1000000 5ts 2{$ 5R1+3ts3tgp" "w}T 5tgp
+--- out
+1000001 1000001 1000000\c
+### threads-count-by-way-of-the-main-tape
+1{$ 300[7R3ts3tg1+7K1-:]$3tgp" "w}T 7Rp
+--- out
+299 300\c
+### threads-count-in-the-main-tape
+1{$ 300[3tg7K7R1+3ts1-:]$3tgp" "w}T 7Rp
+--- out
+300 299\c
+### threads-same-function-as-the-main-program
+'up{5tg+s} 1000000'up 2{$ 3'up 5tgp" "w}T 5tgp
+--- out
+3 3 1000000\c
+### threads-below-zero-on-one-tape
+100_1ts 2{$ 127 1ts1tgp" "w}T 1tgp" "w 100 1ts 2{$ 127_1ts1tgp" "w}T 1tgp
+--- out
+127 127 -100 -127 -127 100\c
+### threads-each-counts-from-the-start
+200{$ 100[9tg1+s1-:]$9tg5D}T 5tgp
+--- out
+20000\c
+### threads-clear-small-cells
+100000 1ts 2{$ 0[:o200+ts1+:100<]$250t20x 0 200[:tgr+z1+:300<]$p" "w}T 1tgp
+--- out
+3760 3760 100000\c
+### threads-small-cells-far-out
+1000000 1ts 2{$ 0[:100%o300000+ts1+:200000<]$0 300000[:tgr+z1+:500000<]$p" "w 7 1099511627776ts1099511627776tgp" "w}T 1tgp
+--- out
+9900000 7 9900000 7 1000000\c
+### threads-rows-of-two-sizes
+0[:1000*o1000+ts1+:500<]$ 2{0ts0[:1000+R100/o50/+128%o100+ts1+:500<]$0[:100+tg3*o2000+0tg500*+K1+:500<]$}T
+0 2000[:tgr+z1+:3000<]$p
+--- out
+190212\c
+### threads-sieve-in-pieces
+# Rounding up to a multiple is never below what it began with, so nothing is stored in cell 1.
+8{5000*1ts 2[::*1tg-:0<{$1tgo+1-o/o*1tg-}?[1o100+tso+:5000<]$1+:200<]$0 0[:100+tg!r+z1+:5000<]$0D}T0tg2-p
+--- out
+4203\c
+### threads-rounded-up-just-below-0
+2{7 1ts 50 2ts 9[2tgo+2-o/o*2tg-1ts1tgp" "w1-:3>]$}T
+--- out
+4 6 -1 4 0 2 4 6 -1 4 0 2 \c

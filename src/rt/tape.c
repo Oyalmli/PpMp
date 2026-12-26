@@ -16,13 +16,38 @@ PPMP_FN void tape_init(Tape *t) { memset(t, 0, sizeof *t); }
 #define SAMPLES 64
 #define SPREAD 2 /* a window grows if one in so many stretches is in use */
 
-PPMP_FN void tape_use_window(Tape *t) { t->nmax = PPMP_BELOW + WINDOW_MAX; }
+PPMP_FN void tape_use_window(Tape *t, int kind) {
+    t->nmax = PPMP_BELOW + WINDOW_MAX;
+#ifdef PPMP_CELLS_APART
+    t->cells = (uint8_t)kind;
+#else
+    (void)kind;
+#endif
+}
+
+/* Cells that lie together, as bytes. */
+static size_t cells_size(const Tape *t, uint64_t n) {
+    (void)t; /* without threads they are all of one kind */
+    return (size_t)n << CELLS_SHIFT(CELLS_OF(t));
+}
+static char *cells_at(const Tape *t, int64_t pos) { return (char *)t->cell0 + pos * (int64_t)cells_size(t, 1); }
+/* Are all of them 0? Every kind of cell has only zeros then. */
+static bool cells_are_zero(const Tape *t, int64_t pos, uint64_t n) {
+    const char *p = cells_at(t, pos);
+    size_t size = cells_size(t, n);
+    for (uint64_t word; size >= sizeof word; p += sizeof word, size -= sizeof word) {
+        memcpy(&word, p, sizeof word);
+        if (word) return false;
+    }
+    while (size && !*p) p++, size--;
+    return !size;
+}
 
 static bool window_open(Tape *t) {
     for (; t->nmax > PPMP_BELOW + PPMP_ABOVE; t->nmax = PPMP_BELOW + (t->nmax - PPMP_BELOW) / 2) {
-        Near *p = ppmp_reserve(t->nmax * sizeof *p);
+        char *p = ppmp_reserve(cells_size(t, t->nmax));
         if (!p) continue;
-        t->cell0 = p + PPMP_BELOW;
+        t->cell0 = p + cells_size(t, PPMP_BELOW);
         return true;
     }
     t->nmax = 0; /* this system does not want to, so do without */
@@ -39,7 +64,7 @@ static uint32_t window_size(uint64_t k) {
 /* Makes the window n cells long and moves the far cells there into it. */
 __attribute__((noinline)) PPMP_FN bool window_grow(Tape *t, uint32_t n) {
     if (n > t->nheld) {
-        size_t more = (size_t)(n - t->nheld) * sizeof(Near);
+        size_t more = cells_size(t, n - t->nheld);
         if (n > PPMP_BELOW + PPMP_SURE && !ppmp_mem_plenty(more)) return false;
         ppmp_mem_count(0, more);
         t->nheld = n;
@@ -50,7 +75,8 @@ __attribute__((noinline)) PPMP_FN bool window_grow(Tape *t, uint32_t n) {
     Row row;
     for (size_t at = 0; far_next(&t->far, &at, &row);) {
         if (!tape_in_window(t, row.first)) continue;
-        for (int i = 0; i < row.count; i++) t->cell0[row.first + i] = near_of(val_keep(row.cell[i]));
+        for (int i = 0; i < row.count; i++)
+            cell_store(t->cell0, row.first + i, near_of(val_keep(row.cell[i]), CELLS_OF(t)), CELLS_OF(t));
     }
     int64_t last = (int64_t)n - PPMP_BELOW - 1;
     far_clear(&t->far, -PPMP_BELOW, last);
@@ -74,8 +100,7 @@ static bool window_is_dense(const Tape *t) {
     for (uint64_t i = 0; i < SAMPLES; i++) {
         /* Not at even distances, since cells in use often are. */
         rnd = rnd * 0x5851f42d4c957f2dull + 1;
-        const Near *c = t->cell0 + half + i * part + ((rnd >> 32) % part & ~(uint64_t)7);
-        used += (c[0] | c[1] | c[2] | c[3] | c[4] | c[5] | c[6] | c[7]) != 0;
+        used += !cells_are_zero(t, (int64_t)(half + i * part + ((rnd >> 32) % part & ~(uint64_t)7)), 8);
     }
     return used >= SAMPLES / 4;
 }
@@ -131,11 +156,13 @@ PPMP_FN uint64_t tape_word_of(Val v) {
 }
 #endif
 
-/* Sets n cells to 0. */
-static void cells_clear(Near *c, uint64_t n) {
-#if PPMP_CELL_BITS < 64 || PPMP_WORDS
-    memset(c, 0, (size_t)n * sizeof *c);
-#else
+/* Sets the n cells from pos on to 0. */
+static void cells_clear(Tape *t, int64_t pos, uint64_t n) {
+    if (CELLS_OF(t) != CELLS_VAL) {
+        memset(cells_at(t, pos), 0, cells_size(t, n));
+        return;
+    }
+    Val *c = (Val *)t->cell0 + pos;
     for (; n >= 8; c += 8, n -= 8) {
         Val any = c[0] | c[1] | c[2] | c[3] | c[4] | c[5] | c[6] | c[7];
         if (!any) continue;
@@ -147,7 +174,6 @@ static void cells_clear(Near *c, uint64_t n) {
         val_drop(*c);
         *c = VAL_ZERO;
     }
-#endif
 }
 
 /* Clears the cells of the window that lie in first..last. */
@@ -156,20 +182,19 @@ static void window_clear(Tape *t, int64_t first, int64_t last) {
     if (first < -PPMP_BELOW) first = -PPMP_BELOW;
     if (last >= end) last = end - 1;
     if (first > last) return;
-    cells_clear(t->cell0 + first, (uint64_t)(last - first) + 1);
+    cells_clear(t, first, (uint64_t)(last - first) + 1);
 
     /* If nothing is left above either, make the window shorter. The next time
      * that all is cleared then costs no more than what is used until then.
      * Look no further than what clearing has cost already. */
     if (end - 1 - last > last - first) return;
-    for (int64_t i = last + 1; i < end; i++)
-        if (t->cell0[i]) return;
+    if (!cells_are_zero(t, last + 1, (uint64_t)(end - 1 - last))) return;
     t->nnear = window_size((uint64_t)first + PPMP_BELOW);
     if (t->nnear < t->nleast) t->nnear = t->nleast;
     uint32_t keep = t->nnear > PPMP_BELOW + PPMP_ABOVE ? t->nnear : PPMP_BELOW + PPMP_ABOVE;
     if (t->nheld > keep) {
-        size_t size = (size_t)(t->nheld - keep) * sizeof(Near);
-        ppmp_reserve_reset(t->cell0 - PPMP_BELOW + keep, size);
+        size_t size = cells_size(t, t->nheld - keep);
+        ppmp_reserve_reset(cells_at(t, (int64_t)keep - PPMP_BELOW), size);
         ppmp_mem_count(size, 0);
         t->nheld = keep;
     }
@@ -179,8 +204,8 @@ static void window_clear(Tape *t, int64_t first, int64_t last) {
 
 PPMP_IN void tape_set_far(Tape *t, int64_t pos, Val v) {
     if (!val_is_zero(v) && tape_reach(t, pos)) {
-        t->cell0[pos] = near_of(v);
         t->big |= !val_is_small(v);
+        cell_store(t->cell0, pos, near_of(v, CELLS_OF(t)), CELLS_OF(t));
     } else {
         far_set(&t->far, pos, v);
     }
@@ -198,7 +223,7 @@ PPMP_FN void tape_restart(Tape *t, int64_t first, int64_t last) {
     const int64_t end = (int64_t)t->nnear - PPMP_BELOW;
     if (first < -PPMP_BELOW) first = -PPMP_BELOW;
     if (last >= end) last = end - 1;
-    if (first <= last) cells_clear(t->cell0 + first, (uint64_t)(last - first) + 1);
+    if (first <= last) cells_clear(t, first, (uint64_t)(last - first) + 1);
     t->nnear = t->nleast;
     t->tries = t->wait = 0;
     t->big = false;
@@ -206,9 +231,9 @@ PPMP_FN void tape_restart(Tape *t, int64_t first, int64_t last) {
 
 PPMP_FN void tape_free(Tape *t) {
     if (t->cell0) {
-        cells_clear(t->cell0 - PPMP_BELOW, t->nnear);
-        ppmp_unreserve(t->cell0 - PPMP_BELOW, t->nmax * sizeof(Near));
-        ppmp_mem_count(t->nheld * sizeof(Near), 0);
+        cells_clear(t, -PPMP_BELOW, t->nnear);
+        ppmp_unreserve(cells_at(t, -PPMP_BELOW), cells_size(t, t->nmax));
+        ppmp_mem_count(cells_size(t, t->nheld), 0);
     }
     far_free(&t->far);
     tape_init(t);
