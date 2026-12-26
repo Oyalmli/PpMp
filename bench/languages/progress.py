@@ -14,7 +14,7 @@ The programs themselves are shown below the graphs, with the colors that the
 visualizer has. To add a version, commit it and add its commit to progress/versions.csv.
 
 It takes about five minutes: two rounds of everything, and more without the slow
-ones until --seconds have passed (default 240). Quick ones run five times a round.
+ones until --seconds have passed (default 240). Quick ones run twelve times a round.
 All answers must agree.
 """
 import argparse
@@ -40,7 +40,8 @@ ROOT = os.path.abspath(os.path.join(HERE, "../.."))
 PARTS = os.path.join(HERE, "progress")
 OUT = os.path.join(ROOT, "build/progress")
 SLOW = 400  # ms; what takes longer is timed twice
-QUICK = 30  # ms; what takes less varies most, and is timed five times in every round
+QUICK = 30  # ms; what takes less varies most, and is timed TURNS times in every round but the first
+TURNS = 12
 EXTRA = ["fib", "long"]
 PROGRAMS = {
     "floyd": ("Shortest paths", "Finds the shortest way between all pairs of 400 towns: 64 million small steps over one table."),
@@ -144,7 +145,7 @@ def measure(commands, words, seconds):
                 sys.exit(f"OTHER ANSWER THAN THE FIRST: {' '.join(command)}: {answers[command]}, not {right[program]}")
         best, rounds, start = {}, 0, time.monotonic()
         while rounds < 2 or time.monotonic() - start < seconds:
-            turns = [c for c in commands for _ in range(5 if best.get(c, SLOW) < QUICK else 1)]
+            turns = [c for c in commands for _ in range(TURNS if best.get(c, SLOW) < QUICK else 1)]
             for command in random.sample(turns, len(turns)):
                 if rounds < 2 or best[command] < SLOW:
                     best[command] = min(best.get(command, float("inf")), once(command)[0])
@@ -196,7 +197,7 @@ def write_page(tables, programs, rounds):
     logos = {l: logo(l.lower().replace("#", "sharp")) for l in LANGUAGES}
     versions, today = tables["versions"], datetime.date.today()
     options = "\n".join(f'          <option value="{p}">{PROGRAMS[p][0]}</option>' for p in programs)
-    page = fill(read(PARTS, "page.html"), LOGO=logos["PPMP"], LOGOS=json.dumps(logos), ROUNDS=str(rounds),
+    page = fill(read(PARTS, "page.html"), LOGO=logos["PPMP"], LOGOS=json.dumps(logos), ROUNDS=str(rounds), TURNS=str(1 + (rounds - 1) * TURNS),
                 FIRST=versions[0]["day"], LAST=versions[-1]["day"], MEASURED=f"{today.day} {today:%B %Y}",
                 OPTIONS=options, CODE_OPTIONS=options, CODE="\n".join(write_code(programs)),
                 ABOUT="\n".join(f'    <p class="gf-about" id="{p}"{" hidden" if p != programs[0] else ""}>{PROGRAMS[p][1]}</p>' for p in programs))

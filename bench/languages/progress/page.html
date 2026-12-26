@@ -118,12 +118,13 @@
 
   <details id="method"><summary>How this was measured</summary>
     <ul class="gf-list">
-      <li>Every version was built again from its commit. All of them were then timed in one go on the same Apple M3 Pro, on {{MEASURED}}. Each time is the best of {{ROUNDS}} runs, of about four times as many for programs that take less than 0.03 seconds, or of two for those that take more than 0.4 seconds. It includes starting up. The runs are in a new order each time. C, Rust and PPMP all start in about 2.5 ms, which is much of the time of the quickest programs.</li>
+      <li>Every version was built again from its commit. All of them were then timed in one go on the same Apple M3 Pro, on {{MEASURED}}. Each time is the best of {{ROUNDS}} runs, of {{TURNS}} for programs that take less than 0.03 seconds, or of two for those that take more than 0.4 seconds. It includes starting up. The runs are in a new order each time. C, Rust and PPMP all start in about 2.5 ms, which is much of the time of the quickest programs.</li>
       <li>Each version runs the program as it was written at that time. Most were first written on the evening of 22 December 2026, and the one that estimates pi on 25 December. The versions before that run this first form.</li>
       <li>Where the program was rewritten, the step does not come from PPMP alone.</li>
       <li>The other languages were timed the same day, with one thread and only what comes with the language. All programs give the same answers.</li>
       <li>Every language gets the methods that PPMP uses. When tuned, all of them sort by counting how often each value occurs, follow two Collatz numbers at a time, make four random numbers at a time to estimate pi, and update a table of towns by way of four towns at once. That last one is left out in Java, where it was slower, and in Python, which handles a whole row as one long number. Python also makes 1,024 random numbers at a time in that way.</li>
       <li>The version of 25 December keeps numbers of 64 bits as they are in its cells. That makes the program that estimates pi about 20 times as fast, and over 40 times when tuned. None of the other ten programs has such numbers, so little changes for them.</li>
+      <li>The two versions of 26 December are for other kinds of programs. The first makes hashes, tables kept in texts and sums modulo a number faster, and the second is for threads. Neither changes anything for the programs here.</li>
       <li>Recursion got so much faster because of fewer calls. PPMP puts copies of the function inside itself, and since 24 December it needs no tests there. The C compiler then sees that many of the calls ask for the same number, and makes them only once. That leaves about 350,000 of 330 million calls. PPMP does this by itself, with the same program as before, while the other languages make all of the calls.</li>
       <li>One difference is left in ordinary code: PPMP has no built-in sort, so it has a quicksort written by hand, where the others call their library.</li>
       <li>Ordinary code is how one would normally write it. Tuned code is written for speed. Recursion and very long numbers only have ordinary code.</li>
@@ -249,13 +250,16 @@ dash.draw('chart', (el) => {
   const now = line.at(-1), size = small ? 20 : 22, svg = draw('svg', {width: W, height: H, role: 'img', 'aria-label': `PPMP went from ${ms(line[0].ms)} with its first version to ${ms(now.ms)} now. The other languages: ${still.toSorted((a, b) => a.ms - b.ms).map((r) => `${r.language} ${ms(r.ms)}`).join(', ')}.`});
   const marks = [1, 10, 100, 1000, 10000].flatMap((v) => high / low < 60 ? [v, 2 * v, 5 * v] : [v]).filter((v) => v > low && v < high);
   for (const v of marks) svg.append(draw('line', {x1: left, x2: right, y1: y(v), y2: y(v), style: 'stroke:var(--cds-chart-grid)'}), draw('text', {x: left - 8, y: y(v) + 4, 'text-anchor': 'end'}, tick(v)));
-  const skip = (right - left) / versions.length < 24 ? 2 : 1;
+  const skip = Math.ceil(24 / (x(2) - x(1)));  // a number needs this many pixels
   let day = '';
   svg.append(draw('text', {x: left - 8, y: bottom + 20, 'text-anchor': 'end'}, 'Version'));
   for (const v of versions) {
     const n = +v.n;
     if ((versions.length - n) % skip === 0) svg.append(draw('text', {x: x(n), y: bottom + 20, 'text-anchor': 'middle'}, String(n)));
-    if (v.day !== day) svg.append(draw('text', {x: x(n) - 5, y: bottom + 40}, v.day.replace(/^(\d+ ...).*/, '$1')));  // as in 22 Dec
+    if (v.day !== day) {  // as in 22 Dec, or just 22 or nothing if the next day comes too soon for more
+      const next = versions.find((w) => +w.n > n && w.day !== v.day), room = next ? x(+next.n) - x(n) : 50;
+      if (room > 16) svg.append(draw('text', {x: x(n) - 5, y: bottom + 40}, v.day.replace(room < 50 ? / .*/ : /(?<=^\d+ ...).*/, '')));
+    }
     day = v.day;
   }
   const rows = [...still, {language: 'PPMP', ms: now.ms}].map((r) => ({...r, y: y(r.ms)}));

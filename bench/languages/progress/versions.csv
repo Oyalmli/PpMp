@@ -20,3 +20,5 @@ fd91f3c,Collatz and tuned sort written anew
 ee94f19,Faster threads and random numbers
 cc14888,"More room for the proofs, and quicker large products"
 2bd83ed,"Numbers of 64 bits, kept as they are in cells"
+b089ad6,"Faster hashes, tables kept in texts, and sums modulo a number"
+695fdd8,Cell sizes of their own for the main tape and those of threads
