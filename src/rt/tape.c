@@ -70,6 +70,7 @@ __attribute__((noinline)) PPMP_FN bool window_grow(Tape *t, uint32_t n) {
         t->nheld = n;
     }
     t->nnear = n;
+    if (t->stays) t->nleast = n;
     if (!t->far.nslots) return true;
     t->big = true; /* that is, one of the far cells may */
     Row row;

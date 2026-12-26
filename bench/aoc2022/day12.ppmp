@@ -1,0 +1,37 @@
+# The shortest way up a hill: to E from S, and from any lowest place.
+# Cells 0 up: heights, with places that are too low to go to around them.
+# Cells 1000000 up: steps to E, plus 1. Cells 2000000 up: the places to go on from.
+# Cell -1: the width. -2: S. -3: E. -4: the end of the places to go on from.
+# -5: this place. -6: the lowest that leads to it. -7: the steps there. -8: the second answer.
+
+'go{                          # step ->
+  5_tg+ :1000000+tg{$}{
+    :tg6_tg<{$}{
+      7_tg o1000000+ts
+      :4_tgts 4_tg1+s
+      tg"a"= 8_tg!&{ 7_tg1- 8_ts }?
+    };
+  };
+}
+
+c :l :1_ts t
+[
+  [
+    b
+    :10={ $0 }?
+    :"S"={ $"a" m:2_tst }?
+    :"E"={ $"z" m:3_tst }?
+    s^
+  :]$
+c:]$
+
+1 3_tg1000000+ts
+3_tg 2000000ts 2000001 4_ts
+2000000[
+  :tg 5_ts
+  5_tgtg1- 6_ts
+  5_tg1000000+tg1+ 7_ts
+  1'go 1_'go 1_tg'go 1_tg_'go
+1+ 2_tg1000000+tg!]$
+2_tg1000000+tg1- p10w
+8_tg p10w

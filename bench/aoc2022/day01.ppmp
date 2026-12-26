@@ -1,0 +1,11 @@
+# The largest sum of a group of numbers, and the sum of the three largest.
+# Cells 1 to 3 have the three largest sums.
+
+'keep{ 1t :g>{gzs}?^ :g>{gzs}?^ :g>{gzs}?$ }
+
+0[                            # the sum of this group
+  c:i{ r+z }                  # a number
+  { $z 'keep 0z };            # an empty line, or the end
+]$
+1tg p10w
+1tg 2tg+ 3tg+ p10w

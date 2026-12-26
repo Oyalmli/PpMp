@@ -1,0 +1,47 @@
+# Elves that spread out until nobody has to move.
+# Cells 0 up: the field, in rows of 256. Cells 70000 up: the elves. Cells 80000 up: where they want to go.
+# Cells 100000 up: the last round that a place was claimed, times 2, plus 1 if more than one elf did.
+# Cells 69000 up: north, south, west and east, then a step to the side of each.
+# Cell -1: the round. -2: has an elf moved? -3: the end of the elves. -4: an elf. -5: the place it looks at.
+# -6: a step to the side. -7 to -10: the lowest and highest x and y.
+
+256_ 69000ts 256 69001ts 1_ 69002ts 1 69003ts
+1 69004ts 1 69005ts 256 69006ts 256 69007ts
+70000 3_ts
+23130 c[
+  oz[ b"#"={ o:t1s 3_tgts 3_tg1+s }? z1+z :10=!]$$
+  256+
+c:]$$
+
+[
+  1_tg1+s 0 2_ts
+  70000[
+    0 o10000+ts
+    :tg:4_ts 257-t g 1jg| 1jg| 254jg| 2jg| 254jg| 1jg| 1jg| {
+      1_tg1-[                 # looks in four ways, and starts with another one each round
+        :4%69000+tg 4_tg+ 5_ts :4%69004+tg 6_ts
+        5_tgtg 5_tg6_tg+tg| 5_tg6_tg-tg| {
+          1+ :1_tg3+<
+        }{
+          $5_tg o10000+ts
+          5_tg100000+ :tg 1_tg2* :r>{}{1+}; zts
+          0 0
+        };
+      ]$
+    }?
+  1+:3_tg<]$
+  70000[
+    :10000+tg:{
+      :100000+tg 1_tg2*={ otgt0s :t1s ots 1 2_ts }{ $ };
+    }{$};
+  1+:3_tg<]$
+  1_tg10={
+    256 7_ts 0 8_ts 256 9_ts 0 10_ts
+    70000[
+      :tg256% :7_tg<{:7_ts}? :8_tg>{:8_ts}? $
+      :tg256/ :9_tg<{:9_ts}? :10_tg>{:10_ts}? $
+    1+:3_tg<]$
+    8_tg7_tg-1+ 10_tg9_tg-1+* 3_tg70000-- p10w
+  }?
+2_tg]
+1_tg p10w

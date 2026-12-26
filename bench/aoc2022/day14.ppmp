@@ -1,0 +1,38 @@
+# Sand that falls on ledges: until the first grain misses them all, and until it is full.
+# Cell 1000y + x: 0 is empty, 1 is rock or sand, and 2 is the floor.
+# Cell -1: the start of the first row without rock. -2: the first answer, or -1.
+# -3 and -4: the place where a line began, and where it ends.
+
+'point{                       # text -> rest, with the place in cell -4
+  ","k i$ 4_ts
+  32k i$ 1000*
+  :4_tg+s
+  1000+ :1_tg>{ 1_ts }{ $ };
+}
+
+'line{                        # rock from the place in cell -3 to the one in -4
+  4_tg 3_tg oo-               # to, from, how far
+  :1000%{ 0>{1}{1_}; }{ 0>{1000}{1000_}; };
+  zt                          # to, step
+  [ :j1s om=! ]$$
+}
+
+'fill{                        # the grains so far -> with those that end here and below
+  1000j g:!{ $'fill }{
+    2={ m 2_tg0<{ o2_ts }?t }?
+  };
+  v  g!{ 'fill }?
+  ^^ g!{ 'fill }?
+  1001_j 1s 1+
+}
+
+1_2_ts
+c[
+  'point 4_tg :3_ts t1s
+  :{ [                        # "-> 496,6"
+    3h$ 'point 'line 4_tg3_ts
+  :] }?$
+c:]$
+1_tg1000+ t 1000[2s^1-:]$     # the floor
+500t 0'fill
+2_tg p10w p10w

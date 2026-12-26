@@ -37,6 +37,16 @@
  * itself a compiler may well do the opposite. */
 #define PPMP_HOT static inline __attribute__((always_inline))
 #define PPMP_RARE __attribute__((noinline, cold)) PPMP_FN
+/* A function that is called rarely can leave most registers as they are, so that fast code
+ * around the call does not have to keep its values elsewhere. */
+#if defined(__has_attribute) && (defined(__aarch64__) || defined(__x86_64__))
+#if __has_attribute(preserve_most)
+#define PPMP_KEEPS __attribute__((preserve_most))
+#endif
+#endif
+#ifndef PPMP_KEEPS
+#define PPMP_KEEPS
+#endif
 /* For operations that compiled programs have only where they look rarely used.
  * Put right there they would be made small instead of fast. */
 #define PPMP_LONG __attribute__((noinline)) PPMP_FN
@@ -129,7 +139,7 @@ typedef struct Big {
 #define VAL_ZERO ((Val)0)
 #define VAL_ONE ((Val)2)
 
-__attribute__((noinline)) PPMP_FN void ppmp_big_free(Big *b);
+__attribute__((noinline)) PPMP_KEEPS PPMP_FN void ppmp_big_free(Big *b);
 
 PPMP_HOT bool val_is_small(Val v) { return (v & 1) == 0; }
 PPMP_HOT int64_t val_small(Val v) { return (int64_t)v >> 1; }
@@ -411,6 +421,7 @@ typedef struct Tape {
     uint32_t nmax;  /* what nnear may become; 0 for a tape without a window */
     uint32_t nheld; /* the cells that memory is counted for, at least nnear */
     uint32_t nleast; /* nnear does not get below this again */
+    bool stays;      /* it never gets smaller at all */
     uint32_t tries, wait; /* see tape_reach */
     bool big;       /* some cell of the window may hold a large value */
 #ifdef PPMP_CELLS_APART
@@ -426,6 +437,9 @@ typedef struct Tape {
  * how many of them it will use. That takes no memory until they are used, but a
  * page for each cell if they are far apart, so 16 MB in the worst case. */
 #define PPMP_WORTH (1u << 21)
+/* One that has all cells of most programs that nobody knows the cells of. It costs up to 32 MB
+ * and a millisecond, if every page of it gets used. */
+#define PPMP_ROOM (1u << 22)
 
 PPMP_FN void tape_init(Tape *t);
 PPMP_FN void tape_free(Tape *t);

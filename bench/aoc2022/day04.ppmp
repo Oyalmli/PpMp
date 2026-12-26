@@ -1,0 +1,9 @@
+# Pairs of ranges: where one holds the other, and where they overlap.
+# Cells 1 and 2: the answers. Cells 3 to 6: the ranges a-b,c-d.
+
+c[
+  "-"k i$ 3ts  ","k i$ 4ts  "-"k i$ 5ts  i$ 6ts
+  3tg5tg- 4tg6tg- * 1< 1tg+s
+  3tg6tg> 5tg4tg> |! 2tg+s
+c:]$
+1tg p10w 2tg p10w

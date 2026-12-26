@@ -1,0 +1,26 @@
+# Moves crates between stacks, one by one or many at once.
+# A stack is a text with its top first: cells 1 to 9 for part 1, 11 to 19 for part 2.
+
+'back{ 0z[ b rza z :]$ }      # turns a text around
+
+c[                            # the drawing, from its top row down
+  1t[
+    b$ b                      # the letter in this column
+    : " "={$}{ gz,s }; ^
+    2h$                       # goes to the next column
+  m10<]$
+c:256/256%"1"=!]$
+1t[ g 10j s 9_j m10<]
+c$
+
+c[                            # "move n from a to b"
+  5h$ 32k i$ 21ts
+  5h$ 32k i$ 22ts
+  3h$ i$ 23ts
+  22tg tg 21tgh               # what stays, and what moves
+  'back 23tg tg, s 22tg ts
+  22tg10+ tg 21tgh
+  23tg10+ tg, s 22tg10+ ts
+c:]$
+1t[ g256%w ^ m10<] 10w
+11t[ g256%w ^ m20<] 10w

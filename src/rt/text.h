@@ -53,8 +53,13 @@ PPMP_HOT bool t_take(Text t) { /* is it not 0? */
     return t.n != 0;
 }
 
+PPMP_HOT uint64_t t_eight(const uint8_t *p) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    return w;
+}
 /* Up to 8 bytes as a number. */
-PPMP_HOT uint64_t t_load(const uint8_t *p, uint64_t n) {
+PPMP_HOT uint64_t t_load_exact(const uint8_t *p, uint64_t n) {
     if (n >= 4) {
         uint32_t lo, hi;
         memcpy(&lo, p, 4);
@@ -63,10 +68,29 @@ PPMP_HOT uint64_t t_load(const uint8_t *p, uint64_t n) {
     }
     return n ? p[0] | (uint64_t)p[n / 2] << n / 2 * 8 | (uint64_t)p[n - 1] << (n - 1) * 8 : 0;
 }
-PPMP_HOT uint64_t t_eight(const uint8_t *p) {
-    uint64_t w;
-    memcpy(&w, p, 8);
-    return w;
+/* The same without a branch on how many there are, for 1 to 8 bytes and with anything after
+ * them. All of the page that a byte is in can be read. The C compiler must not see that this
+ * may be more than the text has. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define T_EXACT 1
+#endif
+#endif
+#if !defined(T_EXACT) && defined(__GNUC__) && !defined(__wasm__)
+#define T_CAN_READ_ON(p) PPMP_USUAL(((uintptr_t)(p) & 4095) <= 4096 - 8)
+#define T_HIDE(p) __asm__("" : "+r"(p))
+#else
+#define T_CAN_READ_ON(p) false
+#define T_HIDE(p) ((void)0)
+#endif
+PPMP_HOT uint64_t t_near(const uint8_t *p, uint64_t n) {
+    if (!T_CAN_READ_ON(p)) return t_load_exact(p, n);
+    T_HIDE(p);
+    return t_eight(p);
+}
+PPMP_HOT uint64_t t_load(const uint8_t *p, uint64_t n) {
+    if (__builtin_constant_p(n)) return t_load_exact(p, n);
+    return n ? t_near(p, n) & ~(uint64_t)0 >> (64 - n * 8) : 0;
 }
 
 /* As a small number. */
@@ -142,14 +166,37 @@ PPMP_FN Text t_own(Text t) {
     return t_of(val_from_bytes(t.p, (size_t)t.n));
 }
 
+/* The place of the first newline, or have. Most lines are short, and without a branch on how
+ * short they are. */
+PPMP_HOT uint64_t t_newline(const uint8_t *p, uint64_t have) {
+    uint64_t skip = 0;
+#if defined(__aarch64__) && defined(__clang__)
+    if (PPMP_USUAL(have >= 16)) {
+        typedef uint8_t Bytes __attribute__((vector_size(16)));
+        typedef uint16_t Pairs __attribute__((vector_size(16)));
+        typedef uint8_t Halves __attribute__((vector_size(8)));
+        Bytes b;
+        memcpy(&b, p, 16);
+        const Halves h = __builtin_convertvector((Pairs)(b == '\n') >> 4, Halves); /* 4 bits of each byte */
+        uint64_t found;
+        memcpy(&found, &h, 8);
+        if (PPMP_USUAL(found != 0)) return (uint64_t)__builtin_ctzll(found) / 4;
+        skip = 16;
+    }
+#endif
+    const uint8_t *nl = have > skip ? memchr(p + skip, '\n', (size_t)(have - skip)) : NULL;
+    return nl ? (uint64_t)(nl - p) : have;
+}
 /* The next line, if all of it is in the buffer. */
 PPMP_HOT bool t_line(Text *out) {
     if (R.in_scan) return false;
     const uint8_t *p = R.in + R.in_pos;
-    size_t have = R.in_len - R.in_pos;
-    const uint8_t *nl = have ? memchr(p, '\n', have) : NULL;
-    if (!nl) return false;
-    *out = t_const(p, (uint64_t)(nl - p) + 1);
+    const uint64_t have = R.in_len - R.in_pos, n = t_newline(p, have);
+    if (n == have) return false;
+#ifdef __clang__
+    __builtin_assume(p != NULL && p[n] == '\n');
+#endif
+    *out = t_const(p, n + 1);
     R.in_pos += out->n;
     return true;
 }
@@ -197,7 +244,7 @@ PPMP_HOT bool t_first(Text t, Text *rest, Val *c) {
  * of two need. */
 PPMP_HOT Val t_low(Text t, uint64_t mask) {
     if (!t.p) return val_of_small((int64_t)((uint64_t)val_small(t.n) & mask));
-    const uint64_t w = PPMP_USUAL(t.n >= 8) ? t_eight(t.p) : t_load(t.p, t.n);
+    const uint64_t w = mask < 256 ? (t.n ? *t.p : 0) : PPMP_USUAL(t.n >= 8) ? t_eight(t.p) : t_load(t.p, t.n);
     val_drop(t.own);
     return val_of_small((int64_t)(w & mask));
 }
@@ -274,7 +321,7 @@ PPMP_HOT bool t_cut(Text t, Val n, Text *rest, Text *first) {
 }
 
 /* Reads a text as a number. The slow version does long numbers. */
-__attribute__((noinline)) PPMP_FN bool t_to_int(const uint8_t *p, uint64_t len, Val own, Val *n, Val *ok) {
+__attribute__((noinline)) PPMP_FN bool t_to_int_any(const uint8_t *p, uint64_t len, Val own, Val *n, Val *ok) {
     uint8_t bytes[8];
     if (!p) { /* a small one */
         if ((int64_t)len < 0) return false;
@@ -297,6 +344,37 @@ __attribute__((noinline)) PPMP_FN bool t_to_int(const uint8_t *p, uint64_t len, 
     val_drop(own);
     *n = good ? val_of_small(neg ? -(int64_t)sum : (int64_t)sum) : VAL_ZERO;
     *ok = good ? VAL_ONE : VAL_ZERO;
+    return true;
+}
+/* Most have up to 8 characters, with nothing but a newline after them. This has no branch on
+ * how many digits there are, as in read_digits. */
+PPMP_HOT bool t_to_int(const uint8_t *p, uint64_t len, Val own, Val *n, Val *ok) {
+    uint64_t w, k = len;
+    if (p) {
+        k -= len && p[len - 1] == '\n';
+        if (k == 0) { /* an empty line */
+            val_drop(own);
+            *n = *ok = VAL_ZERO;
+            return true;
+        }
+        if (RARELY(k > 8)) return t_to_int_any(p, len, own, n, ok);
+        w = t_near(p, k);
+    } else {
+        if (RARELY((int64_t)len <= 0)) return t_to_int_any(p, len, own, n, ok);
+        w = len >> 1;
+        k = (uint64_t)f_bytes(len);
+    }
+    const uint64_t neg = (uint8_t)w == '-';
+    w >>= neg * 8;
+    k -= neg; /* if that leaves none, it finds a byte that is not a digit */
+    w = (w ^ EVERY_BYTE('0')) << (-k * 8 & 63);
+    if (RARELY(((w + EVERY_BYTE(6)) | w) & EVERY_BYTE(0xf0))) return t_to_int_any(p, len, own, n, ok);
+    w = (w * 10 + (w >> 8)) & 0x00ff00ff00ff00ffull;
+    w = (w * 100 + (w >> 16)) & 0x0000ffff0000ffffull;
+    w = (w * 10000 + (w >> 32)) & 0xffffffffull;
+    val_drop(own);
+    *n = val_of_small(neg ? -(int64_t)w : (int64_t)w);
+    *ok = VAL_ONE;
     return true;
 }
 

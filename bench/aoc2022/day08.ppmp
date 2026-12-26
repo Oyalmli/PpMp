@@ -1,0 +1,33 @@
+# Trees: how many can be seen from outside, and the best view from one.
+# The field is in cells 0 up, with an edge around it that is higher than every tree.
+# Cell -1: its width. -2: its size. -3 and -4: the answers.
+# Cell -5: the place of this tree. -6: its view. -7: can it be seen?
+
+'edge{ [ 10s^ 1-:]$ }
+
+'look{                        # step ->
+  5_tgt g 0[                  # step, tree, how far
+    1+ r:j rr                 # goes on while the trees are lower
+    og>
+  ]
+  g10={ 1- 1 7_ts }?
+  6_tg*s $$
+}
+
+c:l1+ 1_ts
+1_tg 0t'edge
+[
+  10s^
+  [ b :10={}{48-}; s^ :]$     # the newline becomes the edge on the right
+c:]$
+m1_tg zt'edge m2_ts
+
+1_tg[
+  :tg10<{
+    :5_ts 1 6_ts 0 7_ts
+    1'look 1_'look 1_tg'look 1_tg_'look
+    7_tg 3_tg+s
+    6_tg 4_tg oo<{z$}{$}; 4_ts
+  }?
+1+ :2_tg<]$
+3_tg p10w 4_tg p10w

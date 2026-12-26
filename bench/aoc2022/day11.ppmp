@@ -1,0 +1,43 @@
+# Monkeys that throw items. Each item goes its own way, so they take turns one by one.
+# Monkey k has cells 10k up: a factor (0 for a square), what to add, the divisor,
+# where an item goes that can be divided, and one that cannot, and how many it saw.
+# Cell -1: the product of the divisors. -2: how many monkeys. -3: the end of the items.
+# -4: the rounds left for an item. -5: does worry become less? -6: the rounds to play.
+# Cells 1000 up: the items, each as its monkey and its worry.
+
+'turn{                        # monkey worry -> monkey worry
+  o10*t 5jg1+s 5_j            # the monkey sees the item
+  g:{ *^g+ }{ $:* };          # and it grows
+  5_tg{ 3/ }{ 1_tg% };
+  o10*2+t :g%{^^}{^}; g       # monkey, worry, the next monkey
+  ro> 4_tgz-s                 # going back to an earlier one takes a round
+  z
+}
+
+'play{                        # rounds, less worry? -> the product of the two highest counts
+  5_ts 6_ts
+  1000[
+    6_tg4_ts :tg o1+tg ['turn 4_tg]$$
+  2+ :3_tg<]$
+  0 7_ts 0 8_ts 0[
+    :10*5+t g0s
+    :7_tg>{ g8_ts 7_ts }{ :8_tg>{8_ts}{$}; };
+  1+ :2_tg<]$
+  7_tg 8_tg*
+}
+
+1 1_ts 1000 3_ts
+[
+  c$
+  c18h$ [                     # "  Starting items: "
+    ","k i$ 2_tg 3_tgts ^s
+    3_tg2+s
+  :]$
+  2_tg10*t
+  c23h$ 2h "* "={ i$s^0s^ }{ 1s^i$s^ };
+  c21h$i$ :1_tg*s 2_tg10*2+ts ^
+  c29h$i$ s^ c30h$i$ s
+  2_tg1+s
+c]
+20 1'play p10w
+10000 0'play p10w

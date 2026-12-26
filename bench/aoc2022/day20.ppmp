@@ -1,0 +1,31 @@
+# Moves each number in a circle as far as it says, in a list that is kept in order.
+# Cells 0 up: the list, with the number of each number. Cells 10000 up: the numbers.
+# Cell -1: one less than how many there are. -2: how many there are.
+
+'mix{                         # rounds ->
+  0[::ts1+:2_tg<]$
+  [
+    0[
+      1_t[^:g=!]m             # where it is
+      o10000+tg o+ 1_tg%      # and where it goes
+      oo<{
+        ot:r- [^gvs^1-:]$     # those between move one place down
+      }{
+        ot:rz- :{[vg^sv1-:]}?$                   # or up
+      };
+      t:s
+    1+:2_tg<]$
+  1-:]$
+}
+
+'at{ 2_tg%tg 10000+tg }       # place in the circle -> number
+'answer{
+  1_[1+ :'at]                 # where 0 is
+  :1000+'at o2000+'at+ z3000+'at+ p10w
+}
+
+c[ i$ 2_tg10000+ts 2_tg1+s c:]$
+2_tg1- 1_ts
+1'mix 'answer
+0[ :10000+tg 811589153*s 1+:2_tg<]$
+10'mix 'answer

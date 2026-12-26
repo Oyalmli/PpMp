@@ -1,0 +1,60 @@
+# Sensors that cover squares on their tips, and the one place that they leave out.
+# Cells 100 up: the sensors, each as x, y and its reach, all twice as large,
+# and from where to where it covers the row of part 1.
+# Cells -1 to -5: a sensor, its beacon and its reach. -6: the end of the sensors.
+# -7: beacons in the row. -8 to -10: how far the row is covered, the next place that is, and the place now.
+# -11 to -13: the middle of a square, and how much of a sensor's reach its corners need.
+# Cells 10000 up: the squares that are being divided, each as x, y and size.
+
+'abs{ :0<{_}? }
+'number{ z"="k$ zk i$ }       # text c -> rest, and the number between "=" and c
+
+'row{                         # -> how many places the sensors cover
+  0 1000000000_ [
+    :8_ts 10_ts 1000000000 9_ts
+    100[
+      :4+tg :10_tg<{$}{
+        o3+tg :10_tg>{
+          :9_tg<{9_ts}{$}; $
+        }{
+          $1+ :8_tg>{8_ts}{$};
+        };
+      };
+    5+ :6_tg<]$
+    8_tg10_tg- +
+    8_tg:10_tg={$9_tg}?       # goes on from here
+  :1000000000=!]$
+}
+
+'left{                        # x y size -> the place left out in this square, as 4000000x + y, or -1
+  2jsvsvs m
+  :tg4000000> o1+tg4000000>|{ t1_ }{
+    :tg2*   o2+tg+1- 11_ts
+    :1+tg2* o2+tg+1- 12_ts
+    :2+tg2*3- 13_ts
+    100[
+      :tg11_tg-'abs o1+tg12_tg-'abs+ o2+tg13_tg- <{ $0 0 }{ 5+ :6_tg< };
+    ]
+    zt{                       # no sensor covers it all
+      ^^g1={ vg vg4000000*+ }{
+        g2/s^
+        0 0'part :0<{ $1 0'part :0<{ $0 1'part :0<{ $1 1'part }? }? }?
+        3_j
+      };
+    }{1_};
+  };
+}
+'part{ vg*vg+ z^g*vvg+ z^^g^ 'left }           # right? down? -> as 'left, for a quarter
+
+100 6_ts
+c[
+  ","'number 1_ts ":"'number 2_ts ","'number 3_ts 10'number 4_ts $
+  3_tg1_tg-'abs 4_tg2_tg-'abs+ 5_ts
+  5_tg 2_tg2000000-'abs- :0<{ $3000000000_ }?
+  :1_tg+ z1_tgz-
+  5_tg2* 2_tg2* 1_tg2* 6_tgt s^s^s^s^s
+  6_tg5+s
+  4_tg2000000= 3_tgG!&{ 1 3_tgS 7_tg1+s }?
+c:]$
+'row 7_tg- p10w
+10000t 0 0 4194304'left p10w

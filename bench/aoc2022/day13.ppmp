@@ -1,0 +1,51 @@
+# Compares lists of lists, without taking them apart first.
+# Cells -1 and -2: where to read in the first list, and in the second.
+# Cell -3: the pair. -4: the first answer. -5 and -6: how many come before the dividers.
+# Cells 10 up: "[[2]]". Cells 20 up: "[[6]]". Cells 100 up: a pair of lists.
+
+'a{ 1_tgtg }  'nexta{ 1_tg1+s }
+'b{ 2_tgtg }  'nextb{ 2_tg1+s }
+
+# -> below 0 if the first comes before the second. If they are the same, both are passed.
+'order{
+  'a"["={
+    'b"["={
+      'nexta 'nextb 0
+      [                       # the order so far, which is 0
+        'a"]"= 'b"]"=|{
+          'a'b={ 'nexta 'nextb }{ $ 'a"]"={1_}{1}; }; 0
+        }{
+          $'order :{0}{ 'a","={'nexta}? 'b","={'nextb}? 1 };
+        };
+      ]
+    }{
+      'nexta                  # a number is like a list of one
+      'a"]"={1_}{ 'order :!{ $ 'a"]"={'nexta 0}{1}; }? };
+    };
+  }{
+    'b"["={
+      'nextb
+      'b"]"={1}{ 'order :!{ $ 'b"]"={'nextb 0}{1_}; }? };
+    }{
+      0[ 10*'a 48-+ 'nexta 'a:47>z58<& ]
+      0[ 10*'b 48-+ 'nextb 'b:47>z58<& ]
+      -
+    };
+  };
+}
+
+'before{ 2_ts 1_ts 'order 0< }                 # place place -> 1 or 0
+'dividers{ :10'before 5_tg+s 20'before 6_tg+s }  # place ->
+
+10t "[[2]]"[bs^:]$ 1 5_ts
+20t "[[6]]"[bs^:]$ 2 6_ts
+c[
+  3_tg1+s
+  100t [bs^:]$ m              # where the second begins
+  c [bs^:]$
+  100o'before { 3_tg 4_tg+s }?
+  'dividers 100'dividers
+  c$
+c:]$
+4_tg p10w
+5_tg 6_tg* p10w

@@ -1,0 +1,45 @@
+# Rocks that fall into a chamber of width 7, which repeats itself after a while.
+# Four rows of a rock, or of the chamber, are one number, with the lowest row in the lowest byte.
+# Cell -1: the jets, as a text. -2: the first empty row. -3: have the jets just started again?
+# -4: how many rocks. -5: the rows that are skipped. -6: the answer to part 1. -7: the floor.
+# -8 to -10: a rock, its row, and the rows of the chamber where it is. -11: the rocks before it.
+# Cells 10 to 14: the rocks. Cells 100 up: the rock number and the top for each jet and kind of rock.
+# After those: the chamber.
+
+'repeat{                      # jets -> jets, and skips all that would be the same again
+  :l5* 11_tg5%+ 2*100+
+  :tg :11_tg2022>*{
+    11_tgz- 4_tg11_tg-o/      # the length of the cycle, and how often it fits
+    :r* 4_tgz-s
+    o1+tg 2_tgz-* 5_ts
+  }{$};
+  11_tgots 2_tgz1+ts
+}
+
+'fall{                        # jets -> jets, with the rock where it stops
+  2_tg3+9_ts 0 10_ts
+  [
+    b"<"={ 8_tg:0x40404040&!{2*}? }{ 8_tg:0x01010101&!{2/}? };
+    :10_tg&{$}{8_ts};         # is there room at that side?
+    :!{ $1_tg 1 3_ts }?
+    10_tg256* 0xffffffff& 9_tg1-tg|              # the rows below
+    :8_tg&{ $0 }{ 10_ts 9_tg1-s 1 };
+  ]
+  8_tg[ 9_tgt:256%g|s 9_tg1+s 256/:]$
+  9_tg:2_tg>{2_ts}{$};
+}
+
+0x1e 10ts 0x081c08 11ts 0x04041c 12ts 0x10101010 13ts 0x1818 14ts
+c 10kz$ :1_ts l1+10*100+ :7_ts :t255s 1+2_ts
+1000000000000 4_ts
+1_tg [
+  11_tg2022={ 2_tg7_tg-1- 6_ts }?
+  3_tg{ 5_tg!{ 'repeat }? 0 3_ts }?
+  11_tg4_tg<{
+    11_tg5%10+tg 8_ts
+    'fall
+    11_tg1+s 1
+  }{0};
+]$
+6_tg p10w
+2_tg7_tg-1- 5_tg+ p10w

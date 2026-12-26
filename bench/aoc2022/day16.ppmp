@@ -1,0 +1,60 @@
+# Valves to open in time, alone and with help.
+# Cells 0 up: the number of a valve, under its name. Cells 30000 up: its rate.
+# Cells 31000 up: the valves that are worth opening. Cells 40000 up: the ways, 80 for each valve.
+# Cells 100000 up: the most that can come out of each set of valves.
+# Cell -1: how many valves. -2: the end of those worth opening. -6: how many sets there are of these.
+# -10 to -13: where we are, the minutes left, the valves that are open, and what they let out.
+# -3 and -4: valves on the way. -14 and -15: a valve to open, and its bit.
+
+'id{ :tg!{ 1_tg1+:s ots }?tg }                 # name -> number
+'max{ oo<{z$}{$}; }
+
+'open{                        # tries every order in which valves can still be opened from here
+  13_tg 12_tg100000+t :g>{s}{$};
+  1 31000[                    # a bit, and where to look
+    o12_tg&!{
+      o15_ts :14_ts
+      11_tg 14_tgtg 10_tg80*+40000+tg -1-      # the minutes that would be left
+      :0>{
+        10_tg 11_tg r :11_ts                   # goes there, and keeps where it was
+        14_tgtg :10_ts 30000+tg*               # what this one lets out
+        :13_tg+s 15_tg12_tg+s
+        'open
+        13_tgz-s 11_ts 10_ts o12_tgz-s
+      }{$};
+    }?
+    z2*z 1+ :2_tg<
+  ]$$
+}
+
+31000 2_ts 1 6_ts
+40000t 6400[99s^1-:]$ 0[ :81*40000+t0s 1+:80<]$
+c[
+  6h$ 2h'id 3_ts              # "Valve AA has flow rate=0; tunnels lead to valves BB, CC"
+  "="k$ ";"k i$ :{
+    3_tg30000+ts 3_tg 2_tgts 2_tg1+s 6_tg2*s
+  }{$};
+  5[z32k$z1-:]$
+  [ 2h'id 3_tg80*+40000+t1s 2h$ :]$
+c:]$
+
+1[ 3_ts
+  1[ 4_ts
+    4_tg80*3_tg+40000+tg      # from valve -4 to valve -3
+    1[
+      oo3_tg80*+40000+tg+ o4_tg80*+40000+t :g<{s}{$};
+    1+ :1_tg>!]$$
+  4_tg1+ :1_tg>!]$
+3_tg1+ :1_tg>!]$
+
+"AA"tg 10_ts
+30 11_ts 'open
+0 0[ z o100000+tg'max o100000+t0s z 1+ :6_tg<]$ p10w
+
+26 11_ts 'open
+1[                            # the most from these valves or some of them
+  0[ oo&{ ooz-100000+tg o100000+t :g>{s}{$}; }? 1+ :6_tg<]$
+2* :6_tg<]$
+0 0[
+  :6_tgz-1-100000+tg o100000+tg+ r'max z
+1+ :6_tg<]$ p10w

@@ -1,0 +1,38 @@
+# Monkeys that calculate, and the number that one of them must shout.
+# Each monkey has five cells: its number, the two it waits for, what it does with them,
+# and the one that waits for it, or -1 if it needs the human.
+# Cell -1: a monkey. -2 and -3: the two it waits for. -4: what it does.
+
+'id{                          # name -> cell
+  :256%26* o256/256%+26* o65536/256%+26* z16777216/+ 1773063- 5*100+
+}
+
+'value{                       # monkey -> number
+  :3+tg!{tg}{
+    ::1+tg4+ts ::2+tg4+ts
+    :1+tg'value o2+tg'value
+    r1_ts 1_tg3+tg
+    :"+"={$+}{ :"-"={$-}{ "*"={*}{/}; }; };
+    :1_tgts
+  };
+}
+
+c[
+  4h'id 1_ts 2h$              # "root: "
+  :256%"a"<{ 10ki$z$ 1_tgts }{                 # a number
+    4h'id z b$b z b$ 4h'id z$                  # or "pppw + sjmn"
+    1_tgt 2js ^s 2_js
+  };
+c:]$
+"root"'id'value p10w
+
+"humn"'id[ :4+tg 1_s z$ :"root"'id=!]$         # those that need the human
+"-" "root"'id 3+ts
+0 "root"'id[                  # what it must be, and which monkey
+  1_ts 1_tg1+tg 2_ts 1_tg2+tg 3_ts 1_tg3+tg 4_ts
+  2_tg4+tg0<{
+    3_tgtg 4_tg:"+"={$-}{ :"-"={$+}{ "*"={/}{*}; }; }; 2_tg
+  }{
+    2_tgtg 4_tg:"+"={$-}{ :"-"={$z-}{ "*"={/}{z/}; }; }; 3_tg
+  };
+:"humn"'id=!]$ p10w

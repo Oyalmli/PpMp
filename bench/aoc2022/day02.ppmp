@@ -1,0 +1,9 @@
+# Rock, paper, scissors: the second letter is what to play, or how it must end.
+
+0 0 c[                        # both scores, and a line
+  :256%"A"- z65536/256%"X"-   # a and x, from 0 to 2
+  ooz-1+3%3* o+1+             # the points if x is what to play
+  rr :3* rr+2+3%+1+           # and if it is how it ends
+  r+ rr+ z                  # add them to the scores
+c:]$
+z p10w p10w

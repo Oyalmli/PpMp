@@ -88,6 +88,7 @@ typedef struct {
     bool checked; /* the pass has looked at a position that has no even steps */
     bool small;   /* and at what the cell held, which is not large */
     bool inside;  /* src/ranges.c has shown that all passes find it in the window */
+    bool tested;  /* it may be a cell that the program counts on not to get to this way */
     bool main;    /* it is on the main tape, and a thread runs the loop */
 } Place;
 
@@ -414,11 +415,12 @@ static int find_place(Sweep *s, int pos, uint32_t at) {
     for (int i = 0; i < s->nplaces; i++)
         if (s->places[i].pos == pos && s->places[i].main == main) {
             s->places[i].inside |= inside;
+            s->places[i].tested |= ranges_tested(known_ranges, at);
             return i;
         }
     if (s->nplaces == MAX_PLACES) return fail(s);
     Place *place = &s->places[s->nplaces];
-    *place = (Place){.pos = pos, .state = -1, .step = -1, .value = -1, .first_set = -1, .last_get = -1, .at = at, .inside = inside, .main = main};
+    *place = (Place){.pos = pos, .state = -1, .step = -1, .value = -1, .first_set = -1, .last_get = -1, .at = at, .inside = inside, .tested = ranges_tested(known_ranges, at), .main = main};
     s->known[s->nplaces] = -1;
     if (is_same(s, pos)) {
         State *state = &s->states[s->nstates];
@@ -474,9 +476,16 @@ static int load(Sweep *s, int i, uint32_t at) {
 }
 static int get_from(Sweep *s, Pass *pass, int pos, uint32_t at) {
     int64_t n;
-    if (known_ranges && ranges_always(known_ranges, at, &n)) return number(s, n);
+    const bool always = known_ranges && ranges_always(known_ranges, at, &n);
+    if (always && !ranges_tested(known_ranges, at)) return number(s, n);
     int i = find_place(s, pos, at);
     if (s->failed) return 0;
+    if (always) {
+        /* That is only so if this is none of the cells that are set apart, which has to
+         * be tested where the place is. */
+        if (s->ordered) look_at(s, i);
+        return number(s, n);
+    }
     if (s->ordered) return on_path(s, look_at(s, i));
     Place *place = &s->places[i];
     place->last_get = s->time;
@@ -1527,6 +1536,7 @@ static void write_start(Sweep *s, const Until *until) {
             const OwnName own = own_cell(s, state->place);
             Name pos = compute(s, 1, 'a', s->places[state->place].pos);
             line(s, 1, "const int64_t p%d = %s >> 1;", state->place, pos.s);
+            if (s->places[state->place].tested) line(s, 1, "if (on_own(p%d)) return w_none(wait);", state->place);
             if (own.s[0]) line(s, 1, "const int64_t s%d = (int64_t)%s;", i, own.s);
             else if (s->places[state->place].main) line(s, 1, "if (!tape_in_window(u_main, p%d)) return w_none(wait);\n    const int64_t s%d = (int64_t)near_val(main0[p%d]);", state->place, i, state->place);
             else line(s, 1, "const int64_t s%d = (int64_t)tape_look(&R.tape, p%d);", i, state->place);
@@ -1582,6 +1592,7 @@ static void write_start(Sweep *s, const Until *until) {
         } else {
             line(s, 1, "n = w_inside%s(p%d, d%d, n);", place->main ? "_main" : "", i, i);
         }
+        if (place->tested) line(s, 1, "n = w_no_own(p%d, d%d, n);", i, i);
     }
     line(s, 1, "if (n < %s) return w_none(wait);", least);
     line(s, 1, "int64_t most = %d;", s->chunk);
@@ -1917,6 +1928,7 @@ static void write_look(Sweep *s, int i, const int *stores, int nstores) {
     line(s, 3, "const int64_t w%d = %s;", at, compute(s, 3, 'b', place->pos).s);
     char cond[MAX_PLACES * 24 + 80];
     int len = snprintf(cond, sizeof cond, "w_outside(w%d, %scells)", at, place->main ? "main_" : "");
+    if (place->tested) len += snprintf(cond + len, sizeof cond - (size_t)len, " || on_own(w%d >> 1)", at);
     for (int j = 0; j < s->nplaces; j++)
         if (s->places[j].state >= 0 && s->places[j].main == place->main && !own_cell(s, j).s[0] && (place->value >= 0 || s->states[s->places[j].state].class != SAME))
             len += snprintf(cond + len, sizeof cond - (size_t)len, " || w%d == p%d * 2", at, j);
@@ -1957,8 +1969,9 @@ static void write_pass(Sweep *s) {
             line(s, 3, "any |= %s <= 0;", compute(s, 3, 'b', e->value).s);
             looked = true;
         } else if (e->what == LOADS) {
-            if (!s->live[s->read[next]]) continue;
-            write_look(s, next, stores, nstores);
+            const bool live = s->live[s->read[next]];
+            if (live || s->places[e->place].tested) write_look(s, next, stores, nstores);
+            if (!live) continue;
             if (e->kept >= 0) line(s, 3, "const int64_t x%d = f%d;", next, next);
             else line(s, 3, "const int64_t x%d = (int64_t)near_val(%s);", next, cell_at(s, e->place).s);
             s->places[e->place].small = true;

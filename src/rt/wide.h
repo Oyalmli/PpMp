@@ -88,17 +88,24 @@ PPMP_HOT bool n_is_far(Wide a) { return (int64_t)(uint64_t)((U128)a >> 64) == IN
 
 #if PPMP_WORDS
 /* The same for a tape of words, as a_get and a_set are for small numbers. */
-PPMP_HOT bool a_get_word(Near *cell0, int64_t mp, uint32_t room, Wide *out) {
+PPMP_HOT bool a_get_word(Near *cell0, int64_t mp, uint32_t *room, Wide *out) {
     PPMP_ON_TAPE(mp, mp);
-    if (!IN_ROOM(mp, room)) return n_get(mp, out);
+    if (!IN_ROOM(mp, *room)) {
+        *room = R.tape.nleast;
+        return n_get(mp, out);
+    }
     *out = cell0[mp];
     return true;
 }
-PPMP_HOT void a_set_word(Near *cell0, int64_t mp, Wide a, uint32_t room) {
+PPMP_HOT void a_set_word(Near *cell0, int64_t mp, Wide a, uint32_t *room) {
     PPMP_ON_TAPE(mp, mp);
     SURE((U128)a >> 64 == 0);
-    if (IN_ROOM(mp, room)) cell0[mp] = (uint64_t)a;
-    else n_store(mp, a);
+    if (!IN_ROOM(mp, *room)) {
+        n_store(mp, a);
+        *room = R.tape.nleast;
+        return;
+    }
+    cell0[mp] = (uint64_t)a;
 }
 PPMP_HOT Wide u_get_word(Near *cell0, int64_t mp) {
     PPMP_ON_TAPE(mp, mp);

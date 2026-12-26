@@ -79,6 +79,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
 | `tests/modulo_fuzz.py` | Does the same for sums and differences with a `%` after them, which compiled programs often do without a division |
 | `tests/frames_fuzz.py` | Does the same for functions that use the cells around MP, and for ifs around ifs |
+| `tests/ifs_fuzz.py` | Does the same for ifs inside ifs that pick or compute small numbers |
 | `tests/precompute_fuzz.py` | Does the same for `--precompute`, stopping after a different number of steps each time |
 | `tests/own_fuzz.py` | Does the same for numbers of 62 to 200 bits in cells, which compiled programs keep in C variables or as plain numbers of 64 bits where they can |
 | `tests/ranges_fuzz.py` | Checks the proofs that let compiled programs leave out tests, with values and positions close to the limits |
@@ -278,9 +279,10 @@ results. As soon as something does not fit in 63 bits it jumps to the same
 operation in the second version, which handles everything, and that one goes
 back at the start of a loop when all values are small again. The first version
 also keeps the cell at MP in a variable, and the stack pointer and the top few
-values where their number is not known. Where the first version never has to jump,
-the second is a C function of its own. The first is then small enough for the C
-compiler to write it right where it is called.
+values where their number is not known. The second version of most blocks is a C function
+of its own, which goes back to the first one by leaving what that needs and
+returning. The first is then small enough for the C compiler to write it right where
+it is called.
 
 Texts and numbers of up to 127 bits do not fit in 63 bits, but the first version
 can handle them where it sees them coming. A text is then a pointer and a length:
@@ -314,13 +316,20 @@ test each time, but how long that row is at least, the function looks up only on
 A number that is the same every time, such as a
 limit in a cell that is stored once, becomes a constant in the C. And an `if`
 with nothing in it but another `if`, as in `f{:5<{...}?}?`, is one jump, since
-the processor is bad at guessing two of them.
+the processor is bad at guessing two of them. For an if-else with others inside that
+only picks or computes a small number, as in `:"-"={$1_}{:"="={$2_}{48-};};`, all cases
+are worked out and one is selected in the end, without any jump.
 
 Some cells never get to the tape. If everything that ever uses a cell finds MP at
 that one cell, as in `5tg` and `5ts`, and is a `g`, an `s` or the end of a loop
 on the tape, then the cell is a C variable too. So a counter or a limit in a cell
 costs no more than one on the stack. It goes back to the tape if the program also
-uses it as one of a row, clears it with `x` or prints it with `W`. If only numbers
+uses it as one of a row, clears it with `x` or prints it with `W`.
+
+Often there is another operation that computes where it goes, as in `:9+tg`, and
+nobody can show that it never gets to that cell. If that does not look likely, since
+it goes on from another place, the program counts on it and looks each time. As with
+the guesses below it starts over if it was wrong. If only numbers
 from 0 to 2^64 - 1 go in, as in many random generators and hashes, it is a plain
 number of 64 bits. That can mostly be shown if there is an `& 0xFFFFFFFFFFFFFFFF`
 right before the number is stored. With longer numbers, up to 127 bits, it is a
@@ -453,9 +462,15 @@ python3 bench/bench.py old=../old/ppmp new=./ppmp         # compiled programs
 python3 bench/bench.py --run old=../old/ppmp new=./ppmp   # ppmp run
 python3 bench/bench.py --dir bench/more new=./ppmp        # more; also bench/tape and bench/calls
 python3 bench/against_c.py new=./ppmp                     # the same programs in C
+python3 bench/aoc2022/trials.py                           # Advent of Code 2022, against C
 python3 bench/languages/compare.py                        # seven other languages
 python3 bench/languages/progress.py                       # every version of PPMP so far
 ```
+
+`bench/aoc2022/` has both parts of all 25 days of Advent of Code 2022, with the same method in
+PPMP and in C. The puzzles and their inputs belong to their author and are not here:
+`aoc_inputs.py` makes inputs of the same form, as large as the real ones or larger, and
+`--inputs DIR` takes your own.
 
 `bench/languages/` has nine programs in PPMP, C, Rust, Haskell, Java, C#,
 JavaScript and Python. Each is there twice: in `idiomatic/` as one would normally write it, and

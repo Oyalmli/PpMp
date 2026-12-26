@@ -1,0 +1,15 @@
+# The first place after 4, or 14, letters in a row that all differ.
+# Cell 0: how many. Cell 1: where the letters start that differ.
+# Cells 97 to 122: the place after the last such letter.
+
+'marker{                      # text size -> place
+  0ts 0 1ts 97t26x
+  0[                          # the rest of the text, and the place
+    1+ z b t                  # place, rest
+    gr :s                     # rest, the last such letter, place
+    z1tg oo<{z$}{$}; :s       # rest, place, start
+    o z- 0tg<
+  ]z$
+}
+
+c :4'marker p10w 14'marker p10w

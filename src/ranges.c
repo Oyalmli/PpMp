@@ -256,7 +256,13 @@ typedef struct {
 
 /* What a round finds out. */
 typedef struct {
+    int64_t pos[4];
+    int n; /* or more than that */
+    int64_t low, high; /* of all */
+} Exact;
+typedef struct {
     uint8_t *seen, *bad;
+    Exact *exact; /* the cells that it gets to for sure, such as in the first pass of a loop */
     int64_t *top; /* the highest position, or INT64_MAX */
     uint8_t *on;  /* and is that on the main tape, on those of threads or both? For a loop, who runs it */
     Range *uses;  /* the positions of the cells that it uses */
@@ -277,7 +283,7 @@ typedef struct {
 
 struct Ranges {
     const Program *p;
-    const BlockEffect *effect;
+    BlockEffect *effect;
 
     /* Cells at fixed positions that states know. */
     int ncells;
@@ -344,6 +350,12 @@ struct Ranges {
     bool words;             /* see ranges_words */
     int own_bits[OWN_MOST]; /* for one of these, 64 if it only gets such numbers, or -1 */
     int nown;
+    /* Cells that are set apart: the program counts on it that only operations which always
+     * use the same cell get to them. See ranges_find_apart. */
+    int64_t apart[OWN_MOST];
+    int napart;
+    uint8_t *tested; /* for each operation, whether it has to look if it is at one of them */
+    bool small_cells; /* all cells of the tape have small numbers */
     uint8_t *bits;  /* what bits_of says about the result of each operation, or 255 */
     uint8_t *owner; /* for each operation, the number of its cell in own + 1 */
     int64_t *depth; /* for each block, the most calls that wait when it begins */
@@ -687,10 +699,11 @@ typedef struct Reads {
     bool below;
 } Reads;
 static bool touch(Range a, Range b);
+static bool meet(const Ranges *r, Range a, Range b);
 static void reads(const Ranges *r, Range at) {
     Reads *all = &r->reads[r->root];
     int i = 0;
-    while (i < all->n && !touch(all->at[i], at)) i++;
+    while (i < all->n && (!touch(all->at[i], at) || (r->napart && is_one(all->at[i]) != is_one(at)))) i++;
     if (i == all->n && i < READS_MOST) all->at[all->n++] = at;
     else all->at[i % READS_MOST] = both(all->at[i % READS_MOST], at);
 }
@@ -698,7 +711,7 @@ static void run_readers(Ranges *r, const Range *at) {
     for (uint32_t n = 0; n <= r->p->nblocks; n++) {
         const Reads *all = &r->reads[n];
         if (!at) r->again[n] |= all->below;
-        for (int i = 0; at && i < all->n && !r->again[n]; i++) r->again[n] = touch(all->at[i], *at);
+        for (int i = 0; at && i < all->n && !r->again[n]; i++) r->again[n] = meet(r, all->at[i], *at);
     }
 }
 static void run_callers(Ranges *r, uint32_t block) {
@@ -846,12 +859,24 @@ static bool touch(Range a, Range b) {
     return (is_none(a.neg) || is_none(b.hi) || low <= most(b.hi)) && (is_none(b.neg) || is_none(a.hi) || low_b <= most(a.hi));
 }
 
+static bool is_apart(const Ranges *r, int64_t cell) {
+    for (int i = 0; i < r->napart; i++)
+        if (r->apart[i] == cell) return true;
+    return false;
+}
+/* The same for two operations, if cells are set apart. */
+static bool meet(const Ranges *r, Range a, Range b) {
+    if (!touch(a, b)) return false;
+    return !r->napart || is_one(a) == is_one(b) || !is_apart(r, is_one(a) ? a.hi.k : b.hi.k);
+}
+
 /* What there can be in these cells on such a tape. */
 static Range load_from(const Ranges *r, Range at, uint8_t tapes) {
     Range all = from_to(0, 0);
     reads(r, at);
     for (uint32_t i = 0; i < r->nstores + r->nheld; i++)
-        if (r->tapes[i] & tapes && r->where[0][i].any && touch(r->where[0][i], at)) all = both(all, r->what[0][i]);
+        if (r->tapes[i] & tapes && r->where[0][i].any && (i < r->nstores ? meet(r, r->where[0][i], at) : touch(r->where[0][i], at)))
+            all = both(all, r->what[0][i]);
     return all;
 }
 static Range load(const Ranges *r, const State *s) {
@@ -861,6 +886,16 @@ static Range load(const Ranges *r, const State *s) {
 
 /* The operation uses the cell at MP. */
 static void note_cell(Ranges *r, const State *s, uint32_t at) {
+    if (!s->dead && is_one(range_of(s, MP))) {
+        Exact *e = &r->f.exact[at];
+        const int64_t pos = range_of(s, MP).hi.k;
+        int i = 0;
+        while (i < e->n && i < 4 && e->pos[i] != pos) i++;
+        if (i == e->n && i < 4) e->pos[e->n++] = pos;
+        else if (i == 4) e->n = 5;
+        e->low = e->n == 1 || pos < e->low ? pos : e->low;
+        e->high = e->n == 1 || pos > e->high ? pos : e->high;
+    }
     if (!counts(r)) return;
     note(r, at, FACT_CELL, is_small(load(r, s)));
     Range mp = range_of(s, MP);
@@ -910,7 +945,7 @@ static void store(Ranges *r, State *s, uint32_t at, int v, Range range) {
     }
     for (c = CELLS; c < CELLS + r->ncells; c++) {
         int64_t pos = r->cell[c - CELLS];
-        if (!touch(mp, from_to(pos, pos))) continue;
+        if (!meet(r, mp, from_to(pos, pos))) continue;
         forget(s, c);
         Range old = both(range_of(s, c), range);
         for EACH(u, s) {
@@ -2042,6 +2077,7 @@ static bool run_all(Ranges *r, bool all) {
     r->f.nputs = r->f.njumps = 0;
     memset(r->f.seen, 0, p->nops);
     memset(r->f.bad, 0, p->nops);
+    memset(r->f.exact, 0, p->nops * sizeof *r->f.exact);
     memset(r->f.target, 0, p->nops * sizeof *r->f.target);
     memset(r->f.uses, 0, p->nops * sizeof *r->f.uses);
     memset(r->f.made, 0, p->nops * sizeof *r->f.made);
@@ -2115,13 +2151,16 @@ static void find_cells(Ranges *r) {
         uint8_t kind = p->ops[i].kind;
         if (kind == OP_LOOP || kind == OP_MLOOP) depth += 2;
         if (kind == OP_LOOP_END || kind == OP_MLOOP_END) depth -= 2;
-        if (kind != OP_GOTO || !i || p->ops[i - 1].kind != OP_PUSH) continue;
-        Val v = p->lits[p->ops[i - 1].arg];
-        if (!val_is_small(v)) continue;
+        if (kind != OP_GOTO || !i) continue;
+        const bool below = i > 1 && p->ops[i - 1].kind == OP_NEG;
+        if (p->ops[i - 1 - below].kind != OP_PUSH) continue;
+        Val v = p->lits[p->ops[i - 1 - below].arg];
+        if (!val_is_small(v) || val_small(v) == VAL_SMALL_MIN) continue;
+        const int64_t pos = below ? -val_small(v) : val_small(v);
         int k = 0;
-        while (k < r->nwanted && r->wanted[k].pos != val_small(v)) k++;
+        while (k < r->nwanted && r->wanted[k].pos != pos) k++;
         if (k == 64) continue;
-        if (k == r->nwanted) r->wanted[r->nwanted++].pos = val_small(v), r->wanted[k].times = 0;
+        if (k == r->nwanted) r->wanted[r->nwanted++].pos = pos, r->wanted[k].times = 0;
         r->wanted[k].times += INT64_C(1) << (depth < 40 ? depth : 40);
     }
     pick_cells(r);
@@ -2151,7 +2190,6 @@ static void find_ends(Ranges *r) {
     r->nends = kept;
 }
 
-
 /* The window for operations that get to cells nobody knows. No cell above the last store
  * has anything in it. A thread clears all cells that it may have stored in when it ends. */
 static uint32_t find_room(const Ranges *r, bool thread) {
@@ -2159,7 +2197,7 @@ static uint32_t find_room(const Ranges *r, bool thread) {
     if (r->failed) {
         for (uint32_t i = 0; i < r->p->nops; i++)
             if (r->p->ops[i].kind == OP_CLEAR || r->p->ops[i].kind == OP_THREADS) return 0;
-        return PPMP_WORTH;
+        return PPMP_ROOM;
     }
     int64_t last = 0;
     for (uint32_t i = 0; i < r->nstores; i++) {
@@ -2168,7 +2206,7 @@ static uint32_t find_room(const Ranges *r, bool thread) {
         if (thread && (most(at.hi) >= WINDOW_WORTH || most(at.neg) > PPMP_BELOW)) return 0;
         if (most(at.hi) > last) last = most(at.hi);
     }
-    const uint32_t room = last < WINDOW_WORTH ? (uint32_t)last + 1 : PPMP_WORTH;
+    const uint32_t room = last < WINDOW_WORTH ? (uint32_t)last + 1 : PPMP_ROOM;
     return room > r->window[thread] ? room : r->window[thread];
 }
 
@@ -2192,13 +2230,13 @@ static int64_t window_limit(const Ranges *r) {
 }
 
 static Found new_found(const Program *p) {
-    return (Found){.seen = get(p->nops, 1), .bad = get(p->nops, 1), .top = get(p->nops, sizeof(int64_t)), .on = get(p->nops, 1),
+    return (Found){.seen = get(p->nops, 1), .bad = get(p->nops, 1), .exact = get(p->nops, sizeof(Exact)), .top = get(p->nops, sizeof(int64_t)), .on = get(p->nops, 1),
                    .target = get(p->nops, sizeof(uint32_t)), .uses = get(p->nops, sizeof(Range)),
                    .made = get(p->nops, sizeof(Range)), .with = get(p->nops, sizeof(Range)),
                    .levels = get((size_t)p->nblocks + 1, sizeof(int)), .answers = get((size_t)p->nblocks + 1, sizeof(int64_t))};
 }
 static void free_found(Found *f) {
-    free(f->seen), free(f->bad), free(f->top), free(f->on), free(f->target), free(f->uses), free(f->made), free(f->with), free(f->puts), free(f->jumps);
+    free(f->seen), free(f->bad), free(f->exact), free(f->top), free(f->on), free(f->target), free(f->uses), free(f->made), free(f->with), free(f->puts), free(f->jumps);
     free(f->levels), free(f->answers);
 }
 
@@ -2284,7 +2322,7 @@ static bool uses_a_cell(uint8_t kind) {
 /* On which tapes an operation uses its cell. */
 static uint8_t tapes_of(const Ranges *r, uint32_t at) { return r->f.on[at] ? r->f.on[at] : MAIN | THREAD; }
 static bool uses_one_of(const Ranges *r, uint32_t at, Range cells, uint8_t tapes) {
-    return uses_a_cell(r->p->ops[at].kind) && r->f.uses[at].any && tapes_of(r, at) & tapes && touch(r->f.uses[at], cells);
+    return uses_a_cell(r->p->ops[at].kind) && r->f.uses[at].any && tapes_of(r, at) & tapes && meet(r, r->f.uses[at], cells);
 }
 /* Finds those among the cells that can get any value, as far as the ranges tell, that only
  * get numbers from 0 on with up to 64 bits. If all fit in a small number, the cell is as
@@ -2360,7 +2398,8 @@ static void find_own(Ranges *r) {
         if (!good) continue;
         bool any = false;
         for (uint32_t k = 0; k < r->nstores + r->nheld && !any; k++)
-            if (r->tapes[k] & tapes && r->where[0][k].any && touch(r->where[0][k], at)) any = !is_small(r->what[0][k]);
+            if (r->tapes[k] & tapes && r->where[0][k].any && (k < r->nstores ? meet(r, r->where[0][k], at) : touch(r->where[0][k], at)))
+                any = !is_small(r->what[0][k]);
         int own = 0;
         while (own < r->nown && r->own[own] != at.hi.k) own++; /* the other tape may have it already */
         r->own[own] = at.hi.k;
@@ -2496,11 +2535,15 @@ static void exchange(Ranges *r) {
     r->below[0] = r->below[1], r->below[1] = below;
 }
 
-Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *start) {
+static Ranges *find(const Program *p, const BlockEffect *effect, const Start *start, const int64_t *apart, int napart) {
     Ranges *r = get(1, sizeof *r);
+    if (napart) memcpy(r->apart, apart, (size_t)napart * sizeof *apart);
+    r->napart = napart;
+    r->tested = get((size_t)p->nops + 1, 1);
     r->p = p;
     r->start = start;
-    r->effect = effect;
+    r->effect = get((size_t)p->nblocks + 1, sizeof *effect);
+    memcpy(r->effect, effect, ((size_t)p->nblocks + 1) * sizeof *effect);
     r->f = new_found(p);
     r->sides = get((size_t)p->nblocks + 1, 1);
     r->tapes = get((size_t)p->nops + 1 + HELD_MOST, 1);
@@ -2534,7 +2577,7 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
         r->what[k] = get((size_t)r->nstores + 1 + HELD_MOST, sizeof(Range));
         keep_start(r, k);
     }
-    r->limit = 2000000;
+    r->limit = napart ? 8000000 : 3000000;
     r->spare = 150000;
     r->level_work = 60000;
     r->failed = p->nblocks > 400 || p->nops > 20000;
@@ -2601,8 +2644,96 @@ Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *st
         r->window[thread] = most_used < 0 ? 0 : (uint32_t)most_used + 1;
     }
     for (int thread = 0; thread < 2; thread++) r->room[thread] = find_room(r, thread);
+    r->small_cells = r->cells[0].bits < 64 && r->cells[1].bits < 64;
     return r;
 }
+
+Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *start) { return find(p, effect, start, NULL, 0); }
+
+/* Does it look like this operation, which computes where it goes, gets to the cell? */
+static bool will_get_to(const Ranges *r, uint32_t at, int64_t cell) {
+    const Range where = r->f.uses[at];
+    if (!is_none(where.hi) && !is_none(where.neg) && most(where.hi) - -(__int128)most(where.neg) < 64) return true; /* a small table */
+    /* A loop most likely goes on upwards from where it begins. */
+    const Exact *e = &r->f.exact[at];
+    if (e->n > 4) return cell >= e->low && cell < e->high + 64;
+    for (int i = 0; i < e->n; i++)
+        if (cell >= e->pos[i] && cell < e->pos[i] + 64) return true;
+    return false;
+}
+
+/* A cell that a program gives a name, as in 5tg, could be a C variable, but often there is
+ * also an operation that computes where it goes, and nobody can say that it never gets to
+ * that cell. The program can count on it, and look each time. As far as that holds, what
+ * the others store has nothing to do with these cells, so more is known about all numbers
+ * too. */
+Ranges *ranges_find_apart(const Ranges *plain, bool *tests) {
+    const Program *p = plain->p;
+    int64_t cells[OWN_MOST];
+    int n = 0;
+    if (plain->failed) return NULL;
+    for (uint32_t i = 0; i < p->nops; i++) {
+        const uint8_t kind = p->ops[i].kind;
+        if (kind == OP_THREADS || (kind >= OP_MAIN_GET && kind <= OP_MAIN_ADD)) return NULL;
+    }
+    for (uint32_t i = 0; i < p->nops && n + plain->nown < OWN_MOST; i++) {
+        const Range at = plain->f.uses[i];
+        if ((p->ops[i].kind != OP_GET && p->ops[i].kind != OP_SET) || plain->owner[i] || !at.any || !is_one(at)) continue;
+        const int64_t cell = at.hi.k;
+        bool good = true, read = false, written = plain->start;
+        for (int k = 0; k < n; k++) good &= cells[k] != cell;
+        for (uint32_t k = 0; k < p->nops && good; k++) {
+            const uint8_t kind = p->ops[k].kind;
+            if (!uses_a_cell(kind) || !plain->f.uses[k].any || !touch(plain->f.uses[k], at)) continue;
+            good = (kind == OP_GET || kind == OP_SET || kind == OP_MLOOP_END) && (is_one(plain->f.uses[k]) || !will_get_to(plain, k, cell));
+            if (is_one(plain->f.uses[k])) *(kind == OP_SET ? &written : &read) = true;
+        }
+        /* One that it only reads is most likely written by an operation that computes where. */
+        if (good && read && written) cells[n++] = cell;
+    }
+    if (!n) return NULL;
+
+    Ranges *r = find(p, plain->effect, plain->start, cells, n);
+    bool good = !r->failed;
+    *tests = false;
+    for (uint32_t i = 0; i < p->nops && good; i++) {
+        const uint8_t kind = p->ops[i].kind;
+        const Range at = r->f.uses[i];
+        if ((!uses_a_cell(kind) && kind != OP_MLOOP) || !at.any || is_one(at)) continue;
+        for (int k = 0; k < n && !r->tested[i]; k++) r->tested[i] = touch(at, from_to(cells[k], cells[k]));
+        *tests |= r->tested[i];
+        if (r->tested[i]) good = kind == OP_GET || kind == OP_SET || kind == OP_MLOOP_END || kind == OP_MLOOP;
+    }
+    /* What was collected about a store has to agree with where it was found to go. */
+    for (uint32_t i = 0; i < r->nstores && good; i++) {
+        const Range at = r->f.uses[r->stores[i]], where = r->where[0][i];
+        if (at.any) good = where.any && is_one(where) == is_one(at);
+    }
+    /* All that is off the tape for the other one has to be so here, since that says what
+     * the cells of the tape have. */
+    for (int k = 0; k < plain->nown && good; k++) {
+        good = false;
+        for (int j = 0; j < r->nown; j++) good |= r->own[j] == plain->own[k];
+    }
+    if (!good || r->nown == plain->nown) {
+        ranges_free(r);
+        return NULL;
+    }
+    return r;
+}
+
+void ranges_share(Ranges *a, Ranges *b) {
+    b->words = a->words;
+    for (int thread = 0; thread < 2; thread++) {
+        b->cells[thread] = a->cells[thread];
+        a->window[thread] = b->window[thread] = a->window[thread] > b->window[thread] ? a->window[thread] : b->window[thread];
+        a->room[thread] = b->room[thread] = a->room[thread] > b->room[thread] ? a->room[thread] : b->room[thread];
+    }
+}
+
+bool ranges_tested(const Ranges *r, uint32_t at) { return r && r->tested[at]; }
+int ranges_set_apart(const Ranges *r) { return r ? r->napart : 0; }
+int64_t ranges_apart_cell(const Ranges *r, int n) { return r->apart[n]; }
 
 void ranges_free(Ranges *r) {
     for (int k = 0; k < 2; k++) {
@@ -2611,12 +2742,12 @@ void ranges_free(Ranges *r) {
     }
     free_found(&r->f);
     free(r->reads), free(r->again), free(r->sides), free(r->tapes), free(r->calls), free(r->circle), free(r->place), free(r->no_levels), free(r->tries);
-    free(r->active), free(r->depth), free(r->owner), free(r->bits), free(r->times), free(r->stores), free(r->ends);
+    free(r->effect), free(r->tested), free(r->active), free(r->depth), free(r->owner), free(r->bits), free(r->times), free(r->stores), free(r->ends);
     free(r);
 }
 
 bool ranges_fact(const Ranges *r, uint32_t at, Fact fact) {
-    if (fact == FACT_CELL && ranges_cells_at(r, at)->bits < 64) return true;
+    if (fact == FACT_CELL && (r->small_cells || ranges_cells_at(r, at)->bits < 64)) return true;
     return !r->failed && (r->f.seen[at] & fact) && !(r->f.bad[at] & fact);
 }
 bool ranges_no_sum(const Ranges *r, uint32_t at) {

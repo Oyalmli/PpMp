@@ -1,0 +1,30 @@
+# The letter that both halves of a line have, and the one that three lines have.
+# Cells 200 up: the last line that had the letter in its first half.
+# Cells 400 up: how far the group has come that has the letter.
+# Cells 1 and 2: the answers. Cell 3: the number of the line, from 0.
+
+'worth{ :"Z">{96-}{38-}; }
+
+'badge{                       # letter ->
+  3tg3%!{1}{ :400+tg 3tg= };  # does every line of the group have it so far?
+  {
+    3tg3%2={ :'worth 2tg+s }?
+    3tg1+ o400+ts
+  }?$
+}
+
+c[
+  :l2/h                       # the second half, and the first
+  [
+    b :'badge
+    3tg1+ z200+ts
+  :]$
+  [
+    b :10={$}{
+      :'badge
+      :200+tg 3tg1+={ :'worth 1tg+s 0 o200+ts }?$
+    };
+  :]$
+  3tg1+s
+c:]$
+1tg p10w 2tg p10w

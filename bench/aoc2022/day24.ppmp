@@ -1,0 +1,38 @@
+# A way through blizzards: there, and there, back and there again.
+# Cells 0 up: the field with its walls, and a newline at the end of each row.
+# Cells 10000 up and 20000 up: the places that can be reached, now and in the next minute.
+# Cell -1: the length of a row. -2 and -3: width and height without walls. -4: the minute.
+# -5 and -6: how far blizzards have moved, sideways and up or down. -7 and -8: the two boards.
+# -9 and -10: start and goal. -11: a row. -12 and -13: where its blizzards from above and below began.
+
+'go{                          # start goal ->
+  10_ts 9_ts
+  10000t15000x 10000 7_ts 20000 8_ts
+  1 9_tg7_tg+ts
+  [
+    4_tg1+s
+    4_tg2_tg% 5_ts 4_tg3_tg% 6_ts
+    9_tg7_tg+tg 9_tg8_tg+ts
+    10_tg7_tg+: 1_tg-tg z1_tg+tg| 10_tg8_tg+ts
+    0[
+      :1_tg* 1_tg+1+ 11_ts
+      :6_tg- :0<{3_tg+}? 1_tg* 1_tg+1+ 12_ts
+      :6_tg+ :3_tg<{}{3_tg-}; 1_tg* 1_tg+1+ 13_ts
+      0[
+        :11_tg+7_tg+ :tg o1-tg| o1+tg| o1_tg-tg| z1_tg+tg|
+        :{$ :5_tg-:0<{2_tg+}? 11_tg+tg">"=!
+        :{$ :5_tg+:2_tg<{}{2_tg-}; 11_tg+tg"<"=!
+        :{$ :12_tg+tg"v"=!
+        :{$ :13_tg+tg"^"=! }?}?}?}?
+        o11_tg+8_tg+ts
+      1+:2_tg<]$
+    1+:3_tg<]$
+    7_tg8_tg 7_ts 8_ts
+  10_tg7_tg+tg!]
+}
+
+0tc :l:1_ts 3-2_ts 0t
+[ [bs^:]$ c:]$
+m1_tg/2- 3_ts
+1 3_tg1+1_tg*2_tg+ 'go 4_tg p10w
+10_tg 9_tg 'go 10_tg 9_tg 'go 4_tg p10w

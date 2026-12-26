@@ -241,3 +241,103 @@ a text that is long
 1267650600228229401496703205376 3ts 30[ 3tg o2%{1+}{2*}; o7%0={3tgp32w}? 3ts 1-:]$3tgp10w
 --- out
 2535301200456458802993406410753 40564819207303340847894502572062 324518553658426726783156020576511 5192296858534827628530496329224190 41538374868278621028243970633793535
+### a-cell-with-a-name-is-reached-another-way-5000
+# Compiled programs count on it that 1tgtg and the like do not get to 5000 or 6000.
+c i$ 1ts
+7 5000ts 0 6000ts
+20[ 5000tg 6000tg+6000ts 5000tg1+5000ts 1-:]$
+6000tgp10w
+1tgtgp10w
+9 1tgts 5000tgp10w
+1tg1+tgp10w
+12 6000ts 1tgtg 1- 1tgts 5000tgp10w 6000tgp10w
+5[ ::1tg+ts 1-:]$ 1tg1+t( g1-s ) 5000tgp10w 6000tgp10w
+--- in
+5000
+--- out
+330
+27
+9
+0
+8
+12
+8
+12
+### a-cell-with-a-name-is-reached-another-way-77
+c i$ 1ts
+7 5000ts 0 6000ts
+20[ 5000tg 6000tg+6000ts 5000tg1+5000ts 1-:]$
+6000tgp10w
+1tgtgp10w
+9 1tgts 5000tgp10w
+1tg1+tgp10w
+12 6000ts 1tgtg 1- 1tgts 5000tgp10w 6000tgp10w
+5[ ::1tg+ts 1-:]$ 1tg1+t( g1-s ) 5000tgp10w 6000tgp10w
+--- in
+77
+--- out
+330
+0
+27
+0
+27
+12
+27
+12
+### a-cell-with-a-name-is-reached-another-way-4997
+c i$ 1ts
+7 5000ts 0 6000ts
+20[ 5000tg 6000tg+6000ts 5000tg1+5000ts 1-:]$
+6000tgp10w
+1tgtgp10w
+9 1tgts 5000tgp10w
+1tg1+tgp10w
+12 6000ts 1tgtg 1- 1tgts 5000tgp10w 6000tgp10w
+5[ ::1tg+ts 1-:]$ 1tg1+t( g1-s ) 5000tgp10w 6000tgp10w
+--- in
+4997
+--- out
+330
+0
+27
+0
+27
+12
+3
+12
+### a-cell-with-a-name-is-reached-another-way-5998
+c i$ 1ts
+7 5000ts 0 6000ts
+20[ 5000tg 6000tg+6000ts 5000tg1+5000ts 1-:]$
+6000tgp10w
+1tgtgp10w
+9 1tgts 5000tgp10w
+1tg1+tgp10w
+12 6000ts 1tgtg 1- 1tgts 5000tgp10w 6000tgp10w
+5[ ::1tg+ts 1-:]$ 1tg1+t( g1-s ) 5000tgp10w 6000tgp10w
+--- in
+5998
+--- out
+330
+0
+27
+0
+27
+12
+27
+2
+### one-of-several-numbers-without-jumps
+# All ways are worked out, and in some of them the sum would be far too large.
+0 40[ :7% :0={$1_}{:1={$3_}{:2={$4611686018427387903 }{48-:0<{_}?};};}; r+z 1-:]$p10w
+0 40[ :7% :0={:}{:1={:2*}{:2={3 z}{5+4 };};}; +r+z 1-:]$p10w
+--- out
+27670116110564328397
+357
+### a-loop-in-order-reads-a-cell-with-a-name
+# The compiler counts on it that tg finds 0 there, unless it gets to 5000 or 5001.
+ci$7ts 0t0[:60_+t:1329*1009%1-s1+:2300<]$ 124 5001ts
+1 2[:1_*686+tg5%2+t^g5001tg=!!!!rz-z 5000tg1+s 7tgr+z :1_*2+tg100%4906+tgr+z 1+:1240<]$p32w5000tgp10w
+--- in
+3
+--- out
+309669 1238

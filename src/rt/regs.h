@@ -211,9 +211,16 @@ typedef struct { Val v[6]; } Val6;
 #define RARELY(x) __builtin_expect(x, 0)
 /* What is known to be true. Compiled with -DPPMP_CHECK, a program stops if it is not. */
 #ifdef PPMP_CHECK
-#define SURE(x) do { if (!(x)) fprintf(stderr, "a proof of ppmp build is wrong: %s\n", #x), abort(); } while (0)
+#define SURE(x) do { if (!(x) && !in_vain) fprintf(stderr, "a proof of ppmp build is wrong: %s\n", #x), abort(); } while (0)
+/* Around a way of an if that is worked out although it is not the one taken, if x is 1. Then
+ * what is known to be true there may not be. See as_choice in src/emit.c. */
+static _Thread_local int in_vain;
+#define IN_VAIN(x) (in_vain += (x))
+#define NOT_IN_VAIN(x) (in_vain -= (x))
 #else
 #define SURE(x) ((void)0)
+#define IN_VAIN(x) ((void)0)
+#define NOT_IN_VAIN(x) ((void)0)
 #endif
 /* What the C compiler cannot see, but needs. A number that comes from a cell and is part of
  * where another cell is would keep it from using several cells at once. */
@@ -677,43 +684,57 @@ PPMP_HOT void u_tape_set_as(Tape *t, int64_t pos, Val v, int kind) {
         tape_set_as(t, pos, v, kind);
     }
 }
-/* Most likely the cell is in the part of the window that is there for good. `room` is how
- * many cells that has, and the function knows it, so this looks at nothing in memory. */
+/* Most likely the cell is in the part of the window that is there for good. `room` is where
+ * the function has how many cells that is, so this looks at nothing in memory. If the cell is
+ * not there, the function looks how many it is by now. */
 #define IN_ROOM(mp, room) __builtin_expect((uint64_t)(mp) + PPMP_BELOW < (room), 1)
 #define a_get(cell0, mp, room) a_get_as(cell0, mp, room, CELLS_HERE)
 #define a_get_any(cell0, mp, room, out) a_get_any_as(cell0, mp, room, out, CELLS_HERE)
 #define a_set(cell0, mp, v, room) a_set_as(cell0, mp, v, room, CELLS_HERE)
 #define a_replace(cell0, mp, v, room) a_replace_as(cell0, mp, v, room, CELLS_HERE)
-PPMP_HOT Val a_get_as(const void *cell0, int64_t mp, uint32_t room, int kind) {
+PPMP_RARE PPMP_KEEPS Val a_far_get(int64_t mp, int kind) { return tape_get_as(&R.tape, mp, kind); }
+PPMP_RARE PPMP_KEEPS void a_far_set(int64_t mp, Val v, int kind) { tape_set_as(&R.tape, mp, v, kind); }
+PPMP_HOT Val a_get_as(const void *cell0, int64_t mp, uint32_t *room, int kind) {
     PPMP_ON_TAPE(mp, mp);
-    if (!IN_ROOM(mp, room)) return u_tape_get_as(mp, kind);
+    if (!IN_ROOM(mp, *room)) {
+        const Val v = a_far_get(mp, kind);
+        SURE(val_is_small(v));
+        *room = R.tape.nleast;
+        return v;
+    }
     const uint64_t c = cell_load(cell0, mp, kind);
     SURE(near_is_small(c));
     return near_small(c);
 }
-PPMP_HOT bool a_get_any_as(const void *cell0, int64_t mp, uint32_t room, Val *out, int kind) {
+PPMP_HOT bool a_get_any_as(const void *cell0, int64_t mp, uint32_t *room, Val *out, int kind) {
     PPMP_ON_TAPE(mp, mp);
-    if (!IN_ROOM(mp, room)) return f_get_as(mp, out, kind);
+    if (!IN_ROOM(mp, *room)) {
+        *out = a_far_get(mp, kind);
+        *room = R.tape.nleast;
+        return val_is_small(*out);
+    }
     const uint64_t c = cell_load(cell0, mp, kind);
     *out = near_small(c);
     return near_is_small(c);
 }
-PPMP_HOT void a_set_as(void *cell0, int64_t mp, Val v, uint32_t room, int kind) {
+PPMP_HOT void a_set_as(void *cell0, int64_t mp, Val v, uint32_t *room, int kind) {
     PPMP_ON_TAPE(mp, mp);
-    if (IN_ROOM(mp, room)) {
-        SURE(near_is_small(cell_load(cell0, mp, kind)) && NEAR_FITS(v, kind));
-        cell_store(cell0, mp, near_of_small(v, kind), kind);
-    } else {
-        u_tape_set_as(&R.tape, mp, v, kind);
+    if (!IN_ROOM(mp, *room)) {
+        a_far_set(mp, v, kind);
+        *room = R.tape.nleast;
+        return;
     }
+    SURE(near_is_small(cell_load(cell0, mp, kind)) && NEAR_FITS(v, kind));
+    cell_store(cell0, mp, near_of_small(v, kind), kind);
 }
-PPMP_HOT void a_replace_as(void *cell0, int64_t mp, Val v, uint32_t room, int kind) {
+PPMP_HOT void a_replace_as(void *cell0, int64_t mp, Val v, uint32_t *room, int kind) {
     PPMP_ON_TAPE(mp, mp);
-    if (IN_ROOM(mp, room)) {
-        near_put(cell0, mp, v, kind);
-    } else {
-        tape_set_as(&R.tape, mp, v, kind);
+    if (!IN_ROOM(mp, *room)) {
+        a_far_set(mp, v, kind);
+        *room = R.tape.nleast;
+        return;
     }
+    near_put(cell0, mp, v, kind);
 }
 /* or both. */
 #define u_get(cell0, mp) u_get_as(cell0, mp, CELLS_HERE)
@@ -805,13 +826,14 @@ PPMP_HOT bool f_main_add(Val v, Val n) {
  * calls than this, which is none if there is no such window. A small one is always there. */
 static uint32_t u_deepest = PPMP_MAX_DEPTH + 1;
 PPMP_FN void u_open(uint32_t cells, uint32_t room) {
+    R.tape.stays = room; /* that is, no operation of the program makes it smaller */
     if (cells < PPMP_SURE && room) cells = PPMP_SURE; /* all that IN_ROOM may count on */
     if (cells && !tape_open(&R.tape, cells)) {
         if (cells <= PPMP_SURE || (room && !tape_open(&R.tape, PPMP_SURE))) ppmp_fatal("out of memory");
         u_deepest = 0;
     }
     /* A larger window makes the program faster, but it can do without. */
-    if (room > cells) tape_open(&R.tape, room);
+    while (room > cells && !tape_open(&R.tape, room)) room /= 2;
 }
 
 /* Output that has room in the buffer. */

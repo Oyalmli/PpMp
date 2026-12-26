@@ -297,6 +297,7 @@ static bool bare_op(Gen *g, const Held *was, uint32_t i, Item *in, int n, Item *
     snprintf(result, sizeof result, "i%d", (int)to.n);
     const Expr x = n ? bare_expr(a) : (Expr){""}, y = n > 1 ? bare_expr(b) : (Expr){""};
     const char *name = op_fn[kind] + strlen("ppmp_");
+    const bool wraps = low || g->choosing; /* it may be worked out in vain, with any numbers */
     switch ((OpKind)kind) {
     case OP_MUL:
         if (by) {
@@ -307,11 +308,11 @@ static bool bare_op(Gen *g, const Held *was, uint32_t i, Item *in, int n, Item *
             break;
         } /* fall through */
     case OP_ADD: case OP_SUB:
-        if (low || proven) line(g, i, "%s = %s_%s(%s, %s);", result, low ? "bl" : "b", name, x.s, y.s);
+        if (low || proven) line(g, i, "%s = %s_%s(%s, %s);", result, wraps ? "bl" : "b", name, x.s, y.s);
         else line(g, i, "FAST(%s, b_try_%s(%s, %s, &x_), %s);", result, name, x.s, y.s, slow(g, was, i, false).s);
         break;
     case OP_NEG:
-        if (low || proven) line(g, i, "%s = %s_negate(%s);", result, low ? "bl" : "b", x.s);
+        if (low || proven) line(g, i, "%s = %s_negate(%s);", result, wraps ? "bl" : "b", x.s);
         else line(g, i, "FAST(%s, b_try_sub(0, %s, &x_), %s);", result, x.s, slow(g, was, i, false).s);
         break;
     case OP_DIV: case OP_MOD:

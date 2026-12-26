@@ -47,7 +47,9 @@ static void start_val(FILE *out, Val v) {
     free(bytes);
 }
 
-static void start_cells(const Gen *g, FILE *out, const Start *start) {
+/* If the program had these in C variables until now, those of `was` are all that is not on
+ * the tape yet. */
+static void start_cells(const Gen *g, FILE *out, const Start *start, const Ranges *was) {
     Cell *cells = malloc((start->ncells + 1) * sizeof *cells);
     size_t n = 0;
     if (!cells) ppmp_fatal("out of memory");
@@ -57,7 +59,9 @@ static void start_cells(const Gen *g, FILE *out, const Start *start) {
         for (int k = 0; k < ranges_owned(g->ranges) && own < 0; k++)
             if (ranges_owned_cell(g->ranges, k) == c.pos && ranges_owned_by(g->ranges, k, false)) own = k;
         if (own < 0) {
-            cells[n++] = c;
+            bool there = was;
+            for (int k = 0; k < ranges_owned(was) && there; k++) there = ranges_owned_cell(was, k) != c.pos;
+            if (!there) cells[n++] = c;
             continue;
         }
         const OwnKind kind = own_kind(g->ranges, g->wides, own);
@@ -120,7 +124,7 @@ static void emit_start(const Gen *g, FILE *out) {
                 }
                 i = k;
             }
-            start_cells(g, out, s);
+            start_cells(g, out, s, NULL);
             size_t at = 0;
             for (MapSlot *slot; map_next(&rt->map, &at, &slot);) {
                 fputs("    ppmp_start_key(&R, ", out);

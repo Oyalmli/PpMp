@@ -1,0 +1,31 @@
+# The surface of a drop of lava made of cubes, with and without the air inside it.
+# Cell 84(84x + y) + z: 0 is air, 1 is lava, and 2 is the air outside, or the edge.
+# Cell -1: the surface to the outside.
+
+'look{                        # place way -> place, with the next place below it if that is new
+  o+ :tg:{ 1={1_tg1+s}?$ }{ $:t2sz };
+}
+
+c[
+  ","k i$ z ","k i$ z 10k i$ z$     # x y z
+  rr z84*+84*+ 14282+ t1s
+c:]$
+
+0 14282t 578422[              # the whole surface
+  g1={
+    z 1jg1=!+ 2_jg1=!+ 85jg1=!+ 168_jg1=!+ 7140jg1=!+ 14112_jg1=!+ 7056j z
+  }?
+^1-:]$ p10w
+
+0[                            # nothing goes past the edges
+  0[
+    oo84*+
+    t2s 585648j2s             # x
+    ooz7056*+ t2s 6972j2s     # y
+    oo84*+84* t2s 83j2s      # z
+  1+:84<]$
+1+:84<]$
+0 7141:t2s [
+  1'look 1_'look 84'look 84_'look 7056'look 7056_'look $
+:]$
+1_tg p10w

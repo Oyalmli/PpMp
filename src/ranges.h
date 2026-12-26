@@ -28,6 +28,17 @@ typedef struct Ranges Ranges;
 /* `effect` has an entry for each block, from 1 on. */
 /* If start is not NULL, the program begins there. */
 Ranges *ranges_find(const Program *p, const BlockEffect *effect, const Start *start);
+/* The same for a program that counts on it that no operation which computes where it goes
+ * gets to certain cells. These have numbers from 0 to ranges_set_apart - 1. The operations
+ * with ranges_tested have to look, and if there are any, *tests is set. NULL if that gives
+ * no more cells that can be C variables. */
+Ranges *ranges_find_apart(const Ranges *plain, bool *tests);
+bool ranges_tested(const Ranges *r, uint32_t at);
+int ranges_set_apart(const Ranges *r);
+int64_t ranges_apart_cell(const Ranges *r, int n);
+/* If it turns out to be wrong, the program goes on with what `plain` says. Then both need
+ * the same kind of tape. */
+void ranges_share(Ranges *plain, Ranges *apart);
 void ranges_free(Ranges *r);
 
 bool ranges_fact(const Ranges *r, uint32_t at, Fact fact);

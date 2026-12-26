@@ -1,0 +1,29 @@
+# The sizes of folders, from a list of commands and what they printed.
+# MP is at the size of the open folder, with those around it below.
+# Cell -1: part 1. Cell -2: the end of the list of all sizes, from cell 1000.
+
+'leave{
+  g 0s v :g+s m z             # MP, and the size, which counts for the folder around it
+  :100001<{ :1_tg+s }?
+  2_tg ts                     # to the list
+  2_tg1+s
+  t
+}
+
+1000 2_ts 0t
+c[
+  :256% :"$"={
+    $ :"$ cd ..\n"={ $'leave }{ 65536/256%"c"={^}? };
+  }{
+    "a"<{ 32ki$ g+s $ }{$};
+  };
+c:]$
+[ 'leave m ]
+1_tg p10w
+
+0tg40000000- 0ts              # what must go
+70000000 1000[                # the best so far, and where to look
+  :tg :0tg< {$}{ r oo<{$}{z$}; z };
+  1+ :2_tg<
+]$
+p10w

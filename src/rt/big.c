@@ -59,7 +59,7 @@ static Big *big_new(uint64_t cap) {
     return b;
 }
 
-PPMP_FN void ppmp_big_free(Big *b) { ppmp_free(b, big_size(b->cap)); }
+PPMP_FN PPMP_KEEPS void ppmp_big_free(Big *b) { ppmp_free(b, big_size(b->cap)); }
 
 /* Moves the limbs to the start of the memory. */
 static void big_settle(Big *b) {
@@ -821,8 +821,11 @@ PPMP_FN Val val_mul(Val a, Val b) {
     while (na.d[za] == 0) za++;
     while (nb.d[zb] == 0) zb++;
     if (za + zb) memset(r->d, 0, (size_t)(za + zb) * 8);
-    if (nb.len - zb == 1) r->d[na.len + nb.len - 1] = mag_mul1(r->d + za + zb, na.d + za, na.len - za, nb.d[zb], 0);
-    else mag_mul(r->d + za + zb, na.d + za, na.len - za, nb.d + zb, nb.len - zb);
+    if (nb.len - zb == 1) {
+        r->d[na.len + nb.len - 1] = mag_mul1(r->d + za + zb, na.d + za, na.len - za, limb(&nb.d[zb]), 0);
+    } else {
+        mag_mul(r->d + za + zb, na.d + za, na.len - za, nb.d + zb, nb.len - zb);
+    }
     r->len = na.len + nb.len;
     r->neg = neg;
     val_drop(a);

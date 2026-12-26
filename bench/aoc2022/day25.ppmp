@@ -1,0 +1,14 @@
+# A sum of numbers whose digits go from -2 to 2.
+
+0 c[
+  0z[
+    b :"-"={$1_}{ :"="={$2_}{48-}; };
+    r5*+ z
+  :10=!]$ +
+c:]$
+
+0t"=-012"[bs^:]$
+0z[                           # the digits so far, and what is left of the sum
+  :2+5%tg rza z
+  2+5/
+:]$ w10w

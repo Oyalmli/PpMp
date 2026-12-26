@@ -1,0 +1,59 @@
+# Robots that make robots: how many geodes each blueprint can open.
+# Cells -1 to -3: ore, clay and obsidian. -4 to -6: robots for each of these. -7: the minutes left.
+# -8: the geodes that all geode robots so far will open in the end. -9: the most of these.
+# What robots cost: -10: ore for ore. -11: ore for clay. -12 and -13: ore and clay for obsidian.
+# -14 and -15: ore and obsidian for geode. -16: the most ore that one costs.
+# -17 and -18: the answers. -19: the number of the blueprint.
+
+'max{ oo<{z$}{$}; }
+'number{ [32ki!:{z$}?] }      # text -> rest, and the next word that is a number
+
+'ready{                       # need rate have -> the minutes to get what is needed and make the robot
+  r z- :0>{ o+1-z/1+ }{ $$1 };
+}
+
+'pass{                        # minutes -> minutes, and that much time goes by, or back
+  :4_tg*1_tg+s :5_tg*2_tg+s :6_tg*3_tg+s :7_tgz-s
+}
+
+'search{                      # tries every robot as the next one
+  8_tg:9_tg>{9_ts}{$};
+  7_tg:1-*2/ 8_tg+ 9_tg>{
+    6_tg{                     # geode
+      14_tg4_tg1_tg'ready 15_tg6_tg3_tg'ready 'max
+      :7_tg<{
+        'pass 14_tg1_tgz-s 15_tg3_tgz-s 7_tg:8_tg+s
+        'search
+        8_tgz-s 14_tg1_tg+s 15_tg3_tg+s _'pass
+      }?$
+    }?
+    5_tg 6_tg15_tg<*{         # obsidian
+      12_tg4_tg1_tg'ready 13_tg5_tg2_tg'ready 'max
+      :7_tg<{
+        'pass 12_tg1_tgz-s 13_tg2_tgz-s 6_tg1+s
+        'search
+        6_tg1-s 12_tg1_tg+s 13_tg2_tg+s _'pass
+      }?$
+    }?
+    5_tg13_tg<{               # clay
+      11_tg4_tg1_tg'ready
+      :7_tg<{ 'pass 11_tg1_tgz-s 5_tg1+s 'search 5_tg1-s 11_tg1_tg+s _'pass }?$
+    }?
+    4_tg16_tg<{               # ore
+      10_tg4_tg1_tg'ready
+      :7_tg<{ 'pass 10_tg1_tgz-s 4_tg1+s 'search 4_tg1-s 10_tg1_tg+s _'pass }?$
+    }?
+  }?
+}
+
+'geodes{ 7_ts 0 9_ts 'search 9_tg }            # minutes -> geodes
+
+1 4_ts 1 18_ts
+c[
+  'number 10_ts 'number 11_ts 'number 12_ts 'number 13_ts 'number 14_ts 'number 15_ts $
+  11_tg12_tg'max 14_tg'max 16_ts
+  19_tg1+s
+  24'geodes 19_tg* 17_tg+s
+  19_tg4<{ 32'geodes 18_tg*s }?
+c:]$
+17_tg p10w 18_tg p10w

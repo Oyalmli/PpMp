@@ -10,8 +10,9 @@ pass before has stored, end where a value says so, or have a short loop inside,
 which are done in order. The last line says how often each kind of sweep did
 some passes, since programs that never get there prove nothing. After each loop the program prints what is on the
 stack, MP and all cells near those it used. In a third of the programs a thread runs the
-loops, and some of the rows are on the main tape. The interpreter, which has no
-sweeps, must print the same. PPMP names the ppmp binary to test.
+loops, and some of the rows are on the main tape. One in six has loops that hardly store
+anything and read near cells with a name, where the compiler counts on finding 0. The
+interpreter, which has no sweeps, must print the same. PPMP names the ppmp binary to test.
 """
 import concurrent.futures
 import os
@@ -262,8 +263,52 @@ class Loop:
         return out
 
 
+def quiet_program(rng):
+    """Loops that read near cells with a name: compiled programs keep these in variables, and
+    count on it that what is around them is still 0."""
+    def num(n):
+        return f"{n} " if n >= 0 else f"{-n}_"
+
+    first = rng.choice([5000, 3000, 2300, -500, 70000])
+    cells = [first, first + rng.choice([1, 1, 2, 7]), first + rng.choice([-1, 50, 300])]
+    fill = rng.choice(["1329*1009%", "7*31%", ":3%", "7919*100%50-"])
+    out = f"0t0[:60_+t:{fill}s1+:{rng.choice([900, 2300])} <]$\n" + "".join(f"{rng.randint(1, 200)} {num(c)}ts" for c in cells) + "\n"
+
+    def somewhere(passes):
+        """Turns the i on top into a position that comes to a cell with a name now and then."""
+        cell, n = rng.choice(cells), rng.choice([3, 20, 100, 300])
+        near = f"{n} %{num(cell - rng.randrange(n))}+"
+        pick = rng.random()
+        if pick < 0.5:
+            return f"{num(rng.choice([1, 1, 2, -1]))}*{num(rng.choice([0, 5, 400]))}+tg{near}"
+        if pick < 0.7:
+            return near
+        at = cell + rng.randint(-20, passes)
+        return f"{num(-at)}+_" if rng.random() < 0.3 else f"{num(cell - rng.randint(-20, passes))}+"
+
+    def step(passes, depth=1):
+        cell = num(rng.choice(cells))
+        read = f":{somewhere(passes)}t" + rng.choice(["g", "g", "g", "^g", "2_jg"])
+        if depth and rng.random() < 0.25:
+            return f":{rng.choice([2, 3, 7])} %{{{step(passes, 0)}}}?"
+        return rng.choice([
+            read + "r+z", read + "r+z", read + "r+z", read + "$", read + "0>r+z", read + "5+rz-z",
+            read + f"{cell}tg+{rng.choice(['', '1009%'])}{cell}ts",
+            read + f"{cell}tg=r+z", f"{cell}tgr+z", f"{cell}tg1+s", f"{cell}tg3*1009%s",
+            f":{somewhere(passes)}t0s" if rng.random() < 0.1 else read + "!!r+z",
+        ])
+
+    for _ in range(rng.choice([1, 2, 3])):
+        passes = rng.choice([20, 130, 257, 1240])
+        out += rng.choice(["0 ", "1 ", "99999999999999999999 1000003%"])
+        out += f"0[{''.join(step(passes) for _ in range(rng.choice([1, 2, 2, 3, 4])))}1+:{passes} <]$p10w\n"
+    return out + "".join(f"{num(c)}tgp32w" for c in cells) + "10w\n"
+
+
 def program(rng):
     """In most of them all that is stored is small, so that cells take less room."""
+    if rng.random() < 1 / 6:
+        return quiet_program(rng)
     small = rng.random() < 0.8
     plain = small and rng.random() < 0.5
     thread = rng.random() < 0.35

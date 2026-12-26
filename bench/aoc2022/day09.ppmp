@@ -1,0 +1,26 @@
+# A rope of ten knots, where each follows the one before it.
+# Cells 0 to 19: x and y of each knot. 20 and 21: the answers. 22 and 23: the way to go.
+# From cell 1000 on a field of 1024 by 1024 for where knot 1 has been, then one for knot 9.
+
+'sign{ :0> z0< - }
+
+'follow{                      # moves the knot at MP -> did it move?
+  2_jg 2jg-                   # how far it is behind in x
+  1_jg 2jg- v                 # and in y
+  oo :*z:*+ 2>{ 'sign ^g+sv 'sign g+s 1 }{ $$0 };
+}
+
+'mark{ zt g{$}{ 1s tg1+s }; } # place answer -> counts a new place
+
+0t 20[ 512s^ 1-:]$
+c[
+  :256% :"R"= o"L"=- 22ts  :"D"= z"U"=- 23ts
+  65536/ i$                   # how many steps
+  [
+    22tg 0tg+s 23tg 1tg+s
+    0t[ 2j 'follow m18<& ]
+    3tg1024* 2tg+ 1000+ 20'mark
+    19tg1024* 18tg+ 1049576+ 21'mark
+  1-:]$
+c:]$
+20tg p10w 21tg p10w
