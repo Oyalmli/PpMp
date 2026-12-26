@@ -391,6 +391,19 @@ PPMP_HOT Val f_div_by(Val a, int64_t n) {
     int64_t x = val_small(a), turn = x >> 63;
     return val_of_small((int64_t)f_quotient((uint64_t)(x ^ turn), (uint64_t)n) ^ turn);
 }
+/* a % n for one that is so near that n has to be added or subtracted once at most. */
+PPMP_HOT Val f_mod_below(Val a, int64_t n) {
+    SURE((int64_t)a >= -2 * n && (int64_t)a < 2 * n);
+    return (int64_t)a < 0 ? a + 2 * (Val)n : a;
+}
+PPMP_HOT Val f_mod_above(Val a, int64_t n) {
+    SURE((int64_t)a >= 0 && (int64_t)(a - 2 * (Val)n) < 2 * n);
+    return (int64_t)a >= 2 * n ? a - 2 * (Val)n : a;
+}
+PPMP_HOT Val f_mod_both(Val a, int64_t n) {
+    SURE((int64_t)a >= -2 * n && (a >> 63 || (int64_t)(a - 2 * (Val)n) < 2 * n));
+    return (int64_t)a < 0 ? a + 2 * (Val)n : (int64_t)a >= 2 * n ? a - 2 * (Val)n : a;
+}
 PPMP_HOT Val f_mod_by(Val a, int64_t n) {
     if ((n & (n - 1)) == 0) return a & (Val)(2 * n - 1);
     return val_of_small(val_small(a) - val_small(f_div_by(a, n)) * n);
@@ -556,6 +569,18 @@ PPMP_HOT int64_t b_div_by(int64_t a, int64_t n) {
     if ((n & (n - 1)) == 0) return a >> __builtin_ctzll((uint64_t)n);
     int64_t turn = a >> 63;
     return (int64_t)f_quotient((uint64_t)(a ^ turn), (uint64_t)n) ^ turn;
+}
+PPMP_HOT int64_t b_mod_below(int64_t a, int64_t n) {
+    SURE(a >= -n && a < n);
+    return a < 0 ? a + n : a;
+}
+PPMP_HOT int64_t b_mod_above(int64_t a, int64_t n) {
+    SURE(a >= 0 && a - n < n);
+    return a >= n ? a - n : a;
+}
+PPMP_HOT int64_t b_mod_both(int64_t a, int64_t n) {
+    SURE(a >= -n && a - n < n);
+    return a < 0 ? a + n : a >= n ? a - n : a;
 }
 PPMP_HOT int64_t b_mod_by(int64_t a, int64_t n) {
     if ((n & (n - 1)) == 0) return a & (n - 1);
@@ -967,6 +992,11 @@ PPMP_HOT int64_t w_div_by(int64_t a, int64_t n) {
     __asm__ volatile("");
     return (int64_t)f_div_by((Val)a, n);
 }
+/* As f_mod_below and the others, but a pass may leave an if out that has this in it, and
+ * then a can be any number. */
+PPMP_HOT int64_t w_mod_below(int64_t a, int64_t n) { return a < 0 ? (int64_t)((uint64_t)a + 2 * (uint64_t)n) : a; }
+PPMP_HOT int64_t w_mod_above(int64_t a, int64_t n) { return a >= 2 * n ? a - 2 * n : a; }
+PPMP_HOT int64_t w_mod_both(int64_t a, int64_t n) { return a < 0 ? (int64_t)((uint64_t)a + 2 * (uint64_t)n) : a >= 2 * n ? a - 2 * n : a; }
 PPMP_HOT int64_t w_mod_by(int64_t a, int64_t n) {
     if ((n & (n - 1)) == 0) return (int64_t)f_mod_by((Val)a, n);
     if (!RARELY(a < 0)) return (int64_t)((uint64_t)a % (uint64_t)(2 * n));

@@ -260,7 +260,7 @@ typedef struct {
     uint8_t *on;  /* and is that on the main tape, on those of threads or both? For a loop, who runs it */
     Range *uses;  /* the positions of the cells that it uses */
     Range *made;  /* what it leaves on top of the stack, for one that `makes` */
-    Range *with;  /* and what is there before it, for one that takes two */
+    Range *with;  /* and what is there before it, for one that takes two (but see by_constant), or what a : or an o copies */
     uint32_t *target;
     bool large; /* there is a large number on the stack at some time */
     bool clears; /* it may set many cells to 0 at once */
@@ -1477,6 +1477,15 @@ static bool is_two_power(Val v) {
     return ones == 1;
 }
 
+/* A * or % with a constant that stands right before it. What is noted about it is the range
+ * of the other one. */
+static bool by_constant(const Program *p, uint32_t at) {
+    return at && (p->ops[at].kind == OP_MUL || p->ops[at].kind == OP_MOD) && p->ops[at - 1].kind == OP_PUSH;
+}
+
+/* For numbers from 0 up. */
+static int bits_in(Range r) { return most(r.hi) ? 64 - __builtin_clzll((uint64_t)most(r.hi)) : 0; }
+
 /* The program from its start or the last jump up to operation `at` leaves a number on the
  * stack, below `depth` others. If that is not negative for sure, how many bits has it at
  * most? Otherwise this is -1. A cell that is a C variable is taken to have own_bits. */
@@ -1491,8 +1500,14 @@ static int bits_of(const Ranges *r, uint32_t at, int depth, int *work) {
             if (depth--) continue;
             const Val v = p->lits[p->ops[at].arg];
             return val_is_neg(v) || val_bit_len(v) > 127 ? -1 : (int)val_bit_len(v);
-        case OP_DUP: depth -= depth > 0; continue;
-        case OP_OVER: depth = depth ? depth - 1 : 1; continue;
+        case OP_DUP: case OP_OVER: {
+            /* It may come from a pass of a loop before, and what is known of it then is here. */
+            const int from = kind == OP_DUP ? 1 : 2;
+            const Range copied = r->f.with[at];
+            if ((depth == 0 || depth == from) && copied.any && is_small(copied) && above(copied, -1)) return bits_in(copied);
+            depth = kind == OP_DUP ? depth - (depth > 0) : depth ? depth - 1 : 1;
+            continue;
+        }
         case OP_SWAP: depth = depth < 2 ? 1 - depth : depth; continue;
         case OP_ROT: depth = depth == 0 ? 2 : depth < 3 ? depth - 1 : depth; continue;
         case OP_DROP: case OP_SET: case OP_GOTO: case OP_MOVE: depth++; continue;
@@ -1528,7 +1543,7 @@ static int bits_of(const Ranges *r, uint32_t at, int depth, int *work) {
 
         /* It is the result of this one. */
         const Range made = r->f.made[at];
-        if (made.any && is_small(made) && above(made, -1)) return most(made.hi) ? 64 - __builtin_clzll((uint64_t)most(made.hi)) : 0;
+        if (made.any && is_small(made) && above(made, -1)) return bits_in(made);
         if (kind == OP_NOT || kind == OP_EQ || kind == OP_LT || kind == OP_GT) return 1;
         if (kind == OP_GET) return r->words && !r->owner[at] ? 64 : -1;
         if (kind == OP_NEG || kind == OP_SUB) return -1;
@@ -1576,7 +1591,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
         Range x = {0}, y = {0};
         if (s->n > 0) y = range_of(s, top(s, 0));
         if (s->n > 1) x = range_of(s, top(s, 1));
-        if (counts(r) && makes(op->kind) && op_info[op->kind].pops == 2) r->f.with[i] = both(r->f.with[i], y);
+        if (counts(r) && makes(op->kind) && op_info[op->kind].pops == 2) r->f.with[i] = both(r->f.with[i], by_constant(p, i) ? x : y);
         switch ((OpKind)op->kind) {
         case OP_PUSH: {
             Val v = p->lits[op->arg];
@@ -1659,6 +1674,7 @@ static void walk(Ranges *r, State *s, uint32_t from, uint32_t to) {
 
         case OP_DUP:
         case OP_OVER: {
+            if (counts(r)) r->f.with[i] = both(r->f.with[i], op->kind == OP_OVER ? x : y);
             int v = new_var(r, s);
             set_plus(s, v, top(s, op->kind == OP_OVER), 0);
             push(r, s, v);
@@ -2512,7 +2528,23 @@ int64_t ranges_largest(const Ranges *r, uint32_t at) {
     if (r->failed || !all.any || !is_small(all)) return INT64_MAX;
     return most(all.hi) > most(all.neg) ? most(all.hi) : most(all.neg);
 }
-bool ranges_always_with(const Ranges *r, uint32_t at, int64_t *n) { return always(r, r->f.with[at], n); }
+bool ranges_always_with(const Ranges *r, uint32_t at, int64_t *n) { return !by_constant(r->p, at) && always(r, r->f.with[at], n); }
+Nearness ranges_near(const Ranges *r, uint32_t at) {
+    if (!r || r->failed || !by_constant(r->p, at) || r->p->ops[at].kind != OP_MOD) return FAR;
+    const Range x = r->f.with[at];
+    const Val by = r->p->lits[r->p->ops[at - 1].arg];
+    if (!x.any || !is_small(x) || !val_is_small(by) || val_small(by) < 1) return FAR;
+    const int64_t n = val_small(by), high = most(x.hi), low = most(x.neg);
+    if ((n & (n - 1)) == 0 || low > n || high - n >= n) return FAR;
+    return low <= 0 ? high < n ? NEAR : NEAR_ABOVE : high < n ? NEAR_BELOW : NEAR_BOTH;
+}
+bool ranges_too_long(const Ranges *r, uint32_t at) {
+    if (r->failed || !by_constant(r->p, at) || r->p->ops[at].kind != OP_MUL) return false;
+    const Range x = r->f.with[at];
+    const Val by = r->p->lits[r->p->ops[at - 1].arg];
+    if (!x.any || !is_small(x) || !above(x, -1) || val_is_neg(by)) return false;
+    return !val_is_small(by) || (__int128)most(x.hi) * val_small(by) >> 63;
+}
 bool ranges_in_window(const Ranges *r, uint32_t at) {
     if (r->failed || !(r->f.seen[at] & FACT_CELL)) return false;
     for (int thread = 0; thread < 2; thread++)

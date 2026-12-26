@@ -53,6 +53,24 @@ static void mark_source(Gen *g, uint64_t from, int kind) {
     if (op == OP_GET || op == OP_MAP_GET || op == OP_CALL || op == OP_BLOCK || place % MARKS == FROM_STACK) mark(g, from, kind);
 }
 
+/* The bit in Gen.texts for the cell that operation `at` uses. */
+static uint64_t text_cell(const Gen *g, uint32_t at) {
+    const int own = ranges_owner(g->ranges, at);
+    return UINT64_C(1) << (own >= 0 && own < 63 ? own : 63);
+}
+/* An item is used as a number, but in a way that is as good for a text. If it comes from a
+ * cell that gets texts, it most likely is one. */
+static void mark_if_text(Gen *g, uint64_t from) {
+    if (!from) return;
+    const uint64_t place = (from - 1) / 64;
+    const uint32_t at = (uint32_t)(place / MARKS);
+    const int own = ranges_owner(g->ranges, at);
+    if (g->p->ops[at].kind != OP_GET || (own >= 0 ? !ranges_owned_any(g->ranges, own) : ranges_fact(g->ranges, at, FACT_CELL))) return;
+    const uint64_t cell = text_cell(g, at);
+    g->ask_texts |= cell;
+    if (g->texts & cell) mark(g, from, TEXT);
+}
+
 static bool is_typed(Item it) { return it.kind == TEXT || it.kind == WIDE; }
 /* A long literal that the source has as a text. */
 static bool is_quote(const Gen *g, Item it) { return it.kind == LITERAL && g->quotes[it.n]; }
@@ -212,6 +230,20 @@ static void results(Gen *g, const Held *h, uint32_t at, int n, Item *got) {
     }
 }
 
+/* For a % or & with this number, which bits of the other one count? 0 if those are not
+ * just some of the low ones. */
+static uint64_t low_mask(uint8_t kind, Item by) {
+    if (by.kind != NUMBER || by.n <= 0) return 0;
+    if (kind == OP_AND) return (uint64_t)by.n;
+    return kind == OP_MOD && (by.n & (by.n - 1)) == 0 ? (uint64_t)by.n - 1 : 0;
+}
+/* A / by this number takes so many bytes off, or 0. */
+static int bytes_off(uint8_t kind, Item by) {
+    if (kind != OP_DIV || by.kind != NUMBER || by.n < 256 || (by.n & (by.n - 1))) return 0;
+    const int bits = __builtin_ctzll((uint64_t)by.n);
+    return bits % 8 ? 0 : bits / 8;
+}
+
 /* Does operation i of the fast version if it works on texts. Its values are
  * held. Otherwise the values are small numbers afterwards. */
 enum { NOT_DONE, DONE, NO_ROOM };
@@ -253,6 +285,13 @@ static int text_op(Gen *g, Held *h, uint32_t i) {
         break;
     case OP_JOIN: case OP_LINE: case OP_NUMBER:
         break;
+    case OP_MOD: case OP_AND: case OP_DIV:
+        if (low_mask(kind, in[1]) || bytes_off(kind, in[1])) {
+            if (in[0].kind == TEXT) break;
+            if (low_mask(kind, in[1]) % 256 == 255 || kind == OP_DIV) mark_if_text(g, in[0].from);
+        }
+        make_plain(g, h, i, false, n, TEXT);
+        return NOT_DONE;
     default:
         make_plain(g, h, i, false, n, TEXT);
         return NOT_DONE;
@@ -274,11 +313,13 @@ static int text_op(Gen *g, Held *h, uint32_t i) {
     switch ((OpKind)kind) {
     case OP_FIRST:
         got[0] = typed_var(g, got[0], TEXT);
+        got[0].lent = in[0].kind == TEXT && in[0].lent;
         line(g, i, "if (RARELY(!t_first(%s, &t%d, &v%d))) goto %s;", a.s, (int)got[0].n, (int)got[1].n, slow(g, &was, i, false).s);
         break;
     case OP_SPLIT: case OP_CUT:
         got[0] = typed_var(g, got[0], TEXT);
         got[1] = typed_var(g, got[1], TEXT);
+        got[0].lent = got[1].lent = in[0].kind == TEXT && in[0].lent;
         line(g, i, "if (RARELY(!t_%s(%s, %s, &t%d, &t%d))) goto %s;", kind == OP_CUT ? "cut" : "split", a.s,
              expr(in[1]).s, (int)got[0].n, (int)got[1].n, slow(g, &was, i, false).s);
         break;
@@ -286,6 +327,14 @@ static int text_op(Gen *g, Held *h, uint32_t i) {
         line(g, i, "{ Text x_ = %s;", a.s);
         line(g, i, "if (RARELY(!t_to_int(x_.p, x_.n, x_.own, &v%d, &v%d))) goto %s; }", (int)got[0].n, (int)got[1].n,
              slow(g, &was, i, false).s);
+        break;
+    case OP_MOD: case OP_AND:
+        line(g, i, "%s = t_low(%s, UINT64_C(%llu));", out, a.s, (unsigned long long)low_mask(kind, in[1]));
+        break;
+    case OP_DIV:
+        got[0] = typed_var(g, got[0], TEXT);
+        got[0].lent = in[0].kind == TEXT && in[0].lent;
+        line(g, i, "t%d = t_skip(%s, %d);", (int)got[0].n, a.s, bytes_off(kind, in[1]));
         break;
     case OP_LENGTH:
         line(g, i, "if (RARELY(!t_is_text(%s))) goto %s;", a.s, slow(g, &was, i, false).s);

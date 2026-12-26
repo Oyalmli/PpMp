@@ -36,12 +36,26 @@ static bool good_divisor(uint8_t kind, U128 by) { return by >> 64 == 0 || (kind 
 
 /* What becomes of the result of operation `at` before `to`, if sums, products and
  * the like are all that is done with it at first. With LOW_BITS, *bits is how many
- * of them count, from the lowest. */
+ * of them count, from the lowest. It looks into blocks that are called on the way, and
+ * goes on where the block it is in came from. */
 typedef enum { UNKNOWN_END, DIVIDED, LOW_BITS } End;
-static End end_from(const Program *p, uint32_t at, uint32_t to, uint64_t *bits, uint64_t *shifted) {
+#define END_STEPS 24
+#define END_CALLS 4
+static End end_from(const Gen *g, uint32_t at, uint32_t to, uint64_t *bits, uint64_t *shifted) {
+    const Program *p = g->p;
     int above = 0; /* values on the stack over the result */
     uint64_t shift = 0;
-    for (uint32_t i = at + 1; i < to && i < at + 24; i++) {
+    Rest calls[END_CALLS];
+    int ncalls = 0;
+    const Rest *rest = g->rest;
+    uint32_t i = at;
+    for (int steps = 0; steps < END_STEPS; steps++) {
+        for (i++; i >= to;) {
+            const Rest *next = ncalls ? &calls[--ncalls] : rest;
+            if (!next) return UNKNOWN_END;
+            if (next == rest) rest = rest->up;
+            i = next->at, to = next->to;
+        }
         const uint8_t kind = p->ops[i].kind;
         switch ((OpKind)kind) {
         case OP_PUSH: case OP_GET: case OP_WHERE: above++; break;
@@ -61,6 +75,14 @@ static End end_from(const Program *p, uint32_t at, uint32_t to, uint64_t *bits, 
             if (!above) return UNKNOWN_END;
             above--;
             break;
+        case OP_CALL: { /* the number of the block is on top */
+            const uint32_t n = g->target ? g->target[i] : 0;
+            if (!above || !n || ncalls == END_CALLS) return UNKNOWN_END;
+            above--;
+            calls[ncalls++] = (Rest){i + 1, to, NULL};
+            i = p->blocks[n - 1].open, to = p->blocks[n - 1].close;
+            break;
+        }
         case OP_DIV: case OP_MOD: case OP_AND: {
             if (!above && kind == OP_AND) break;
             if (!above) return UNKNOWN_END;
@@ -94,17 +116,17 @@ static End end_from(const Program *p, uint32_t at, uint32_t to, uint64_t *bits, 
     }
     return UNKNOWN_END;
 }
-static End end_of(const Program *p, uint32_t at, uint32_t to, uint64_t *bits) {
+static End end_of(const Gen *g, uint32_t at, uint32_t to, uint64_t *bits) {
     uint64_t shifted = 0;
-    End end = end_from(p, at, to, bits, &shifted);
+    End end = end_from(g, at, to, bits, &shifted);
     /* Whatever comes after a division by a power of two, the division has an end. */
     return end == UNKNOWN_END && shifted ? DIVIDED : end;
 }
 /* Does the result of operation `at` need no test, since what it has over 62 bits
  * goes nowhere? */
-static bool only_low(const Program *p, uint32_t at, uint32_t to) {
+static bool only_low(const Gen *g, uint32_t at, uint32_t to) {
     uint64_t bits;
-    return end_of(p, at, to, &bits) == LOW_BITS && bits <= 62;
+    return end_of(g, at, to, &bits) == LOW_BITS && bits <= 62;
 }
 
 /* A product that needs no more, or hardly ever, since one factor is short. */
@@ -135,8 +157,10 @@ static int wide_op(Gen *g, Held *h, uint32_t i, uint32_t to) {
     if (compares && ((in[0].kind == LITERAL && is_quote(g, in[0])) || is_quote(g, in[1]))) return NOT_DONE;
     if (all_consts) return NOT_DONE;
     uint64_t low = 0;
-    End end = n == 2 && kind != OP_DIV && kind != OP_MOD && !compares ? end_of(g->p, i, to, &low) : UNKNOWN_END;
+    End end = n == 2 && kind != OP_DIV && kind != OP_MOD && !compares ? end_of(g, i, to, &low) : UNKNOWN_END;
     if (!wide && end == LOW_BITS && low <= 62) return NOT_DONE; /* a Val can do that */
+    /* Whatever comes next, this is better than to start with a Val each time. */
+    if (!wide && end == UNKNOWN_END && kind == OP_MUL && ranges_too_long(g->ranges, i)) end = DIVIDED;
     if (!wide && !(kind == OP_MUL && end != UNKNOWN_END && !stays_small(g, in, i))) return NOT_DONE;
     /* With a constant of more than 64 bits, products get too long as well. */
     if (!compares && !is_two_power(by) && by >> 64 && end != LOW_BITS) return NOT_DONE;

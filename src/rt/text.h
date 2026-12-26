@@ -44,6 +44,8 @@ PPMP_HOT Text t_keep(Text t) {
     val_keep(t.own);
     return t;
 }
+/* The same bytes without counting, for as long as t is there, see is_lent. */
+PPMP_HOT Text t_lend(Text t) { return (Text){t.p, t.n, VAL_ZERO}; }
 PPMP_HOT void t_drop(Text t) { val_drop(t.own); }
 PPMP_HOT bool t_take(Text t) { /* is it not 0? */
     val_drop(t.own);
@@ -189,6 +191,22 @@ PPMP_HOT bool t_first(Text t, Text *rest, Val *c) {
     return true;
 }
 
+/* The bits of the first 8 bytes that are in the mask, which is what & and % with a power
+ * of two need. */
+PPMP_HOT Val t_low(Text t, uint64_t mask) {
+    if (!t.p) return val_of_small((int64_t)((uint64_t)val_small(t.n) & mask));
+    const uint64_t w = PPMP_USUAL(t.n >= 8) ? t_eight(t.p) : t_load(t.p, t.n);
+    val_drop(t.own);
+    return val_of_small((int64_t)(w & mask));
+}
+/* Without the first n bytes, for n below 8, which is a division by 256^n. */
+PPMP_HOT Text t_skip(Text t, uint64_t n) {
+    if (!t.p) return t_word(val_of_small(val_small(t.n) >> n * 8));
+    if (n > t.n) n = t.n;
+    t.p += n, t.n -= n;
+    return t;
+}
+
 /* A word that has the top bit of the first byte that is c set, and none before
  * it, or 0 if there is no such byte. */
 PPMP_HOT uint64_t t_match(uint64_t w, uint8_t c) {
@@ -316,7 +334,14 @@ PPMP_HOT void t_write_const(const uint8_t *p, uint64_t n) {
 /* Takes both and says whether they are the same. */
 PPMP_HOT Val t_same_word(Text t, Val v) {
     if (!t.p) return t.n == v ? VAL_ONE : VAL_ZERO;
-    bool same = t.n <= 8 && (int64_t)v >= 0 && t_load(t.p, t.n) == v >> 1;
+    bool same;
+    if (__builtin_constant_p(v) && (int64_t)v > 0) { /* only one length will do */
+        const uint64_t n = (uint64_t)f_bytes(v);
+        uint64_t w = 0;
+        same = t.n == n && (memcpy(&w, t.p, (size_t)n), w == v >> 1);
+    } else {
+        same = t.n <= 8 && (int64_t)v >= 0 && t_load(t.p, t.n) == v >> 1;
+    }
     val_drop(t.own);
     return same ? VAL_ONE : VAL_ZERO;
 }

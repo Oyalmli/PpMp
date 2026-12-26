@@ -314,3 +314,10 @@ t.ppmp:2:13: error: too many nested calls
 99990 2@ p10w
 --- out
 49941125
+### turn-64-bits-in-a-function
+# The product may be long, but only its low 64 bits are used, and that is after the function.
+'m{0xFFFFFFFFFFFFFFFF&}
+'turn{:8192*z2251799813685248/|}
+0x6c7967656e657261 1000[z'turn'm:7*'turn'm~z1-:]$p10w
+--- out
+65627476601333461

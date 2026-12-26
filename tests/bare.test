@@ -96,3 +96,20 @@ t.ppmp:1:8: error: division by zero
 0 1[ :r+z 2* :2305843009213693952< ]p32wp32w 0 1[ :r+z 3* :4611686018427387903< ]p32wp10w
 --- out
 2305843009213693952 2305843009213693951 12157665459056928801 6078832729528464400
+### remainder-of-a-sum
+# Both are below the limit, so that one subtraction will do.
+0 1 1000[r r zo+1000003% r1-:]$p" "wp10w
+--- out
+276960 369829
+### remainder-of-a-difference
+5 1000[ z 7919*1009% o- 1009% z1-:]$p10w
+0[:37*101%1ts:53*101%2ts1tg2tg-101%o100+ts1tg2tg+101%o300+ts1+:200<]$0 0[:100+tgo300+tg3*+o1+*r+z1+:200<]$p10w
+--- out
+792
+4063934
+### remainder-in-a-loop-of-many
+0[:7919*1000003%o1000+ts1+:3000<]$
+5[1[:999+tgo1000+tg+1000003%o1000+ts1+:3000<]$1-:]$
+0 0[:1000+tgr31*+1000003%z1+:3000<]$p10w
+--- out
+399906

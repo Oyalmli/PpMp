@@ -177,6 +177,14 @@ static void *start_apart(void *arg) {
     return NULL;
 }
 
+/* For the main program, which is one of the workers of its own threads, with as many calls
+ * again. A program with checks has far more variables. */
+#ifdef PPMP_CHECK
+#define START_STACK ((size_t)(PPMP_THREADS ? 2048 : 1024) << 20)
+#else
+#define START_STACK ((size_t)(PPMP_THREADS ? 512 : 256) << 20)
+#endif
+
 static void start_program(const PpmpProgram *p, uint64_t seed, size_t limit) {
 #if PPMP_THREADS
     ppmp_threads_begin();
@@ -207,8 +215,7 @@ static void start_program(const PpmpProgram *p, uint64_t seed, size_t limit) {
      * large enough for PPMP_MAX_DEPTH of them. */
     pthread_attr_t attr;
     pthread_t thread;
-    /* It is one of the workers of its own threads, with as many calls again. */
-    if (p->calls && pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, (size_t)(PPMP_THREADS ? 512 : 256) << 20) == 0 &&
+    if (p->calls && pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, START_STACK) == 0 &&
         pthread_create(&thread, &attr, start_apart, NULL) == 0)
         pthread_join(thread, NULL);
     else

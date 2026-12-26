@@ -222,6 +222,9 @@ static void settle(Gen *g, Held *h, uint32_t at) {
 static bool is_number(Item it) { return it.kind == IN_VAR || it.kind == NUMBER || it.kind == BLOCK; }
 static bool two_power(Item it) { return it.kind == NUMBER && it.n > 0 && (it.n & (it.n - 1)) == 0; }
 
+/* The end of the name of the function for a % where nearness says that it is easy. */
+static const char *near_name(Nearness near) { return (const char *[]){"", "", "below", "above", "both"}[near]; }
+
 /* Operation i of the fast version, with n numbers. `low` says that only the low
  * bits of its result count, and `by` is not 0 for a * b % by. Notes what it costs,
  * and gives the result its node. Returns false if that is a Val, for walk() to
@@ -312,7 +315,9 @@ static bool bare_op(Gen *g, const Held *was, uint32_t i, Item *in, int n, Item *
         else line(g, i, "FAST(%s, b_try_sub(0, %s, &x_), %s);", result, x.s, slow(g, was, i, false).s);
         break;
     case OP_DIV: case OP_MOD:
-        if (two_power(b)) line(g, i, "%s = b_%s_by(%s, INT64_C(%lld));", result, name, x.s, (long long)b.n);
+        if (kind == OP_MOD && ranges_near(g->ranges, i) == NEAR) line(g, i, "%s = %s;", result, x.s);
+        else if (kind == OP_MOD && ranges_near(g->ranges, i)) line(g, i, "%s = b_mod_%s(%s, INT64_C(%lld));", result, near_name(ranges_near(g->ranges, i)), x.s, (long long)b.n);
+        else if (two_power(b)) line(g, i, "%s = b_%s_by(%s, INT64_C(%lld));", result, name, x.s, (long long)b.n);
         else if (above && natural) line(g, i, "%s = b_%s_natural(%s, %s);", result, name, natural_expr(a).s, natural_expr(b).s);
         else if (b.kind != IN_VAR && b.n > 0) line(g, i, "%s = b_%s_by(%s, INT64_C(%lld));", result, name, x.s, (long long)b.n);
         else if (above) line(g, i, "%s = b_%s(%s, %s);", result, name, x.s, y.s);

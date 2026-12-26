@@ -1,0 +1,14 @@
+# A transform of 65536 numbers modulo 998244353, and the sum of the results with weights.
+# Cells: 1 half the length of a group, 2 the root for it, 3 its power, 4 the place in the group.
+'pow{ 51ts50ts1[51tg2%{50tg*998244353%}?51tg2/:51ts:{50tg:*998244353%50ts}?] }
+0[:7919*:*13+998244353%o1000+ts1+:65536<]$
+32768 1ts
+[ 3 499122176 1tg/'pow 2ts1 3ts0 4ts
+  [ 4tg[ :1000+tg5ts:1000+1tg+tg6ts
+         5tg6tg+998244353%o1000+ts
+         5tg6tg-998244353%3tg*998244353%o1000+1tg+ts
+    1tg2*+:65536<]$
+    3tg2tg*998244353%3ts
+  4tg1+:4ts1tg<]
+1tg2/:1ts:]$
+0 0[:1000+tgo1+*r+998244353%z1+:65536<]$p10w

@@ -1,0 +1,14 @@
+# The determinant of a table of 160 x 160 numbers modulo 1000000007.
+# Row i, column j is cell 1000 + 160 i + j. Cells: 1 i, 2 the factor, 3 the result, 4 row, 5 the inverse.
+'inv{ 1 6ts 1000000005[:2%{o6tg*1000000007%6ts}?z:*1000000007%z2/:]$$6tg }
+0[:7919*:*104729+1000003%o1000+ts1+:25600<]$
+1 3ts 0 1ts
+[
+  1tg161*1000+tg:3tg*1000000007%3ts'inv 5ts
+  1tg1+4ts
+  [4tg160<{
+    4tg160*1000+1tg+tg5tg*1000000007%2ts
+    1tg[:4tg160*1000++ o1tg160*1000++tg 2tg*1000000007% otg z- 1000000007% zts 1+:160<]$
+    4tg1+:4ts160<}{0};]
+1tg1+:1ts160<]
+3tgp10w

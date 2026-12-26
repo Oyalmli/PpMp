@@ -580,3 +580,66 @@ t.ppmp:1:70: error: call to 7, which is not a block
 283
 -49319401594099062
 27692249912185747340153048082852522
+### text-looked-at-and-kept
+# Copies that are gone soon, while the first one keeps the bytes.
+[c:{0s:[:3hz$"the"={g1+s}?:l5<{:lp}?b$:]$gp10w}?]
+--- in
+the other thing is there, not here
+then
+
+the\c
+--- out
+43213
+43211
+10
+3211
+### text-lent-on-the-way-out
+# Read as a number, the second part is too long for the fast version, which has a copy of the text then.
+[c:{:28hz30hz$ip32wp32w:l3*p10w}?]
+--- in
+a line that is long enough, 123456789012345678901234567890 and more
+xy
+1234567890123456789012345
+--- out
+1 123456789012345678901234567890 84
+0 0 9
+0 0 78
+### text-second-of-two-looked-at
+c c[o4hz$"abcd"={"A"w}{"-"w};b$:]$w
+--- in
+abcdefghijklmnop
+qrstuvwxyz123456
+--- out
+AAAAAAAAAAAAAAAAAabcdefghijklmnop
+### text-low-bytes
+[c:{:256%p32w:255&p32w:65536%p32w:16777215&p32w:4294967296/lp32w:256/w}?]
+--- in
+the quick brown fox
+ab
+
+\c
+--- out
+116 116 26740 6645876 16 he quick brown fox
+97 97 25185 680545 0 b
+10 10 10 10 0 \c
+### text-byte-anywhere
+# This cuts the text at each place without copying it.
+0 5000[:26%97+rz,z1-:]$s 0 0[:7919*5000%gzh$256%r+z1+:3000<]$p10w
+--- out
+328400
+### text-same-as-a-short-one
+[c:{:l1-hz$::"yes"={"!"w}?:"1"={"one"w}?:"ye"<{"<"w}?"ye"={"="w}?" "ww10w 1}?]
+--- in
+no
+yes
+yess
+ye
+1
+ye\c
+--- out
+ no
+! yes
+ yess
+= ye
+one< 1
+< y

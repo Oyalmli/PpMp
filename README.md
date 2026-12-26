@@ -77,6 +77,7 @@ ppmp build examples/factorial.ppmp --explain-memory
 | `tests/threads_fuzz.py` | Does the same for random programs with threads, with one and with many at the same time |
 | `tests/calls_fuzz.py` | Does the same for functions with names and in cells, tables of blocks and stacks of unknown height |
 | `tests/text_fuzz.py` | Does the same for texts and for numbers of 64 to 127 bits |
+| `tests/modulo_fuzz.py` | Does the same for sums and differences with a `%` after them, which compiled programs often do without a division |
 | `tests/frames_fuzz.py` | Does the same for functions that use the cells around MP, and for ifs around ifs |
 | `tests/precompute_fuzz.py` | Does the same for `--precompute`, stopping after a different number of steps each time |
 | `tests/own_fuzz.py` | Does the same for numbers of 62 to 200 bits in cells, which compiled programs keep in C variables or as plain numbers of 64 bits where they can |
@@ -282,8 +283,12 @@ compiler to write it right where it is called.
 
 Texts and numbers of up to 127 bits do not fit in 63 bits, but the first version
 can handle them where it sees them coming. A text is then a pointer and a length:
-a line that is read, cut and compared is never copied. A product that is divided
-right after, as in `a*b+%`, is computed on 128 bits.
+a line that is read, cut and compared is never copied. That also holds for a piece
+that is only looked at while the text itself stays on the stack, as in `:3h$"the"=`,
+which is not even counted, and for the first bytes as a number, as in `256%` or
+`65536/`. So a program can keep a table as one long text, and `gzh$256%` reads any
+byte of it at once. A product that is divided right after, as in `a*b+%`, is
+computed on 128 bits.
 
 Before that, `src/ranges.c` works out which numbers every value, cell and
 position can be, for the program as a whole. Where a result always fits in 63
@@ -323,7 +328,18 @@ C variable of 128 bits. And with texts or any other values, it is a `Val`.
 A result of which only the low bits count needs no test either. That is so for a
 product or a sum before `%` with a power of two or `&` with a number from 0 up, as
 in most hashes and random numbers: `31*+4294967296%`. There can be a `/` by
-another power of two in between.
+another power of two in between, and the `%` can be in a function that is called
+next, or come after the end of the one with the product.
+
+A `%` is a division, which is slow. But often its number is at most one step away from
+the right range, as in `+1000000007%` when both numbers are below that already, or
+`-1000000007%`. Where `src/ranges.c` can show that, one subtraction or addition is
+enough, and loops along the tape do several of those in one instruction.
+
+A long number has memory of its own. If a program takes it out of a cell, computes
+with it and stores the result there again, as in `3tg7*3ts`, it changes in place and
+nothing is copied. That is so with an `if` in between too, as long as every way
+through stores the cell before anything reads it again.
 
 A value is kept as twice its number, since the lowest bit tells small numbers from
 large ones. That is just as fast for sums and comparisons, but a product, a

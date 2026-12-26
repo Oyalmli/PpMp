@@ -1,0 +1,10 @@
+# SipHash-like rounds. Cells 1 to 4 are the state.
+'m{ 0xFFFFFFFFFFFFFFFF& }
+'round{
+  1tg2tg+'m 1ts 2tg:8192*z2251799813685248/|'m 1tg~2ts 1tg:4294967296*z4294967296/|'m 1ts
+  3tg4tg+'m 3ts 4tg:65536*z281474976710656/|'m 3tg~4ts
+  1tg4tg+'m 1ts 4tg:2097152*z8796093022208/|'m 1tg~4ts
+  3tg2tg+'m 3ts 2tg:131072*z140737488355328/|'m 3tg~2ts 3tg:4294967296*z4294967296/|'m 3ts }
+0x736f6d6570736575 1ts 0x646f72616e646f6d 2ts 0x6c7967656e657261 3ts 0x7465646279746573 4ts
+0[:4tg~4ts'round'round:1tg~1ts1+:3000000<]$
+1tg2tg3tg4tg~~~p10w

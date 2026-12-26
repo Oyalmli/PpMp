@@ -595,18 +595,36 @@ void program_free(Program *p) {
     memset(p, 0, sizeof *p);
 }
 
-bool cell_is_replaced(const Program *p, uint32_t at) {
+/* What the code from operation i on, up to the end of its block, does with the cell at home. */
+typedef enum { SEEN, REPLACED, LEFT } Fate;
+/* `home` is NULL if nobody knows where that is. `away` says that MP is at another cell. */
+static Fate fate_of(const Program *p, uint32_t i, const Val *home, bool *away, int *steps) {
     const Op *ops = p->ops;
-    /* Going to the same cell again, as in `3t g 1+ 3t s`, changes nothing. */
-    const Val *home = at >= 2 && ops[at - 1].kind == OP_GOTO && ops[at - 2].kind == OP_PUSH
-                          ? &p->lits[ops[at - 2].arg] : NULL;
-    for (uint32_t i = at + 1; i < p->nops && i < at + 24; i++) {
+    for (; i < p->nops && --*steps > 0; i++) {
         switch ((OpKind)ops[i].kind) {
         case OP_SET:
-            return true;
-        case OP_GOTO:
-            if (!home || ops[i - 1].kind != OP_PUSH || !val_eq(p->lits[ops[i - 1].arg], *home)) return false;
+            if (!*away) return REPLACED;
             break;
+        case OP_GET:
+            if (!*away) return SEEN;
+            break;
+        case OP_GOTO: /* going to the same cell again, as in `3t g 1+ 3t s`, changes nothing */
+            if (!home || ops[i - 1].kind != OP_PUSH || !val_is_small(p->lits[ops[i - 1].arg])) return SEEN;
+            *away = p->lits[ops[i - 1].arg] != *home;
+            break;
+        case OP_BLOCK: { /* for an if, or this is too hard */
+            const uint32_t first = i + 1, then = p->blocks[ops[i].arg - 1].close + 1;
+            const bool two = then < p->nops && ops[then].kind == OP_BLOCK;
+            i = two ? p->blocks[ops[then].arg - 1].close + 1 : then;
+            if (i >= p->nops || ops[i].kind != (two ? OP_IF_ELSE : OP_IF)) return SEEN;
+            bool other = *away;
+            const Fate a = fate_of(p, first, home, away, steps), b = two ? fate_of(p, then + 1, home, &other, steps) : LEFT;
+            if (a == SEEN || b == SEEN) return SEEN;
+            if (a == REPLACED && b == REPLACED) return REPLACED;
+            if (a == LEFT && b == LEFT && *away != other) return SEEN;
+            if (a == REPLACED) *away = other;
+            break;
+        }
         case OP_PUSH: case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
         case OP_NEG: case OP_AND: case OP_OR: case OP_XOR: case OP_EQ: case OP_LT: case OP_GT: case OP_NOT:
         case OP_RAND: case OP_DUP: case OP_DROP: case OP_SWAP: case OP_OVER: case OP_ROT:
@@ -614,9 +632,30 @@ bool cell_is_replaced(const Program *p, uint32_t at) {
         case OP_CUT: case OP_FIRST: case OP_PREPEND: case OP_WRITE: case OP_PRINT:
         case OP_FIXED: case OP_LINE: case OP_NUMBER:
             break;
-        default:
-            return false;
+        case OP_RETURN: return LEFT;
+        default: return SEEN;
         }
     }
-    return false;
+    return SEEN;
+}
+bool cell_is_replaced(const Program *p, uint32_t at) {
+    const Op *ops = p->ops;
+    const bool known = at >= 2 && ops[at - 1].kind == OP_GOTO && ops[at - 2].kind == OP_PUSH && val_is_small(p->lits[ops[at - 2].arg]);
+    const Val *home = known ? &p->lits[ops[at - 2].arg] : NULL;
+    bool away = false;
+    int steps = 40;
+    for (uint32_t i = at + 1;;) {
+        const Fate fate = fate_of(p, i, home, &away, &steps);
+        if (fate != LEFT) return fate == REPLACED;
+        /* From the end of a block for an if on to what comes after that. */
+        while (ops[i].kind != OP_RETURN) i = ops[i].kind == OP_BLOCK ? p->blocks[ops[i].arg - 1].close + 1 : i + 1;
+        i++;
+        if (i < p->nops && ops[i].kind == OP_BLOCK) {
+            i = p->blocks[ops[i].arg - 1].close + 1;
+            if (i >= p->nops || ops[i].kind != OP_IF_ELSE) return false;
+        } else if (i >= p->nops || (ops[i].kind != OP_IF && ops[i].kind != OP_IF_ELSE)) {
+            return false;
+        }
+        i++;
+    }
 }

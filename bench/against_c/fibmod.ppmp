@@ -1,0 +1,2 @@
+# The Fibonacci number 20000000 modulo 1000000007, step by step.
+0 1 20000000[r r zo+1000000007% r1-:]$$p10w

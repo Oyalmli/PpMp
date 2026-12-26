@@ -53,7 +53,11 @@ typedef struct {
     Kind kind;
     int a, b, c; /* other nodes, or -1 */
     int64_t n;
+    Nearness near; /* for MOD, see src/ranges.h */
 } Node;
+
+/* A division that takes one, and no shift. */
+static bool divides(const Node *n) { return (n->kind == DIV || n->kind == MOD) && (n->n & (n->n - 1)) && !n->near; }
 
 /* Something that a pass leaves for the next one. */
 typedef enum {
@@ -194,7 +198,7 @@ static bool is_same(const Sweep *s, int a) { return a < 0 || s->same[a]; }
 static int add_node(Sweep *s, Node node) {
     for (int i = 0; i < s->nnodes; i++) {
         const Node *old = &s->nodes[i];
-        if (old->kind == node.kind && old->a == node.a && old->b == node.b && old->c == node.c && old->n == node.n)
+        if (old->kind == node.kind && old->a == node.a && old->b == node.b && old->c == node.c && old->n == node.n && old->near == node.near)
             return i;
     }
     if (s->nnodes == MAX_NODES) return fail(s);
@@ -209,7 +213,7 @@ static int add_node(Sweep *s, Node node) {
 }
 static int number(Sweep *s, int64_t n) {
     if (n > INT64_C(1) << 60 || n < -(INT64_C(1) << 60)) return fail(s);
-    return add_node(s, (Node){CONST, -1, -1, -1, n});
+    return add_node(s, (Node){CONST, -1, -1, -1, n, FAR});
 }
 static bool is_number(const Sweep *s, int a) { return s->nodes[a].kind == CONST; }
 static bool is_the_number(const Sweep *s, int a, int64_t n) { return is_number(s, a) && s->nodes[a].n == n; }
@@ -227,18 +231,18 @@ static int add(Sweep *s, int a, int b) {
         if (nb->n == 0) return a;
         if (na->kind == CONST) return number(s, na->n + nb->n);
         if (na->kind == ADD && is_number(s, na->b)) return add(s, na->a, number(s, s->nodes[na->b].n + nb->n));
-        return add_node(s, (Node){ADD, a, b, -1, 0});
+        return add_node(s, (Node){ADD, a, b, -1, 0, FAR});
     }
     if (na->kind == ADD && is_number(s, na->b)) return add(s, add(s, na->a, b), na->b);
     if (nb->kind == ADD && is_number(s, nb->b)) return add(s, add(s, a, nb->a), nb->b);
-    return add_node(s, (Node){ADD, a < b ? a : b, a < b ? b : a, -1, 0});
+    return add_node(s, (Node){ADD, a < b ? a : b, a < b ? b : a, -1, 0, FAR});
 }
 static int sub(Sweep *s, int a, int b) {
     if (a == b) return number(s, 0);
     if (is_number(s, b)) return add(s, a, number(s, -s->nodes[b].n));
     const Node *na = &s->nodes[a];
     if (na->kind == ADD && is_number(s, na->b)) return add(s, sub(s, na->a, b), na->b);
-    return add_node(s, (Node){SUB, a, b, -1, 0});
+    return add_node(s, (Node){SUB, a, b, -1, 0, FAR});
 }
 static int mul(Sweep *s, int a, int b) {
     if (is_number(s, a)) {
@@ -250,28 +254,28 @@ static int mul(Sweep *s, int a, int b) {
         int64_t n = s->nodes[b].n, r;
         if (n == 0 || n == 1) return n ? a : b;
         if (is_number(s, a)) return __builtin_mul_overflow(s->nodes[a].n, n, &r) ? fail(s) : number(s, r);
-        return add_node(s, (Node){MUL, a, b, -1, 0});
+        return add_node(s, (Node){MUL, a, b, -1, 0, FAR});
     }
-    return add_node(s, (Node){MUL, a < b ? a : b, a < b ? b : a, -1, 0});
+    return add_node(s, (Node){MUL, a < b ? a : b, a < b ? b : a, -1, 0, FAR});
 }
 static int less(Sweep *s, int a, int b) {
     if (is_number(s, a) && is_number(s, b)) return number(s, s->nodes[a].n < s->nodes[b].n);
-    return add_node(s, (Node){LESS, a, b, -1, 0});
+    return add_node(s, (Node){LESS, a, b, -1, 0, FAR});
 }
 static int equal(Sweep *s, int a, int b) {
     if (a == b) return number(s, 1);
     if (is_number(s, a) && is_number(s, b)) return number(s, 0);
-    if (is_number(s, a) || (!is_number(s, b) && b < a)) return add_node(s, (Node){EQUAL, b, a, -1, 0});
-    return add_node(s, (Node){EQUAL, a, b, -1, 0});
+    if (is_number(s, a) || (!is_number(s, b) && b < a)) return add_node(s, (Node){EQUAL, b, a, -1, 0, FAR});
+    return add_node(s, (Node){EQUAL, a, b, -1, 0, FAR});
 }
 static int by_path(Sweep *s, int a, int other);
 
-static int by_number(Sweep *s, Kind kind, int a, int b, bool below) {
+static int by_number(Sweep *s, Kind kind, int a, int b, bool below, Nearness near) {
     int64_t m = s->nodes[b].n;
     if (!is_number(s, b) && s->ordered) {
         if (s->nevents == MAX_EVENTS) return fail(s);
         s->events[s->nevents++] = (Event){.what = POSITIVE, .place = -1, .value = by_path(s, b, number(s, 1)), .when = -1, .kept = -1};
-        return add_node(s, (Node){kind == DIV ? QUOT : REST, a, b, -1, below});
+        return add_node(s, (Node){kind == DIV ? QUOT : REST, a, b, -1, below, FAR});
     }
     if (!is_number(s, b) || m < 1) return fail(s);
     if (is_number(s, a)) {
@@ -279,14 +283,15 @@ static int by_number(Sweep *s, Kind kind, int a, int b, bool below) {
         r += r < 0 ? m : 0;
         return number(s, kind == MOD ? r : (n - r) / m);
     }
-    return add_node(s, (Node){kind, a, -1, -1, m});
+    if (near == NEAR && kind == MOD) return a;
+    return add_node(s, (Node){kind, a, -1, -1, m, kind == MOD ? near : FAR});
 }
 static int choose(Sweep *s, int a, int b, int c) {
     if (b == c) return b;
     if (is_number(s, a)) return s->nodes[a].n ? b : c;
     if (s->nodes[a].kind == EQUAL && is_the_number(s, s->nodes[a].b, 0)) return choose(s, s->nodes[a].a, c, b);
     if ((s->nodes[a].kind == LESS || s->nodes[a].kind == EQUAL) && is_the_number(s, b, 1) && is_the_number(s, c, 0)) return a;
-    return add_node(s, (Node){SELECT, a, b, c, 0});
+    return add_node(s, (Node){SELECT, a, b, c, 0, FAR});
 }
 
 /* Has this walk been at a? Nodes share others, so a walk without this can take
@@ -306,7 +311,7 @@ static void mark(Sweep *s, int a) {
     mark(s, s->nodes[a].c);
 }
 
-static int state_node(Sweep *s, int k) { return add_node(s, (Node){STATE, -1, -1, -1, k}); }
+static int state_node(Sweep *s, int k) { return add_node(s, (Node){STATE, -1, -1, -1, k, FAR}); }
 
 /* Does a depend on state k? */
 static bool find_state(Sweep *s, int a, int k) {
@@ -431,7 +436,7 @@ static int look_at(Sweep *s, int i) {
     if (s->places[i].state >= 0) return s->known[i] = state_node(s, s->places[i].state);
     if (s->nevents == MAX_EVENTS) return fail(s);
     s->events[s->nevents] = (Event){.what = LOADS, .place = i, .value = -1, .when = -1, .kept = -1};
-    s->read[s->nevents] = add_node(s, (Node){READ, -1, -1, -1, s->nevents});
+    s->read[s->nevents] = add_node(s, (Node){READ, -1, -1, -1, s->nevents, FAR});
     return s->known[i] = s->read[s->nevents++];
 }
 /* A sweep in order goes all ways through the ifs of a pass. What is stored on a
@@ -462,7 +467,7 @@ static void store(Sweep *s, int i, int value) {
 /* What was in the cells of place i, for the operation at `at`. An if may not get there,
  * and then nothing is known about it. */
 static int load(Sweep *s, int i, uint32_t at) {
-    const int a = add_node(s, (Node){LOAD, -1, -1, -1, i});
+    const int a = add_node(s, (Node){LOAD, -1, -1, -1, i, FAR});
     const int64_t n = known_ranges && at && !s->npath ? ranges_largest(known_ranges, at) : INT64_MAX;
     if (n > s->proven[a]) s->proven[a] = n;
     return a;
@@ -603,13 +608,13 @@ static void run(Sweep *s, Pass *pass, uint32_t from, uint32_t to) {
         case OP_ADD: b = POP(), a = POP(); PUSH(add(s, a, b)); break;
         case OP_SUB: b = POP(), a = POP(); PUSH(sub(s, a, b)); break;
         case OP_MUL: b = POP(), a = POP(); PUSH(mul(s, a, b)); break;
-        case OP_DIV: b = POP(), a = POP(); PUSH(by_number(s, DIV, a, b, below_at_times(i))); break;
-        case OP_MOD: b = POP(), a = POP(); PUSH(by_number(s, MOD, a, b, below_at_times(i))); break;
+        case OP_DIV: b = POP(), a = POP(); PUSH(by_number(s, DIV, a, b, below_at_times(i), FAR)); break;
+        case OP_MOD: b = POP(), a = POP(); PUSH(by_number(s, MOD, a, b, below_at_times(i), ranges_near(known_ranges, i))); break;
         case OP_AND:
         case OP_OR:
         case OP_XOR:
             b = POP(), a = POP();
-            PUSH(add_node(s, (Node){op->kind == OP_AND ? AND : op->kind == OP_OR ? OR : XOR, a < b ? a : b, a < b ? b : a, -1, 0}));
+            PUSH(add_node(s, (Node){op->kind == OP_AND ? AND : op->kind == OP_OR ? OR : XOR, a < b ? a : b, a < b ? b : a, -1, 0, FAR}));
             break;
         case OP_LT: b = POP(), a = POP(); PUSH(less(s, a, b)); break;
         case OP_GT: b = POP(), a = POP(); PUSH(less(s, b, a)); break;
@@ -731,8 +736,8 @@ static int simplify(Sweep *s, Facts *f, int a) {
         case LESS: r = less(s, x, y); break;
         case EQUAL: r = equal(s, x, y); break;
         case SELECT: r = choose(s, x, y, z); break;
-        case DIV: case MOD: r = by_number(s, n.kind, x, number(s, n.n), false); break;
-        default: r = add_node(s, (Node){n.kind, x, y, z, n.n}); break;
+        case DIV: case MOD: r = by_number(s, n.kind, x, number(s, n.n), false, n.near); break;
+        default: r = add_node(s, (Node){n.kind, x, y, z, n.n, FAR}); break;
         }
     }
     if (a < MAX_NODES) f->now[a] = r;
@@ -1232,7 +1237,7 @@ static bool can_be_short(const Sweep *s) {
     for (int i = 0; i < s->nnodes; i++) {
         const Node *n = &s->nodes[i];
         if (!s->live[i]) continue;
-        if ((n->kind == DIV || n->kind == MOD) && (n->n & (n->n - 1))) return false; /* no SIMD anyway */
+        if (divides(n)) return false; /* no SIMD anyway */
         multiplies |= n->kind == MUL && !is_same(s, i);
     }
     return multiplies && !s->ordered;
@@ -1271,7 +1276,7 @@ static bool find_slim(Sweep *s, int a) {
     const Node *n = &s->nodes[a];
     if (n->kind == STATE) s->slim[n->n] = true;
     if (n->kind == QUOT || n->kind == REST) return false;
-    if ((n->kind == DIV || n->kind == MOD) && (n->n & (n->n - 1))) return false;
+    if (divides(n)) return false;
     return find_slim(s, n->a) && find_slim(s, n->b) && find_slim(s, n->c);
 }
 
@@ -1377,7 +1382,12 @@ static Name compute(Sweep *s, int depth, char part, int a) {
         case OR: snprintf(value, sizeof value, "%s | %s", x.s, y.s); break;
         case XOR: snprintf(value, sizeof value, "%s ^ %s", x.s, y.s); break;
         case DIV: snprintf(value, sizeof value, "%s >> %d & ~1", x.s, __builtin_ctzll((uint64_t)n.n)); break;
-        case MOD: snprintf(value, sizeof value, "%s & %lld", x.s, (long long)(2 * n.n - 1)); break;
+        case MOD:
+            if (n.near == NEAR_BELOW) snprintf(value, sizeof value, "%s < 0 ? (WLane)%s + %lld : %s", x.s, x.s, (long long)(2 * n.n), x.s);
+            else if (n.near == NEAR_ABOVE) snprintf(value, sizeof value, "%s >= %lld ? (WLane)%s - %lld : %s", x.s, (long long)(2 * n.n), x.s, (long long)(2 * n.n), x.s);
+            else if (n.near) snprintf(value, sizeof value, "(WLane)%s + (%s < 0 ? %lld : %s >= %lld ? -%lld : 0)", x.s, x.s, (long long)(2 * n.n), x.s, (long long)(2 * n.n), (long long)(2 * n.n));
+            else snprintf(value, sizeof value, "%s & %lld", x.s, (long long)(2 * n.n - 1));
+            break;
         case LESS: snprintf(value, sizeof value, "%s < %s ? 2 : 0", x.s, y.s); break;
         case EQUAL: snprintf(value, sizeof value, "%s == %s ? 2 : 0", x.s, y.s); break;
         default: snprintf(value, sizeof value, "%s != 0 ? %s : %s", x.s, y.s, z.s); break;
@@ -1400,7 +1410,10 @@ static Name compute(Sweep *s, int depth, char part, int a) {
     case QUOT: line(s, depth, "const int64_t %s = w_div%s(%s, %s);", r.s, n.n ? "_signed" : "", x.s, y.s); break;
     case REST: line(s, depth, "const int64_t %s = w_mod%s(%s, %s);", r.s, n.n ? "_signed" : "", x.s, y.s); break;
     case DIV: line(s, depth, "const int64_t %s = w_div_by(%s, INT64_C(%lld));", r.s, x.s, (long long)n.n); break;
-    case MOD: line(s, depth, "const int64_t %s = w_mod_by(%s, INT64_C(%lld));", r.s, x.s, (long long)n.n); break;
+    case MOD:
+        if (n.near) line(s, depth, "const int64_t %s = w_mod_%s(%s, INT64_C(%lld));", r.s, n.near == NEAR_BELOW ? "below" : n.near == NEAR_ABOVE ? "above" : "both", x.s, (long long)n.n);
+        else line(s, depth, "const int64_t %s = w_mod_by(%s, INT64_C(%lld));", r.s, x.s, (long long)n.n);
+        break;
     case LESS: line(s, depth, "const int64_t %s = %s < %s ? 2 : 0;", r.s, x.s, y.s); break;
     case EQUAL: line(s, depth, "const int64_t %s = %s == %s ? 2 : 0;", r.s, x.s, y.s); break;
     case SELECT: line(s, depth, "const int64_t %s = %s != 0 ? %s : %s;", r.s, x.s, y.s, z.s); break;

@@ -262,6 +262,8 @@ typedef struct {
     /* One that is IN_VAR can be bare, which means that its variable is iN and not
      * vN, see src/emit_bare.h. With `low` its high bits are lost. */
     bool bare, low;
+    /* This TEXT only points to bytes that another held item keeps, see is_lent. */
+    bool lent;
     uint32_t node;
 } Item;
 typedef struct { uint32_t a, b; int64_t cost, weight; } Link;
@@ -411,6 +413,8 @@ typedef struct {
     int below; /* values the probe has taken from below the ones it began with */
 
     uint32_t from, to; /* the block being written or probed */
+    uint32_t pos, until; /* the last call or if in it, and the end of this stretch of code */
+    const struct Rest *rest; /* what comes after the block, if it is written where it is called */
     int nest;          /* blocks around it that are written in the same function */
     bool *written;     /* the blocks that are; each can be only once */
     uint32_t *log;     /* a list of them */
@@ -442,6 +446,9 @@ typedef struct {
 
     Ranges *ranges;
     uint64_t wides, more_wides; /* the cells of the kind OWN_WIDE, and those that should be */
+    /* The cells that get texts, which is worth to know for those that something asks about:
+     * bit k is for the one that is variable k, and the last one for all others. */
+    uint64_t texts, get_texts, ask_texts;
     uint32_t *target; /* the block that the call at i always calls, or 0 */
     bool wide; /* the function counts on a window with all that `sure` says */
     bool unsure; /* which may not be there */
@@ -460,6 +467,12 @@ typedef struct {
     uint32_t (*tails)[2]; /* if set, collects which rN ends in a call to which */
     size_t ntails, tails_cap;
 } Gen;
+
+/* The code from operation `at` to `to`, and then `up`. */
+typedef struct Rest {
+    uint32_t at, to;
+    const struct Rest *up;
+} Rest;
 
 static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last);
 static Way branch(Gen *g, Held *h, uint32_t at, uint32_t n, bool tail, bool last);
@@ -589,9 +602,15 @@ static Expr bare_expr(Item it); /* and these in src/emit_bare.h */
 static void used_as_val(Gen *g, Item it);
 static void if_apart(Gen *g, Item a, Item b, int cost);
 
+/* Gives each lent text its own bytes, before the item that keeps them moves. */
+static void keep_lent(Gen *g, uint32_t at, const Held *h) {
+    for (int i = 0; i < h->n; i++)
+        if (h->v[i].kind == TEXT && h->v[i].lent) line(g, at, "%s = t_own(%s);", var_of(h->v[i]).s, var_of(h->v[i]).s);
+}
 /* C code to go from holding some of the values to holding others, over the
  * stack. Mostly both versions hold the same. */
 static void hold(Gen *g, uint32_t at, const Held *from, const Held *to) {
+    keep_lent(g, at, from);
     bool equal = from->n == to->n;
     for (int i = 0; equal && i < to->n; i++)
         equal = (from->v[i].kind == to->v[i].kind || (in_c(from->v[i]) && in_c(to->v[i]))) && from->v[i].n == to->v[i].n;
@@ -897,6 +916,7 @@ static void check_height(Gen *g, const Held *h, uint32_t at, int n) {
 static void flush(Gen *g, Held *h, uint32_t at) {
     const Item *v = h->v;
     const char *name = local(g) ? "L_PUSH" : "r_push";
+    keep_lent(g, at, h);
     for (int i = 0; i < h->n; i++) used_as_val(g, h->v[i]);
     if (h->n) g->stacked |= local(g);
     for (int n; h->n; h->n -= n, v += n) {
@@ -1137,16 +1157,20 @@ static bool stands_here(const Gen *g, uint32_t n) {
 
 static Way walk_block(Gen *g, Held *h, uint32_t n, bool last) {
     const Block *b = &g->p->blocks[n - 1];
-    uint32_t from = g->from, to = g->to;
+    uint32_t from = g->from, to = g->to, pos = g->pos;
+    const Rest rest = {pos + 1, g->until, g->rest};
     g->written[n] = true;
     g->log[g->nlog++] = n;
     g->from = b->open + 1;
     g->to = b->close;
+    g->rest = &rest;
     g->nest++;
     Way way = walk(g, h, g->from, g->to, last);
     g->nest--;
+    g->rest = rest.up;
     g->from = from;
     g->to = to;
+    g->pos = pos;
     return way;
 }
 
@@ -1326,6 +1350,67 @@ static void also_below(Held *h, int n) {
     for (int i = h->n; i-- > 0;) h->v[i + n] = h->v[i];
     for (int i = 0; i < n; i++) h->v[i] = item(IN_VAR, MAX_VARS, 0, 0);
     h->n += n;
+}
+
+/* All that the code from operation `at` on does with what is on top is to see if it is 0. */
+static bool is_flag(const Program *p, uint32_t at) {
+    int blocks = 0;
+    for (; at < p->nops && p->ops[at].kind == OP_BLOCK; at = p->blocks[p->ops[at].arg - 1].close + 1) blocks++;
+    if (at >= p->nops) return false;
+    const uint8_t kind = p->ops[at].kind;
+    return blocks == 0 ? kind == OP_LOOP_END || kind == OP_NOT : blocks == 1 ? kind == OP_IF : blocks == 2 && kind == OP_IF_ELSE;
+}
+
+/* A copy of a text, made by the operation at `at` with n values held, has to be counted. But
+ * often it is gone soon, as in `: 3h $ "the" =`, while the first one stays where it is and
+ * keeps the bytes. Then this says that the copy, and what it is cut into, can do without. */
+static bool is_lent(const Program *p, uint32_t at, int n) {
+    enum { OTHER, OWNER, LENT } s[MAX_HELD + 4], is;
+    const bool over = p->ops[at].kind == OP_OVER;
+    int have = 0, left = 1;
+    const int below = n - (over ? 2 : 1);
+    s[have++] = OWNER;
+    if (over) s[have++] = OTHER;
+    s[have++] = LENT;
+    if (below + have > MAX_HELD) return false;
+    for (uint32_t i = at + 1; left; i++) {
+        if (i >= p->nops || i > at + 30) return false;
+        const uint8_t kind = p->ops[i].kind;
+        const int pops = (int)op_pops(&p->ops[i]), pushes = op_info[kind].pushes;
+        if (pops > have || below + have - pops + pushes > MAX_HELD) return false;
+        switch ((OpKind)kind) {
+        case OP_DUP: case OP_OVER: /* another copy of the first one counts as a lent one here */
+            if (have < 2) return false;
+            is = s[have - (kind == OP_DUP ? 1 : 2)] == OTHER ? OTHER : LENT;
+            s[have++] = is;
+            left += is == LENT;
+            continue;
+        case OP_SWAP:
+            is = s[have - 2], s[have - 2] = s[have - 1], s[have - 1] = is;
+            continue;
+        case OP_ROT:
+            is = s[have - 3], s[have - 3] = s[have - 2], s[have - 2] = s[have - 1], s[have - 1] = is;
+            continue;
+        case OP_PUSH: case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_MOD:
+        case OP_NEG: case OP_AND: case OP_OR: case OP_XOR: case OP_EQ: case OP_LT: case OP_GT: case OP_NOT:
+        case OP_DROP: case OP_GOTO: case OP_GET:
+        case OP_LENGTH: case OP_TO_INT: case OP_SPLIT: case OP_CUT: case OP_FIRST: case OP_WRITE:
+            break;
+        default: return false;
+        }
+        is = pops ? s[have - pops] : OTHER;
+        for (int k = 0; k < pops; k++) {
+            have--;
+            if (s[have] == OWNER) return false;
+            left -= s[have] == LENT;
+        }
+        const bool cuts = kind == OP_SPLIT || kind == OP_CUT || kind == OP_FIRST || kind == OP_DIV;
+        for (int k = 0; k < pushes; k++) {
+            s[have] = cuts && !(kind == OP_FIRST && k) ? is : OTHER;
+            left += s[have++] == LENT;
+        }
+    }
+    return true;
 }
 
 /* Turns the value of a flag into a C condition and drops it. */
@@ -2279,7 +2364,20 @@ static bool map_op(Gen *g, Held *h, uint32_t i) {
 
 /* Writes or probes the operations from..to-1. `last` says that the function
  * being written ends after them. */
+static Way walk_ops(Gen *g, Held *h, uint32_t from, uint32_t to, bool last);
 static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
+    const uint32_t until = g->until;
+    const Rest *rest = g->rest;
+    const uint8_t end = to < g->p->nops ? g->p->ops[to].kind : OP_KINDS;
+    /* What comes after a pass of a loop is most likely the next one. */
+    if (end == OP_LOOP_END || end == OP_MLOOP_END) g->rest = NULL;
+    g->until = to;
+    Way way = walk_ops(g, h, from, to, last);
+    g->until = until;
+    g->rest = rest;
+    return way;
+}
+static Way walk_ops(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
     const Program *p = g->p;
 #define WANT(n) do { if (!want(g, h, i, n)) return LOST; } while (0)
 #define PUSH(item) do { if (!push(g, h, i, item)) return LOST; } while (0)
@@ -2300,6 +2398,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
 
         case OP_CALL: case OP_IF: case OP_IF_ELSE: case OP_LOOP: case OP_MLOOP: {
             bool tail = i + 1 < p->nops && p->ops[i + 1].kind == OP_RETURN;
+            g->pos = i;
             Way way = control(g, h, i, tail, last && tail);
             if (way != GOES_ON) return way;
             here(g, h, i, true);
@@ -2312,6 +2411,13 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             int n = op->kind == OP_DUP ? 1 : 2;
             WANT(n);
             Item a = h->v[h->n - n];
+            if (g->fast && a.kind == TEXT && is_flag(p, i + 1) && h->n < MAX_HELD) {
+                /* This text goes on to be used, so that nobody has to count one more. */
+                Item r = new_var(g, h);
+                line(g, i, "%s = %s.n ? VAL_ONE : VAL_ZERO;", expr(r).s, text_expr(a).s);
+                PUSH(r);
+                continue;
+            }
             if (in_c(a)) {
                 if (h->n == MAX_HELD) {
                     if (g->sure) return LOST;
@@ -2328,7 +2434,8 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
                     line(g, i, "%s = %s;", var_of(r).s, var_of(a).s);
                 } else if (is_typed(a)) {
                     r = typed_var(g, r, a.kind);
-                    line(g, i, a.kind == TEXT ? "%s = t_keep(%s);" : "%s = %s;", var_of(r).s, var_of(a).s);
+                    r.lent = a.kind == TEXT && (a.lent || is_lent(p, i, h->n));
+                    line(g, i, a.kind != TEXT ? "%s = %s;" : r.lent ? "%s = t_lend(%s);" : "%s = t_keep(%s);", var_of(r).s, var_of(a).s);
                 } else {
                     line(g, i, g->fast ? "%s = %s;" : "%s = val_keep(%s);", expr(r).s, expr(a).s);
                 }
@@ -2485,6 +2592,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
             note_store(g, h, a.kind == BLOCK ? (uint32_t)a.n : 0);
             const OwnName own = ranges_name(g->ranges, i);
             const OwnKind own_is = own_kind_at(g, i);
+            if (a.kind == TEXT || (a.kind == LITERAL && is_quote(g, a))) g->get_texts |= text_cell(g, i);
             if (own_is > OWN_SMALL) {
                 if (a.kind == WIDE || (a.kind == LITERAL && literal_kind(g, a) == WIDE)) g->more_wides |= UINT64_C(1) << ranges_owner(g->ranges, i);
                 line(g, i, "OWNED(%s, mp);", own.s);
@@ -2658,7 +2766,7 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         Val by = op->kind == OP_MUL && i + 2 < to && op[1].kind == OP_PUSH && op[2].kind == OP_MOD
                      ? p->lits[op[1].arg] : VAL_ZERO;
         const bool one_step = val_is_small(by) && val_small(by) > 0 && !(g->fast && (in[0].kind == LITERAL || in[1].kind == LITERAL));
-        const bool low = g->fast && op->kind >= OP_ADD && op->kind <= OP_NEG && only_low(p, i, to);
+        const bool low = g->fast && op->kind >= OP_ADD && op->kind <= OP_NEG && only_low(g, i, to);
         if (g->fast && pushes == 1 && pops <= 2) {
             for (int k = 0; k < pops; k++) better[k] = in[k];
             in = better;
@@ -2688,7 +2796,12 @@ static Way walk(Gen *g, Held *h, uint32_t from, uint32_t to, bool last) {
         const bool power = in[1].kind == NUMBER && in[1].n > 0 && (in[1].n & (in[1].n - 1)) == 0;
         bool natural = g->fast && (op->kind == OP_DIV || op->kind == OP_MOD) && in[0].kind != LITERAL && !power &&
                        in[1].kind != LITERAL && ranges_fact(g->ranges, i, FACT_ABOVE);
-        if (natural && (in[1].kind != NUMBER || ranges_fact(g->ranges, i, FACT_NATURAL))) {
+        const Nearness near = g->fast && op->kind == OP_MOD && in[0].kind != LITERAL && in[1].kind == NUMBER ? ranges_near(g->ranges, i) : FAR;
+        if (near == NEAR) {
+            line(g, i, "%s = %s;", expr(got[0]).s, expr(in[0]).s);
+        } else if (near) {
+            line(g, i, "%s = f_mod_%s(%s, INT64_C(%lld));", expr(got[0]).s, near_name(near), expr(in[0]).s, (long long)in[1].n);
+        } else if (natural && (in[1].kind != NUMBER || ranges_fact(g->ranges, i, FACT_NATURAL))) {
             line(g, i, "%s = u_%s%s(%s, %s);", expr(got[0]).s, name, ranges_fact(g->ranges, i, FACT_NATURAL) ? "_natural" : "",
                  expr(in[0]).s, expr(in[1]).s);
         } else if (g->fast && (op->kind == OP_DIV || op->kind == OP_MOD) && in[0].kind != LITERAL &&
@@ -3477,7 +3590,7 @@ static void count_on_nothing(Gen *g) {
 typedef struct {
     Ranges *ranges;
     uint32_t *target; /* as in Gen */
-    uint64_t wides;   /* this may get more */
+    uint64_t wides, texts; /* these may get more */
 } Kept;
 
 static const RuntimeObject *write_all(const Program *p, FILE *out, CKind kind, const Start *start, Kept *kept) {
@@ -3491,7 +3604,7 @@ static const RuntimeObject *write_all(const Program *p, FILE *out, CKind kind, c
              .log = calloc(((size_t)p->nblocks + 1) * (COPY_NEST + 1), sizeof(uint32_t)),
              .cands = calloc((size_t)p->nblocks + 1, sizeof(uint32_t)),
              .computes = calloc((size_t)p->nblocks + 1, sizeof(bool)), .sites = calloc((size_t)p->nops + 1, sizeof(Site)),
-             .target = kept->target, .ranges = kept->ranges, .wides = kept->wides,
+             .target = kept->target, .ranges = kept->ranges, .wides = kept->wides, .texts = kept->texts,
              .shift = calloc((size_t)p->nblocks + 1, sizeof(Shift)), .stays = calloc((size_t)p->nops + 1, 1),
              .marks = calloc(((size_t)p->nops + 1) * MARKS * 2, sizeof(uint64_t)),
              .quotes = calloc((size_t)p->nlits + 1, sizeof(bool))};
@@ -3632,6 +3745,7 @@ static const RuntimeObject *write_all(const Program *p, FILE *out, CKind kind, c
     const RuntimeObject *object = ppmp_runtime_objects;
     while (object->bits && (object->bits != bits || object->sign != sign || object->threads != threads)) object++;
     kept->wides |= g.more_wides;
+    kept->texts |= g.get_texts & g.ask_texts;
     free(g.shift);
     free(g.stays);
     free(g.names);
@@ -3651,7 +3765,7 @@ static const RuntimeObject *write_all(const Program *p, FILE *out, CKind kind, c
     return apart && object->bits ? object : NULL;
 }
 
-/* Which cells should be of the kind OWN_WIDE turns out when the program has been written,
+/* Which cells should be of the kind OWN_WIDE, and which have texts, turns out when the program has been written,
  * and then it is written again. */
 const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const Start *start) {
     Kept kept = {.target = calloc((size_t)p->nops + 1, sizeof(uint32_t))};
@@ -3661,10 +3775,10 @@ const RuntimeObject *compile_to_c(const Program *p, FILE *out, CKind kind, const
         size_t size = 0;
         FILE *aside = open_memstream(&text, &size);
         if (!aside) ppmp_fatal("out of memory");
-        const uint64_t wides = kept.wides;
+        const uint64_t wides = kept.wides, texts = kept.texts;
         const RuntimeObject *object = write_all(p, aside, kind, start, &kept);
         if (fclose(aside)) ppmp_fatal("out of memory");
-        const bool done = kept.wides == wides;
+        const bool done = kept.wides == wides && kept.texts == texts;
         if (done) fwrite(text, 1, size, out);
         free(text);
         if (!done) continue;

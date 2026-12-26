@@ -38,6 +38,14 @@ bool ranges_always(const Ranges *r, uint32_t at, int64_t *n);
 int64_t ranges_largest(const Ranges *r, uint32_t at);
 /* It takes two, and the one on top is. */
 bool ranges_always_with(const Ranges *r, uint32_t at, int64_t *n);
+/* A product with a constant that has more than 64 bits with its sign for most of the numbers
+ * that the other one can be. */
+bool ranges_too_long(const Ranges *r, uint32_t at);
+/* A % by a constant n that is not a power of two. The other number may be so near that it
+ * takes no division: it is the result already, or n has to be added if it is below 0,
+ * subtracted if it is n or more, or one of these. */
+typedef enum { FAR, NEAR, NEAR_BELOW, NEAR_ABOVE, NEAR_BOTH } Nearness;
+Nearness ranges_near(const Ranges *r, uint32_t at);
 
 /* The operation finds MP in the window, if that has ranges_window cells from
  * cell 0 up. That is 0 if there is no need for one, and then it may not be there at all.

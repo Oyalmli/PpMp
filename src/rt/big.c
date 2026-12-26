@@ -536,9 +536,18 @@ static inline uint64_t div_three(uint64_t u2, uint64_t u1, uint64_t u0, U128 d, 
     return q;
 }
 
+static void mag_shr(Limb *r, const Limb *a, uint32_t n, int s) {
+    for (uint32_t i = 0; i < n; i++) r[i] = a[i] >> s | (i + 1 < n ? a[i + 1] << 1 << (63 - s) : 0);
+}
+
 /* q = a / d. Returns the remainder. q may be a, or NULL. */
 static uint64_t mag_div1(Limb *q, const Limb *a, uint32_t n, uint64_t d) {
     uint64_t rem = 0;
+    if ((d & (d - 1)) == 0) {
+        rem = n ? a[0] & (d - 1) : 0;
+        if (q) mag_shr(q, a, n, __builtin_ctzll(d));
+        return rem;
+    }
     if (n <= 2) {
         for (uint32_t i = n; i-- > 0;) {
             uint64_t x = div_two(rem, limb(a + i), d, &rem);
@@ -583,9 +592,6 @@ static uint64_t mag_shl(Limb *r, const Limb *a, uint32_t n, int s) {
         low = x >> 1 >> (63 - s);
     }
     return low;
-}
-static void mag_shr(Limb *r, const Limb *a, uint32_t n, int s) {
-    for (uint32_t i = 0; i < n; i++) r[i] = a[i] >> s | (i + 1 < n ? a[i + 1] << 1 << (63 - s) : 0);
 }
 
 /* The two divisions below divide u, of n + qn limbs, by d, of n >= 2 limbs
@@ -810,7 +816,13 @@ PPMP_FN Val val_mul(Val a, Val b) {
         return val_of_big(r);
     }
     Big *r = big_new((uint64_t)na.len + nb.len);
-    mag_mul(r->d, na.d, na.len, nb.d, nb.len);
+    /* Powers of 2 and 10, and what comes from them, end in many zeros. */
+    uint32_t za = 0, zb = 0;
+    while (na.d[za] == 0) za++;
+    while (nb.d[zb] == 0) zb++;
+    if (za + zb) memset(r->d, 0, (size_t)(za + zb) * 8);
+    if (nb.len - zb == 1) r->d[na.len + nb.len - 1] = mag_mul1(r->d + za + zb, na.d + za, na.len - za, nb.d[zb], 0);
+    else mag_mul(r->d + za + zb, na.d + za, na.len - za, nb.d + zb, nb.len - zb);
     r->len = na.len + nb.len;
     r->neg = neg;
     val_drop(a);
@@ -951,7 +963,8 @@ PPMP_FN Val val_bits(Val a, Val b, int op) {
         a = b;
         b = tv;
     }
-    uint32_t n = na.len, i = 0;
+    /* What is over the end of a number that is not below 0 does not matter to an and. */
+    uint32_t n = op == BITS_AND && !nb.neg ? nb.len : na.len, i = 0;
     bool here = val_owned(a);
     Big *r = here ? big_room(val_big(a), (uint64_t)n + 1) : big_new((uint64_t)n + 1);
     if (here) na.d = big_limbs(r);
@@ -959,8 +972,7 @@ PPMP_FN Val val_bits(Val a, Val b, int op) {
     r->neg = (uint32_t)two_bits(na.neg, nb.neg, op);
     if (!na.neg && !nb.neg) {
         for (; i < nb.len; i++) d[i] = two_bits(na.d[i], nb.d[i], op);
-        if (op == BITS_AND) n = nb.len;
-        else if (!here && i < n) memcpy(d + i, na.d + i, (size_t)(n - i) * 8);
+        if (!here && i < n) memcpy(d + i, na.d + i, (size_t)(n - i) * 8);
     } else {
         const uint64_t flip_a = 0 - (uint64_t)na.neg, flip_b = 0 - (uint64_t)nb.neg, flip = 0 - (uint64_t)r->neg;
         uint64_t borrow_a = na.neg, borrow_b = nb.neg;
